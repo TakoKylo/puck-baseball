@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net4.8</TargetFramework>
+    <LangVersion>10</LangVersion>
+    <AssemblyName>puck-baseball</AssemblyName>
+    <RootNamespace>PuckBaseball</RootNamespace>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DefineConstants>$(DefineConstants)</DefineConstants>
+  </PropertyGroup>
+
+  <!-- CLIENT build: excludes server-only code -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Client'">
+    <DefineConstants>$(DefineConstants);CLIENT_BUILD</DefineConstants>
+  </PropertyGroup>
+
+  <!-- SERVER build: excludes client-only code -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Server'">
+    <DefineConstants>$(DefineConstants);SERVER_BUILD</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Libs Include="..\PuckMods\TemplateMod\libs\*.dll" />
+
+    <Reference Include="@(Libs)">
+      <HintPath>%(Libs.FullPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Copy to Puck Plugins folder after build -->
+  <Target Name="CopyToPlugins" AfterTargets="Build">
+    <PropertyGroup>
+      <ClientPluginDir>C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\puck-baseball</ClientPluginDir>
+      <ServerPluginDir>C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Plugins\puck-baseball</ServerPluginDir>
+    </PropertyGroup>
+
+    <!-- Debug/Release: copy to both (full build) -->
+    <MakeDir Directories="$(ClientPluginDir)" Condition="'$(Configuration)' != 'Server'" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(ClientPluginDir)" OverwriteReadOnlyFiles="true" Condition="'$(Configuration)' != 'Server'" />
+    <Message Importance="high" Text="Copied $(AssemblyName).dll to $(ClientPluginDir)" Condition="'$(Configuration)' != 'Server'" />
+    <ItemGroup Condition="'$(Configuration)' != 'Server'">
+      <ClientAssets Include="$(MSBuildProjectDirectory)\assets\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ClientAssets)" DestinationFiles="@(ClientAssets->'$(ClientPluginDir)\%(RecursiveDir)%(Filename)%(Extension)')" OverwriteReadOnlyFiles="true" Condition="'$(Configuration)' != 'Server'" />
+    <Message Importance="high" Text="Copied assets to $(ClientPluginDir)" Condition="'$(Configuration)' != 'Server'" />
+
+    <MakeDir Directories="$(ServerPluginDir)" Condition="'$(Configuration)' != 'Client'" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(ServerPluginDir)" OverwriteReadOnlyFiles="true" Condition="'$(Configuration)' != 'Client'" />
+    <Message Importance="high" Text="Copied $(AssemblyName).dll to $(ServerPluginDir)" Condition="'$(Configuration)' != 'Client'" />
+    <ItemGroup Condition="'$(Configuration)' != 'Client'">
+      <ServerAssets Include="$(MSBuildProjectDirectory)\assets\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ServerAssets)" DestinationFiles="@(ServerAssets->'$(ServerPluginDir)\%(RecursiveDir)%(Filename)%(Extension)')" OverwriteReadOnlyFiles="true" Condition="'$(Configuration)' != 'Client'" />
+    <Message Importance="high" Text="Copied assets to $(ServerPluginDir)" Condition="'$(Configuration)' != 'Client'" />
+  </Target>
+
+</Project>

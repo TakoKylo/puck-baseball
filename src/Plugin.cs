@@ -1,0 +1,66 @@
+using System;
+using HarmonyLib;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    public class Plugin : IPuckMod
+    {
+        public static string MOD_NAME = "puck-baseball";
+        public static string MOD_GUID = "com.puck.puck-baseball";
+
+        private StadiumReplacer stadiumReplacer;
+        private static Harmony harmony;
+
+        public bool OnEnable()
+        {
+            Debug.Log($"[{MOD_NAME}] Enabling...");
+
+            try
+            {
+                harmony = new Harmony(MOD_GUID);
+                harmony.PatchAll();
+
+                Debug.Log($"[{MOD_NAME}] Harmony patches applied.");
+
+                var patched = harmony.GetPatchedMethods();
+                int count = 0;
+                foreach (var method in patched)
+                {
+                    count++;
+                    Debug.Log($"[{MOD_NAME}] Patched: {method.DeclaringType?.Name}.{method.Name}");
+                }
+                Debug.Log($"[{MOD_NAME}] Total patches applied: {count}");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{MOD_NAME}] CRITICAL: Failed to apply Harmony patches: {ex}");
+            }
+
+            stadiumReplacer = new StadiumReplacer();
+            stadiumReplacer.Enable();
+
+            Debug.Log($"[{MOD_NAME}] Enabled.");
+            return true;
+        }
+
+        public bool OnDisable()
+        {
+            stadiumReplacer?.Disable();
+            stadiumReplacer = null;
+
+            try
+            {
+                harmony?.UnpatchSelf();
+                Debug.Log($"[{MOD_NAME}] Harmony patches removed.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{MOD_NAME}] Failed to remove Harmony patches: {ex.Message}");
+            }
+
+            Debug.Log($"[{MOD_NAME}] Disabled.");
+            return true;
+        }
+    }
+}
