@@ -1,0 +1,286 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Unity.Collections;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    public enum BaseballPosition : byte
+    {
+        None = 0,
+        Pitcher = 1,
+        Catcher = 2,
+        FirstBase = 3,
+        SecondBase = 4,
+        Shortstop = 5,
+        ThirdBase = 6,
+        LeftField = 7,
+        CenterField = 8,
+        RightField = 9,
+    }
+
+    public static class PositionManager
+    {
+        private static bool initialized = false;
+
+        // Server-side: per-team claim tracking
+        private static Dictionary<PlayerTeam, Dictionary<BaseballPosition, ulong>> teamClaims
+            = new Dictionary<PlayerTeam, Dictionary<BaseballPosition, ulong>>
+            {
+                { PlayerTeam.Red,  new Dictionary<BaseballPosition, ulong>() },
+                { PlayerTeam.Blue, new Dictionary<BaseballPosition, ulong>() },
+            };
+
+        // Server-side: reverse lookup
+        private static Dictionary<ulong, BaseballPosition> playerPosition
+            = new Dictionary<ulong, BaseballPosition>();
+
+        private const string MSG_CLAIM    = "baseball:ClaimPosition";
+        private const string MSG_UPDATE   = "baseball:PositionUpdate";
+
+        public static void Initialize()
+        {
+            if (initialized) return;
+
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnPlayerTeamChanged", OnPlayerTeamChanged);
+
+            // Defer NetworkManager-dependent setup until the level is ready
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnLevelStarted", OnLevelStarted);
+
+            initialized = true;
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager initialized");
+        }
+
+        private static void OnLevelStarted(Dictionary<string, object> _)
+        {
+            if (NetworkManager.Singleton == null) return;
+
+            // Register the appropriate messaging handler based on role
+            if (NetworkManager.Singleton.IsServer)
+            {
+                NetworkManager.Singleton.CustomMessagingManager
+                    .RegisterNamedMessageHandler(MSG_CLAIM, OnClaimMessageReceived);
+                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: registered server claim handler");
+            }
+            else
+            {
+                NetworkManager.Singleton.CustomMessagingManager
+                    .RegisterNamedMessageHandler(MSG_UPDATE, OnPositionUpdateReceived);
+                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: registered client update handler");
+            }
+        }
+
+        public static void Shutdown()
+        {
+            if (!initialized) return;
+
+            try
+            {
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnPlayerTeamChanged", OnPlayerTeamChanged);
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnLevelStarted", OnLevelStarted);
+            }
+            catch { }
+
+            try
+            {
+                if (NetworkManager.Singleton?.CustomMessagingManager != null)
+                {
+                    NetworkManager.Singleton.CustomMessagingManager
+                        .UnregisterNamedMessageHandler(MSG_CLAIM);
+                    NetworkManager.Singleton.CustomMessagingManager
+                        .UnregisterNamedMessageHandler(MSG_UPDATE);
+                }
+            }
+            catch { }
+
+            initialized = false;
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager shutdown");
+        }
+
+        // ── Public API ──────────────────────────────────────────────────────
+
+        public static BaseballPosition GetPositionForPlayer(Player player)
+        {
+            if (playerPosition.TryGetValue(player.OwnerClientId, out var pos))
+                return pos;
+            return BaseballPosition.None;
+        }
+
+        public static bool IsTeamPositionClaimed(PlayerTeam team, BaseballPosition pos)
+        {
+            if (!teamClaims.TryGetValue(team, out var claims)) return false;
+            return claims.ContainsKey(pos);
+        }
+
+        public static void ResetClaims()
+        {
+            teamClaims[PlayerTeam.Red].Clear();
+            teamClaims[PlayerTeam.Blue].Clear();
+            playerPosition.Clear();
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: claims reset");
+        }
+
+        // ── Server: receive claim request from client ────────────────────────
+
+        private static void OnClaimMessageReceived(ulong senderClientId, FastBufferReader reader)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            reader.ReadByte(out byte positionByte);
+            var requestedPos = (BaseballPosition)positionByte;
+
+            var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (playerManager == null) return;
+
+            Player player = null;
+            foreach (var p in playerManager.GetPlayers())
+            {
+                if (p.OwnerClientId == senderClientId) { player = p; break; }
+            }
+            if (player == null) return;
+
+            PlayerTeam team = player.Team.Value;
+            if (team != PlayerTeam.Red && team != PlayerTeam.Blue) return;
+
+            var claims = teamClaims[team];
+
+            // Check exclusivity
+            if (claims.TryGetValue(requestedPos, out ulong ownerId) && ownerId != senderClientId)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {senderClientId}");
+                return;
+            }
+
+            // Remove any previous claim by this player
+            ClearPlayerClaim(senderClientId, team);
+
+            // Record claim
+            claims[requestedPos] = senderClientId;
+            playerPosition[senderClientId] = requestedPos;
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {player.Username.Value} claimed {requestedPos} on {team}");
+
+            // Broadcast update to all clients
+            BroadcastPositionUpdate(senderClientId, team, requestedPos);
+
+            // Transition player into Play state by claiming any available Puck position slot
+            TransitionPlayerToPlay(player, team);
+        }
+
+        private static void ClearPlayerClaim(ulong clientId, PlayerTeam team)
+        {
+            if (!teamClaims.TryGetValue(team, out var claims)) return;
+
+            BaseballPosition? toRemove = null;
+            foreach (var kv in claims)
+            {
+                if (kv.Value == clientId) { toRemove = kv.Key; break; }
+            }
+            if (toRemove.HasValue)
+                claims.Remove(toRemove.Value);
+
+            playerPosition.Remove(clientId);
+        }
+
+        private static void BroadcastPositionUpdate(ulong clientId, PlayerTeam team, BaseballPosition pos)
+        {
+            var clients = NetworkManager.Singleton.ConnectedClientsIds;
+            foreach (ulong targetId in clients)
+            {
+                using var writer = new FastBufferWriter(10, Allocator.Temp);
+                writer.WriteValueSafe(clientId);
+                writer.WriteByte((byte)team);
+                writer.WriteByte((byte)pos);
+                NetworkManager.Singleton.CustomMessagingManager
+                    .SendNamedMessage(MSG_UPDATE, targetId, writer);
+            }
+        }
+
+        private static void TransitionPlayerToPlay(Player player, PlayerTeam team)
+        {
+            try
+            {
+                var positionManager = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
+                if (positionManager == null) return;
+
+                var slots = team == PlayerTeam.Blue
+                    ? positionManager.BluePositions
+                    : positionManager.RedPositions;
+
+                if (slots == null) return;
+
+                // Claim any unclaimed attacker slot just to trigger the Play state transition
+                var available = slots.FirstOrDefault(s => s != null && !s.IsClaimed && s.Role == PlayerRole.Attacker);
+                if (available == null)
+                    available = slots.FirstOrDefault(s => s != null && !s.IsClaimed);
+                if (available == null)
+                    available = slots.FirstOrDefault(s => s != null);
+
+                if (available != null)
+                {
+                    available.Server_Claim(player);
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: claimed Puck slot '{available.Name}' for {player.Username.Value} to trigger Play state");
+                }
+                else
+                {
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: no Puck slots available for {player.Username.Value}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] PositionManager: error transitioning to Play: {ex.Message}");
+            }
+        }
+
+        // ── Client: receive position update broadcast ────────────────────────
+
+        // Client-side mirror of team claims (for UI greying)
+        public static Dictionary<PlayerTeam, Dictionary<BaseballPosition, ulong>> ClientTeamClaims
+            = new Dictionary<PlayerTeam, Dictionary<BaseballPosition, ulong>>
+            {
+                { PlayerTeam.Red,  new Dictionary<BaseballPosition, ulong>() },
+                { PlayerTeam.Blue, new Dictionary<BaseballPosition, ulong>() },
+            };
+
+        private static void OnPositionUpdateReceived(ulong senderClientId, FastBufferReader reader)
+        {
+            reader.ReadValueSafe(out ulong playerId);
+            reader.ReadByte(out byte teamByte);
+            reader.ReadByte(out byte posByte);
+
+            var team = (PlayerTeam)teamByte;
+            var pos  = (BaseballPosition)posByte;
+
+            if (!ClientTeamClaims.ContainsKey(team)) return;
+
+            // Remove any old claim for this player across both teams
+            foreach (var claims in ClientTeamClaims.Values)
+            {
+                BaseballPosition? old = null;
+                foreach (var kv in claims)
+                    if (kv.Value == playerId) { old = kv.Key; break; }
+                if (old.HasValue) claims.Remove(old.Value);
+            }
+
+            ClientTeamClaims[team][pos] = playerId;
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager (client): player {playerId} claimed {pos} on {team}");
+        }
+
+        // ── Event: clear claim when player leaves/switches team ─────────────
+
+        private static void OnPlayerTeamChanged(Dictionary<string, object> message)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            var player  = (Player)message["player"];
+            var oldTeam = (PlayerTeam)message["oldTeam"];
+
+            ClearPlayerClaim(player.OwnerClientId, oldTeam);
+        }
+    }
+}

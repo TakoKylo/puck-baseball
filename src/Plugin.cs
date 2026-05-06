@@ -40,12 +40,26 @@ namespace PuckBaseball
             stadiumReplacer = new StadiumReplacer();
             stadiumReplacer.Enable();
 
+            PositionManager.Initialize();
+            SpawnPointManager.Initialize();
+
+#if !SERVER_BUILD
+            PositionSelectUI.Initialize();
+#endif
+
             Debug.Log($"[{MOD_NAME}] Enabled.");
             return true;
         }
 
         public bool OnDisable()
         {
+#if !SERVER_BUILD
+            PositionSelectUI.Shutdown();
+#endif
+
+            SpawnPointManager.Shutdown();
+            PositionManager.Shutdown();
+
             stadiumReplacer?.Disable();
             stadiumReplacer = null;
 
