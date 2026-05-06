@@ -212,7 +212,7 @@ namespace PuckBaseball
 
         // ── Send claim to server ─────────────────────────────────────────────
 
-        private static void ClaimPosition(BaseballPosition pos)
+        public static void ClaimPosition(BaseballPosition pos)
         {
             using var writer = new FastBufferWriter(1, Allocator.Temp);
             writer.WriteByte((byte)pos);
@@ -317,15 +317,7 @@ namespace PuckBaseball
         [HarmonyPrefix]
         public static bool InterceptPositionSelectState(Player __instance, ref PlayerState state)
         {
-            if (state == PlayerState.PositionSelectBlue || state == PlayerState.PositionSelectRed)
-            {
-                var team = state == PlayerState.PositionSelectBlue ? PlayerTeam.Blue : PlayerTeam.Red;
-                PositionSelectUI.ShowForTeam(team);
-                Debug.Log($"[{Plugin.MOD_NAME}] PositionSelectUI: intercepted {state}");
-                return false;
-            }
-
-            PositionSelectUI.Hide();
+            // Native Puck position select UI is used — let the RPC run unmodified.
             return true;
         }
 
@@ -333,9 +325,30 @@ namespace PuckBaseball
         [HarmonyPrefix]
         public static bool BlockPositionSelectEvent(string eventName)
         {
+            if (NetworkManager.Singleton?.IsServer == true && NetworkManager.Singleton.IsClient == false) return true;
             if (eventName == "Event_Client_OnPlayerRequestPositionSelect")
                 return false;
             return true;
+        }
+
+        [HarmonyPatch(typeof(PlayerPositionManagerController), "Event_Client_OnPositionSelectClickPosition")]
+        [HarmonyPrefix]
+        public static bool HandleOutfieldClick(Dictionary<string, object> message)
+        {
+            if (message == null) return true;
+            var pp = message["playerPosition"] as PlayerPosition;
+            if (pp == null) return true;
+
+            // Real scene positions have a NetworkObject — let Puck handle those normally.
+            // Our fake outfield slots have no NetworkObject, so we route through MSG_CLAIM instead.
+            if (pp.GetComponent<NetworkObject>() != null) return true;
+
+            var baseballPos = SpawnPointManager.LabelToPosition(pp.Name);
+            if (baseballPos == BaseballPosition.None) return true;
+
+            PositionSelectUI.ClaimPosition(baseballPos);
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionSelectUI: outfield click routed -> {baseballPos}");
+            return false;
         }
     }
 }

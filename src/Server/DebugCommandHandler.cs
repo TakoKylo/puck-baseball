@@ -203,7 +203,7 @@ namespace PuckBaseball
 
                         PositionManager.ForceSetPosition(fakeId, team, pos);
 
-                        Vector3 spawnPos = SpawnPointManager.GetSpawnPositionForPlayer(player);
+                        Vector3 spawnPos = SpawnPointManager.GetSpawnPosition(pos);
                         Vector3 homeDir  = new Vector3(-0.257f, 0f, 0.253f) - spawnPos;
                         homeDir.y = 0f;
                         Quaternion rot = homeDir == Vector3.zero

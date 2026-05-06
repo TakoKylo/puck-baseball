@@ -61,13 +61,89 @@ namespace PuckBaseball
         private static void OnLevelStarted(Dictionary<string, object> _)
         {
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: OnLevelStarted");
+            ExpandPositionSlotsToNine();
             MovePlayerPositions();
+        }
+
+        // Fires after PlayerPositionManagerController calls SetBluePositions/SetRedPositions.
+        // Runs on both client and server — expands the list from 6 to 9 by cloning the template.
+        // Guard against recursion since we call Set*Positions ourselves.
+        // Expands Blue and Red position slot lists from 6 to 9 by cloning the template slot.
+        // Mutates the private backing list via Traverse — never calls SetBluePositions/SetRedPositions
+        // so no events fire and Puck's EventDependencyTrigger is not disturbed.
+        private static void ExpandPositionSlotsToNine()
+        {
+            // Dedicated server: no UI to show circles on, and any NetworkBehaviour creation
+            // triggers ScenePlacedObjects hash conflicts that break NGO. Skip entirely.
+            if (NetworkManager.Singleton?.IsServer == true && NetworkManager.Singleton.IsClient == false)
+                return;
+
+            var pm = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
+            if (pm == null) return;
+
+            ExpandTeamSlots(pm, PlayerTeam.Blue, "bluePositions");
+            ExpandTeamSlots(pm, PlayerTeam.Red, "redPositions");
+        }
+
+        private static void ExpandTeamSlots(PlayerPositionManager pm, PlayerTeam team, string fieldName)
+        {
+            var slots = Traverse.Create(pm).Field(fieldName).GetValue<List<PlayerPosition>>();
+            if (slots == null || slots.Count == 0 || slots.Count >= 9) return;
+
+            int needed = 9 - slots.Count;
+
+            for (int i = 0; i < needed; i++)
+            {
+                try
+                {
+                    // Client-only: plain GameObject with PlayerPosition but NO NetworkObject.
+                    // NetworkObject registration (ScenePlacedObjects) requires unique hashes — new objects
+                    // all hash to 0 and collide. Without NetworkObject, PlayerPosition is visual-only
+                    // (circles show, clicking NYI).
+                    var baseballPos = SlotIndexToPosition(slots.Count);
+                    var go = new UnityEngine.GameObject($"Baseball_{team}_{slots.Count}");
+                    var pp = go.AddComponent<PlayerPosition>();
+                    pp.Name = PositionLabels[baseballPos];
+                    pp.Team = team;
+                    pp.Role = PlayerRole.Attacker;
+                    go.transform.position = Spawns[baseballPos];
+                    slots.Add(pp);
+                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: expanded {team} to {slots.Count} slots");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError($"[{Plugin.MOD_NAME}] SpawnPointManager: slot expand error: {ex.Message}");
+                    break;
+                }
+            }
+        }
+
+        private static readonly BaseballPosition[] SlotOrder = new[]
+        {
+            BaseballPosition.Pitcher, BaseballPosition.Catcher,
+            BaseballPosition.FirstBase, BaseballPosition.SecondBase,
+            BaseballPosition.Shortstop, BaseballPosition.ThirdBase,
+            BaseballPosition.LeftField, BaseballPosition.CenterField,
+            BaseballPosition.RightField,
+        };
+
+        private static BaseballPosition SlotIndexToPosition(int index)
+        {
+            return index < SlotOrder.Length ? SlotOrder[index] : BaseballPosition.Pitcher;
+        }
+
+        public static BaseballPosition LabelToPosition(string label)
+        {
+            foreach (var kv in PositionLabels)
+                if (kv.Value == label) return kv.Key;
+            return BaseballPosition.None;
         }
 
         private static void OnLevelSpawned(Dictionary<string, object> _)
         {
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: OnLevelSpawned");
             MovePlayerPositions();
+            RepositionSelectionCameras();
         }
 
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
@@ -92,6 +168,11 @@ namespace PuckBaseball
             if (pos == BaseballPosition.None) return Vector3.zero;
             if (Spawns.TryGetValue(pos, out var v)) return v;
             return Vector3.zero;
+        }
+
+        public static Vector3 GetSpawnPosition(BaseballPosition pos)
+        {
+            return Spawns.TryGetValue(pos, out var v) ? v : Vector3.zero;
         }
 
         private static Quaternion FaceHomePlate(Vector3 from)
@@ -151,6 +232,41 @@ namespace PuckBaseball
         /// Moves Puck's PlayerPosition GameObjects to our spawn locations so the game's
         /// own spawning system also lands in the right place.
         /// </summary>
+        // Camera sits behind home plate (~10, 55, -25), looks at field center (~-28, 0, 28)
+        private static readonly Vector3 SelectionCamPos = new Vector3(10f, 55f, -25f);
+        private static readonly Vector3 SelectionCamLookAt = new Vector3(-28f, 0f, 28f);
+
+        public static void RepositionSelectionCameras()
+        {
+            try
+            {
+                var lm = NetworkBehaviourSingleton<LevelManager>.Instance;
+                if (lm == null) return;
+
+                var blueCam  = Traverse.Create(lm).Field("bluePositionSelectionCamera").GetValue<BaseCamera>();
+                var redCam   = Traverse.Create(lm).Field("redPositionSelectionCamera").GetValue<BaseCamera>();
+
+                Quaternion rot = Quaternion.LookRotation((SelectionCamLookAt - SelectionCamPos).normalized);
+
+                if (blueCam != null)
+                {
+                    blueCam.transform.position = SelectionCamPos;
+                    blueCam.transform.rotation = rot;
+                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: repositioned blue selection camera");
+                }
+                if (redCam != null)
+                {
+                    redCam.transform.position = SelectionCamPos;
+                    redCam.transform.rotation = rot;
+                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: repositioned red selection camera");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] SpawnPointManager: camera reposition error: {ex.Message}");
+            }
+        }
+
         public static void MovePlayerPositions()
         {
             try
@@ -181,6 +297,20 @@ namespace PuckBaseball
             }
         }
 
+        private static readonly Dictionary<BaseballPosition, string> PositionLabels
+            = new Dictionary<BaseballPosition, string>
+        {
+            { BaseballPosition.Pitcher,    "P"  },
+            { BaseballPosition.Catcher,    "C"  },
+            { BaseballPosition.FirstBase,  "1B" },
+            { BaseballPosition.SecondBase, "2B" },
+            { BaseballPosition.Shortstop,  "SS" },
+            { BaseballPosition.ThirdBase,  "3B" },
+            { BaseballPosition.LeftField,  "LF" },
+            { BaseballPosition.CenterField,"CF" },
+            { BaseballPosition.RightField, "RF" },
+        };
+
         private static void MoveSlots(System.Collections.Generic.List<PlayerPosition> slots,
                                        BaseballPosition[] order, string teamLabel)
         {
@@ -191,7 +321,8 @@ namespace PuckBaseball
                 if (slots[i] == null) continue;
                 var newPos = Spawns[order[i]];
                 slots[i].transform.position = newPos;
-                Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: moved {teamLabel}[{i}] ({slots[i].Name}) -> {order[i]} at {newPos}");
+                slots[i].Name = PositionLabels[order[i]];
+                Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: moved {teamLabel}[{i}] -> {order[i]} ({slots[i].Name}) at {newPos}");
             }
         }
     }

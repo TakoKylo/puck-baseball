@@ -303,6 +303,28 @@ namespace PuckBaseball
             var oldTeam = (PlayerTeam)message["oldTeam"];
 
             ClearPlayerClaim(player.OwnerClientId, oldTeam);
+
+            // Auto-claim any Puck slot so the player can spawn immediately (pattern from de_dust_2 AutoPositionAssign)
+            var newTeam = player.Team.Value;
+            if (newTeam != PlayerTeam.Blue && newTeam != PlayerTeam.Red) return;
+
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
+                if (pm == null) return;
+                var slots = newTeam == PlayerTeam.Blue ? pm.BluePositions : pm.RedPositions;
+                if (slots == null) return;
+                var available = slots.FirstOrDefault(s => s != null && !s.IsClaimed);
+                if (available != null)
+                {
+                    available.Server_Claim(player);
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: auto-claimed Puck slot '{available.Name}' for {player.Username.Value}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] PositionManager: auto-claim error: {ex.Message}");
+            }
         }
     }
 }
