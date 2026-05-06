@@ -1,0 +1,263 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    // Manages the single baseball (puck) on the field.
+    // Spawns it at the pitcher's mound on game start and respawns it when it goes out of play.
+    public class BallManager : MonoBehaviour
+    {
+        private static BallManager instance;
+
+        private static Puck currentBall = null;
+        private static bool initialized = false;
+
+        // Pitcher position from SpawnPointManager
+        private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
+
+        // Ball is "out of play" when it travels beyond this distance from home plate
+        private const float OUT_OF_PLAY_DIST = 90f;
+        private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
+
+        private float checkTimer = 0f;
+        private const float CHECK_INTERVAL = 1f;
+
+        // Slight delay between respawns to let the current ball settle
+        private static Coroutine respawnCoroutine = null;
+
+        public static void Initialize()
+        {
+            if (initialized) return;
+
+            var go = new GameObject("BaseballBallManager");
+            DontDestroyOnLoad(go);
+            instance = go.AddComponent<BallManager>();
+
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnLevelStarted", OnLevelStarted);
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+
+            initialized = true;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager initialized");
+        }
+
+        public static void Shutdown()
+        {
+            if (!initialized) return;
+
+            try
+            {
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnLevelStarted", OnLevelStarted);
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            }
+            catch { }
+
+            currentBall = null;
+            respawnCoroutine = null;
+
+            if (instance != null)
+            {
+                Destroy(instance.gameObject);
+                instance = null;
+            }
+
+            initialized = false;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager shutdown");
+        }
+
+        // ── Events ───────────────────────────────────────────────────────────
+
+        private static void OnLevelStarted(Dictionary<string, object> _)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager: level started, scheduling ball spawn");
+            instance?.StartCoroutine(SpawnAfterDelay(2f));
+        }
+
+        private static void OnGamePhaseChanged(Dictionary<string, object> message)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            var newPhase = (GamePhase)message["newGamePhase"];
+            if (newPhase == GamePhase.FaceOff)
+            {
+                Server_RespawnBall();
+            }
+            else if (newPhase == GamePhase.Warmup)
+            {
+                DespawnBall();
+                instance?.StartCoroutine(SpawnAfterDelay(2f));
+            }
+        }
+
+        // ── Update: out-of-play monitor ──────────────────────────────────────
+
+        private void Update()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            StrikeZone.Tick(Time.deltaTime);
+
+            checkTimer += Time.deltaTime;
+            if (checkTimer < CHECK_INTERVAL) return;
+            checkTimer = 0f;
+
+            CheckBallInPlay();
+        }
+
+        private void CheckBallInPlay()
+        {
+            if (currentBall == null)
+            {
+                // Ball gone, respawn
+                Server_RespawnBall();
+                return;
+            }
+
+            float dist = Vector3.Distance(currentBall.transform.position, HomePlate);
+            if (dist > OUT_OF_PLAY_DIST || currentBall.transform.position.y < -5f)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ball out of play (dist={dist:F1}), respawning");
+                Server_RespawnBall();
+            }
+
+            // Also despawn any extra pucks (vanilla pucks that slipped through)
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                if (pm == null) return;
+                var pucks = pm.GetPucks(false);
+                if (pucks == null) return;
+                foreach (var p in pucks.ToArray())
+                {
+                    if (p == null) continue;
+                    if (p == currentBall) continue;
+                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: despawning extra puck {p.NetworkObjectId}");
+                    pm.Server_DespawnPuck(p);
+                }
+            }
+            catch { }
+        }
+
+        // ── Ball spawning ────────────────────────────────────────────────────
+
+        public static float PitchSpeed  = 25f;
+        public static float PitchAimY   = 4.5f;
+
+        public static void Server_Pitch()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (instance == null) return;
+
+            if (respawnCoroutine != null)
+                instance.StopCoroutine(respawnCoroutine);
+
+            respawnCoroutine = instance.StartCoroutine(PitchCoroutine());
+        }
+
+        private static IEnumerator PitchCoroutine()
+        {
+            DespawnBall();
+            yield return new WaitForSeconds(0.2f);
+
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                if (pm == null) yield break;
+
+                var aimTarget = new Vector3(HomePlate.x, PitchAimY, HomePlate.z);
+                Vector3 direction = (aimTarget - PitcherSpawn).normalized;
+                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, direction * PitchSpeed, false);
+
+                if (currentBall != null)
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched speed={PitchSpeed} aimY={PitchAimY}");
+                    StrikeZone.OnPitchFired();
+                }
+            }
+            finally
+            {
+                respawnCoroutine = null;
+            }
+        }
+
+        public static void Server_RespawnBall()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (instance == null) return;
+
+            if (respawnCoroutine != null)
+                instance.StopCoroutine(respawnCoroutine);
+
+            respawnCoroutine = instance.StartCoroutine(RespawnCoroutine());
+        }
+
+        private static IEnumerator RespawnCoroutine()
+        {
+            DespawnBall();
+            yield return new WaitForSeconds(0.5f);
+            SpawnBall();
+            respawnCoroutine = null;
+        }
+
+        private static IEnumerator SpawnAfterDelay(float delay)
+        {
+            yield return new WaitForSeconds(delay);
+            if (currentBall == null)
+                SpawnBall();
+        }
+
+        private static void SpawnBall()
+        {
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                if (pm == null)
+                {
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: PuckManager not found");
+                    return;
+                }
+
+                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, Vector3.zero, false);
+
+                if (currentBall != null)
+                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
+                else
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: Server_SpawnPuck returned null");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] BallManager: spawn error: {ex.Message}");
+            }
+        }
+
+        private static void DespawnBall()
+        {
+            if (currentBall == null) return;
+
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                pm?.Server_DespawnPuck(currentBall);
+            }
+            catch { }
+
+            currentBall = null;
+        }
+
+        // ── Accessors ────────────────────────────────────────────────────────
+
+        public static Puck CurrentBall => currentBall;
+
+        public static Vector3 GetBallPosition()
+        {
+            return currentBall != null ? currentBall.transform.position : Vector3.zero;
+        }
+    }
+}

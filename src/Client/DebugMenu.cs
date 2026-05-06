@@ -20,6 +20,7 @@ namespace PuckBaseball
         private const string MSG_RESPONSE = "baseball:debugResponse";
 
         private InputAction toggleAction;
+        private InputAction pitchAction;
 
         private static readonly string[] TabNames = { "Spawning", "Phases", "Info" };
 
@@ -93,12 +94,19 @@ namespace PuckBaseball
                 Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: {(showMenu ? "open" : "closed")}");
             };
             toggleAction.Enable();
+
+            pitchAction = new InputAction("PitchTest", InputActionType.Button);
+            pitchAction.AddBinding("<Keyboard>/f7");
+            pitchAction.performed += _ => SendCmd("pitch_test");
+            pitchAction.Enable();
         }
 
         private void CleanupInput()
         {
             toggleAction?.Disable();
             toggleAction?.Dispose();
+            pitchAction?.Disable();
+            pitchAction?.Dispose();
         }
 
         private static void OnResponseReceived(ulong _, FastBufferReader reader)
@@ -213,6 +221,22 @@ namespace PuckBaseball
             if (GUILayout.Button("Start Warmup"))  SendCmd("start_warmup");
             if (GUILayout.Button("Start Match"))   SendCmd("start_match");
             if (GUILayout.Button("Next Inning"))   SendCmd("next_inning");
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== PITCHING ===", Bold());
+            if (GUILayout.Button("Pitch Test [F7]")) SendCmd("pitch_test");
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Speed:", GUILayout.Width(50));
+            if (GUILayout.Button("-", GUILayout.Width(30))) SendCmd("pitch_speed_down");
+            if (GUILayout.Button("+", GUILayout.Width(30))) SendCmd("pitch_speed_up");
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("AimY:", GUILayout.Width(50));
+            if (GUILayout.Button("-", GUILayout.Width(30))) SendCmd("pitch_aim_down");
+            if (GUILayout.Button("+", GUILayout.Width(30))) SendCmd("pitch_aim_up");
+            GUILayout.EndHorizontal();
         }
 
         // ── Info tab ──────────────────────────────────────────────────────────
@@ -245,6 +269,12 @@ namespace PuckBaseball
             {
                 GUILayout.Label("No local player found");
             }
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== SWING DETECTION ===", Bold());
+            GUILayout.Label($"Total Swings: {SwingDetector.TotalSwings}");
+            GUILayout.Label($"Last Swing:   {SwingDetector.LastSwing}");
+            GUILayout.Label($"Threshold:    {SwingDetector.SWING_THRESHOLD} rad/s");
 
             GUILayout.Space(8);
             GUILayout.Label("=== SERVER ===", Bold());

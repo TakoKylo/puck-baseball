@@ -98,6 +98,11 @@ namespace PuckBaseball
                 case "start_warmup": StartWarmup(senderClientId); break;
                 case "start_match":  StartMatch(senderClientId); break;
                 case "next_inning":  NextInning(senderClientId); break;
+                case "pitch_test":        PitchTest(senderClientId); break;
+                case "pitch_speed_up":    PitchAdjust(senderClientId,  5f, 0f); break;
+                case "pitch_speed_down":  PitchAdjust(senderClientId, -5f, 0f); break;
+                case "pitch_aim_up":      PitchAdjust(senderClientId,  0f, 0.5f); break;
+                case "pitch_aim_down":    PitchAdjust(senderClientId,  0f, -0.5f); break;
                 default:
                     SendResponse(senderClientId, false, $"Unknown command: {cmd}");
                     break;
@@ -151,6 +156,19 @@ namespace PuckBaseball
                 SendResponse(sender, true, "Next inning started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
+        }
+
+        private static void PitchTest(ulong sender)
+        {
+            BallManager.Server_Pitch();
+            SendResponse(sender, true, $"Pitch fired (speed={BallManager.PitchSpeed} aimY={BallManager.PitchAimY})");
+        }
+
+        private static void PitchAdjust(ulong sender, float dSpeed, float dAim)
+        {
+            BallManager.PitchSpeed = Mathf.Max(5f, BallManager.PitchSpeed + dSpeed);
+            BallManager.PitchAimY  = BallManager.PitchAimY + dAim;
+            SendResponse(sender, true, $"Pitch: speed={BallManager.PitchSpeed} aimY={BallManager.PitchAimY:F1}");
         }
 
         // ── Bot spawning ──────────────────────────────────────────────────────

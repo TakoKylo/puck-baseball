@@ -43,6 +43,9 @@ namespace PuckBaseball
             CrowdPatches.Initialize();
             PositionManager.Initialize();
             SpawnPointManager.Initialize();
+            InningManager.Initialize();
+            BallManager.Initialize();
+            SwingDetector.Initialize();
 
             DebugCommandHandler.Initialize();
 
@@ -61,6 +64,9 @@ namespace PuckBaseball
             DebugMenu.Shutdown();
             PositionSelectUI.Shutdown();
 #endif
+            SwingDetector.Shutdown();
+            BallManager.Shutdown();
+            InningManager.Shutdown();
             DebugCommandHandler.Shutdown();
             SpawnPointManager.Shutdown();
             CrowdPatches.Shutdown();
