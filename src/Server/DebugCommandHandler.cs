@@ -1,4 +1,3 @@
-#if SERVER_BUILD
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -284,8 +283,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
         }
 
-        public static bool IsFakePlayer(Player player)  => fakePlayers.Contains(player);
-        public static bool IsFakeClientId(ulong id)     => id >= 8888888UL && id < 8888888UL + 1000;
+        public static bool IsFakePlayer(Player player) => fakePlayers.Contains(player);
+        public static bool IsFakeClientId(ulong id)    => id >= 8888888UL && id < 8888888UL + 1000;
     }
 }
-#endif
