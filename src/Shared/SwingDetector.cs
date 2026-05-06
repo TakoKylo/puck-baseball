@@ -12,6 +12,7 @@ namespace PuckBaseball
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
+        private const float HIT_RADIUS = 1.5f;      // units — blade-to-ball distance that counts as contact
         private const float SWING_COOLDOWN  = 0.4f; // seconds between swings per stick
         private const string MSG_SWING = "baseball:SwingEvent";
 
@@ -169,7 +170,32 @@ namespace PuckBaseball
             TotalSwings++;
             LastSwing = $"{playerName} ({teamName}) vel={velocity:F1}";
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: SWING — {LastSwing}");
-            GameChat.Send($"[SWING] {playerName} ({teamName})");
+
+            if (StrikeZone.IsPitchActive)
+            {
+                // Classify as hit or miss based on blade-to-ball distance
+                var ball = BallManager.CurrentBall;
+                float dist = ball != null
+                    ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
+                    : float.MaxValue;
+
+                if (dist <= HIT_RADIUS)
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: HIT (dist={dist:F2})");
+                    StrikeZone.OnHit();
+                    GameChat.Send($"[HIT] {playerName} makes contact!");
+                }
+                else
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: MISS (dist={dist:F2})");
+                    StrikeZone.OnSwingAndMiss();
+                    GameChat.Send($"[STRIKE] {playerName} swings and misses! (dist={dist:F1})");
+                }
+            }
+            else
+            {
+                GameChat.Send($"[SWING] {playerName} ({teamName})");
+            }
 
             BroadcastSwing(playerName, teamName, TotalSwings);
         }

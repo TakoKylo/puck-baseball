@@ -75,6 +75,24 @@ namespace PuckBaseball
 
         // ── Resolution ────────────────────────────────────────────────────────
 
+        // Called by SwingDetector when swing + contact detected during a live pitch.
+        public static void OnHit()
+        {
+            if (!pitchActive) return;
+            pitchActive = false;
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch cancelled (hit)");
+            // Chat handled by SwingDetector
+        }
+
+        // Called by SwingDetector when swing + no contact detected during a live pitch.
+        public static void OnSwingAndMiss()
+        {
+            if (!pitchActive) return;
+            pitchActive = false;
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging)");
+            // Chat handled by SwingDetector
+        }
+
         private static void Resolve()
         {
             pitchActive = false;
