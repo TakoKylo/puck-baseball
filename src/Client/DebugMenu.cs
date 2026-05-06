@@ -272,7 +272,8 @@ namespace PuckBaseball
 
             GUILayout.Space(8);
             GUILayout.Label("=== AT-BAT ===", Bold());
-            GUILayout.Label($"Count:  {AtBatManager.Balls} balls  {AtBatManager.Strikes} strikes");
+            GUILayout.Label($"Count:   {AtBatManager.Balls} balls  {AtBatManager.Strikes} strikes");
+            GUILayout.Label($"Runners: {BaseRunnerTracker.GetRunnerStatus()}");
 
             GUILayout.Space(8);
             GUILayout.Label("=== SWING DETECTION ===", Bold());
