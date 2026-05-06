@@ -100,13 +100,38 @@ namespace PuckBaseball
             }
         }
 
+        // Contact confirmed — defer fair/foul decision to FoulDetector.
         public static void OnHit(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            FoulDetector.StartBallInPlay(playerName);
+        }
 
+        // Called by FoulDetector when ball lands in fair territory.
+        public static void OnFairHit(string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
-            GameChat.Send($"[HIT] {who} makes contact! Count was {Balls}-{Strikes}");
+            GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
             Reset();
+        }
+
+        // Called by FoulDetector when ball lands in foul territory.
+        public static void OnFoulBall(string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
+            if (Strikes < 2)
+            {
+                Strikes++;
+                GameChat.Send($"[FOUL] {who} — Strike {Strikes}. Count: {Balls}-{Strikes}");
+            }
+            else
+            {
+                GameChat.Send($"[FOUL] {who} — Count stays {Balls}-{Strikes}");
+            }
+            Broadcast();
+            // BallManager.Server_RespawnBall() is called by FoulDetector.Resolve — not here
         }
 
         public static void Reset(bool broadcast = true)

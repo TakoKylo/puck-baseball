@@ -103,6 +103,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
 
             StrikeZone.Tick(Time.deltaTime);
+            FoulDetector.Tick(Time.deltaTime);
 
             checkTimer += Time.deltaTime;
             if (checkTimer < CHECK_INTERVAL) return;
@@ -191,6 +192,8 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
             if (instance == null) return;
+
+            FoulDetector.ClearBallInPlay();
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
