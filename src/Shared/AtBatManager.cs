@@ -73,6 +73,7 @@ namespace PuckBaseball
             {
                 GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
                 InningManager.Server_AddOut();
+                BatterManager.AdvanceBatter();
                 Reset();
             }
             else
@@ -91,6 +92,7 @@ namespace PuckBaseball
             if (Balls >= MAX_BALLS)
             {
                 GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
+                BatterManager.AdvanceBatter();
                 Reset();
             }
             else
@@ -113,6 +115,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
+            BatterManager.AdvanceBatter();
             Reset();
         }
 

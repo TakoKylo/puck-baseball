@@ -17,10 +17,9 @@ namespace PuckBaseball
         public static int  HomeRuns    { get; private set; } = 0;
         public static int  AwayRuns    { get; private set; } = 0;
 
-        // Blue = Home (bats bottom of inning), Red = Away (bats top of inning)
-        // Top half → Away (Red) bats. Bottom half → Home (Blue) bats.
-        public static PlayerTeam BattingTeam => Half == 0 ? PlayerTeam.Red : PlayerTeam.Blue;
-        public static PlayerTeam FieldingTeam => Half == 0 ? PlayerTeam.Blue : PlayerTeam.Red;
+        // Blue bats first (top of inning). Red bats bottom.
+        public static PlayerTeam BattingTeam => Half == 0 ? PlayerTeam.Blue : PlayerTeam.Red;
+        public static PlayerTeam FieldingTeam => Half == 0 ? PlayerTeam.Red  : PlayerTeam.Blue;
 
         public static bool GameOver { get; private set; } = false;
 

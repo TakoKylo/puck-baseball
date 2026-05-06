@@ -135,7 +135,38 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
 
-            foreach (var stick in cooldowns.Keys.ToArray())
+            var sticks = cooldowns.Keys.ToArray();
+
+            // ── Passive contact check ─────────────────────────────────────────
+            // If the ball is within HIT_RADIUS of any stick while a pitch is live
+            // and no swing was detected, the stick deflected the ball passively.
+            if (StrikeZone.IsPitchActive && !FoulDetector.BallInPlay)
+            {
+                var ball = BallManager.CurrentBall;
+                if (ball != null)
+                {
+                    var battingTeam = InningManager.BattingTeam;
+                    foreach (var stick in sticks)
+                    {
+                        if (stick == null || stick.Player == null) continue;
+                        if (stick.Player.Team.Value != battingTeam) continue;
+                        // Only check the current batter's stick
+                        if (BatterManager.CurrentBatterClientId.HasValue &&
+                            stick.Player.OwnerClientId != BatterManager.CurrentBatterClientId.Value) continue;
+                        float d = Vector3.Distance(stick.BladeHandlePosition, ball.transform.position);
+                        if (d <= HIT_RADIUS)
+                        {
+                            string who = stick.Player.Username.Value.ToString();
+                            Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: passive contact (dist={d:F2}) by {who}");
+                            StrikeZone.OnHit(who);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // ── Swing detection ───────────────────────────────────────────────
+            foreach (var stick in sticks)
             {
                 if (stick == null || stick.Rigidbody == null || stick.Player == null)
                     continue;
@@ -173,17 +204,28 @@ namespace PuckBaseball
 
             if (StrikeZone.IsPitchActive)
             {
-                var ball = BallManager.CurrentBall;
-                float dist = ball != null
-                    ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
-                    : float.MaxValue;
+                // Only the current batter's swing affects pitch outcome
+                bool isBatter = !BatterManager.CurrentBatterClientId.HasValue ||
+                                stick.Player.OwnerClientId == BatterManager.CurrentBatterClientId.Value;
 
-                Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
-
-                if (dist <= HIT_RADIUS)
-                    StrikeZone.OnHit(playerName);
+                if (!isBatter)
+                {
+                    GameChat.Send($"[SWING] {playerName} ({teamName})");
+                }
                 else
-                    StrikeZone.OnSwingAndMiss(playerName);
+                {
+                    var ball = BallManager.CurrentBall;
+                    float dist = ball != null
+                        ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
+                        : float.MaxValue;
+
+                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
+
+                    if (dist <= HIT_RADIUS)
+                        StrikeZone.OnHit(playerName);
+                    else
+                        StrikeZone.OnSwingAndMiss(playerName);
+                }
             }
             else
             {

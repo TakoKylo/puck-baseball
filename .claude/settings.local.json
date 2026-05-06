@@ -28,7 +28,14 @@
       "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start-2\\)..\\($start+80\\)] | ForEach-Object { $_ })",
       "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start+70\\)..\\($start+130\\)] | ForEach-Object { $_ })",
       "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start-2\\)..\\($start+100\\)] | ForEach-Object { $_ })",
-      "Bash(sort -t/ -k9)"
+      "Bash(sort -t/ -k9)",
+      "PowerShell(Get-Item \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck 2026.05.06 - 16.11.38.03.mp4\" | Select-Object Name, @{N='Size_MB';E={[math]::Round\\($_.Length/1MB,2\\)}})",
+      "PowerShell($f = Get-Item \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck 2026.05.06 - 16.11.38.03.mp4\"; Write-Output \"$\\($f.Name\\) — $\\([math]::Round\\($f.Length/1MB,2\\)\\) MB\")",
+      "PowerShell(Get-ChildItem *)",
+      "PowerShell(winget install *)",
+      "PowerShell($src = \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck 2026.05.06 - 16.11.38.03.mp4\"; $dst = \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck_compressed.mp4\"; & \"C:\\\\Users\\\\kyle\\\\AppData\\\\Local\\\\Microsoft\\\\WinGet\\\\Links\\\\ffmpeg.exe\" -i $src -b:v 1200k -b:a 128k -y $dst 2>&1 | Select-Object -Last 3)",
+      "Bash(git merge *)",
+      "Bash(git stash *)"
     ]
   }
 }

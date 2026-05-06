@@ -17,12 +17,44 @@ namespace PuckBaseball
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.850f,  30.820f) },
             { BaseballPosition.Shortstop,   new Vector3(-29.610f,  0.850f,  17.750f) },
             { BaseballPosition.ThirdBase,   new Vector3(-29.110f,  0.850f,   4.290f) },
-            { BaseballPosition.LeftField,   new Vector3(-60.883f,  0.962f,  10.250f) },
-            // CenterField approximated — rename CenterFleldSpawn→CenterFieldSpawn in Unity,
-            // re-run extractor, and update this value
-            { BaseballPosition.CenterField, new Vector3(-35.000f,  0.962f,  40.000f) },
-            { BaseballPosition.RightField,  new Vector3( -9.980f,  0.962f,  59.760f) },
+            { BaseballPosition.LeftField,   new Vector3(-60.883f,  0.9615f, 10.250f) },
+            { BaseballPosition.CenterField, new Vector3(-50.080f,  0.9615f, 50.080f) },
+            { BaseballPosition.RightField,  new Vector3( -9.980f,  0.9615f, 59.760f) },
         };
+
+        // Batter's box (right-handed). LH box at (0.536, 0.887, 0.917) deferred.
+        public static readonly Vector3 BatterSpawn = new Vector3(-0.983f, 0.895f, -0.462f);
+
+        private static readonly Vector3[] RedBenchPositions =
+        {
+            new Vector3( -8.025f, 1.381f, -22.811f),
+            new Vector3( -9.870f, 1.381f, -22.615f),
+            new Vector3(-11.806f, 1.381f, -22.446f),
+            new Vector3(-13.756f, 1.381f, -22.330f),
+            new Vector3(-15.681f, 1.381f, -22.142f),
+            new Vector3(-17.807f, 1.381f, -21.980f),
+            new Vector3(-19.508f, 1.381f, -21.861f),
+            new Vector3(-21.533f, 1.381f, -21.674f),
+        };
+
+        private static readonly Vector3[] BlueBenchPositions =
+        {
+            new Vector3(21.671f, 1.381f, 21.457f),
+            new Vector3(21.828f, 1.381f, 19.561f),
+            new Vector3(22.003f, 1.310f, 17.690f),
+            new Vector3(22.134f, 1.413f, 15.761f),
+            new Vector3(22.248f, 1.381f, 13.813f),
+            new Vector3(22.494f, 1.381f, 11.797f),
+            new Vector3(22.593f, 1.381f,  9.916f),
+            new Vector3(22.731f, 1.381f,  8.098f),
+        };
+
+        public static Vector3 GetBenchPosition(PlayerTeam team, int index)
+        {
+            var arr = team == PlayerTeam.Red ? RedBenchPositions : BlueBenchPositions;
+            if (index < 0 || index >= arr.Length) return Vector3.zero;
+            return arr[index];
+        }
 
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
 

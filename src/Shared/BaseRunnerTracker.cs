@@ -12,10 +12,11 @@ namespace PuckBaseball
     public class BaseRunnerTracker : MonoBehaviour
     {
         // ── Base positions (from SpawnPointManager / BallManager) ────────────
-        private static readonly Vector3 PosHome = new Vector3(-0.257f, 0f,     0.253f);
-        private static readonly Vector3 Pos1B   = new Vector3(-5.967f, 0.850f, 29.337f);
-        private static readonly Vector3 Pos2B   = new Vector3(-20.040f,0.850f, 30.820f);
-        private static readonly Vector3 Pos3B   = new Vector3(-29.110f,0.850f,  4.290f);
+        // Actual base bag positions (from spawn_points.json), not fielder spawn positions
+        private static readonly Vector3 PosHome = new Vector3( -0.257f, 0.150f,  0.253f);
+        private static readonly Vector3 Pos1B   = new Vector3( -0.665f, 0.150f, 26.530f);
+        private static readonly Vector3 Pos2B   = new Vector3(-27.081f, 0.150f, 27.071f);
+        private static readonly Vector3 Pos3B   = new Vector3(-26.526f, 0.150f,  0.674f);
 
         private static readonly Vector3[] Bases = { PosHome, Pos1B, Pos2B, Pos3B };
         private static readonly string[]  BaseNames = { "Home", "1B", "2B", "3B" };
