@@ -43,8 +43,12 @@ namespace PuckBaseball
             PositionManager.Initialize();
             SpawnPointManager.Initialize();
 
+#if SERVER_BUILD
+            DebugCommandHandler.Initialize();
+#endif
 #if !SERVER_BUILD
             PositionSelectUI.Initialize();
+            DebugMenu.Initialize();
 #endif
 
             Debug.Log($"[{MOD_NAME}] Enabled.");
@@ -54,7 +58,11 @@ namespace PuckBaseball
         public bool OnDisable()
         {
 #if !SERVER_BUILD
+            DebugMenu.Shutdown();
             PositionSelectUI.Shutdown();
+#endif
+#if SERVER_BUILD
+            DebugCommandHandler.Shutdown();
 #endif
 
             SpawnPointManager.Shutdown();

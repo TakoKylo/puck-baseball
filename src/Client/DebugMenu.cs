@@ -1,0 +1,282 @@
+#if !SERVER_BUILD
+using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace PuckBaseball
+{
+    public class DebugMenu : MonoBehaviour
+    {
+        private static DebugMenu instance;
+
+        private bool showMenu = false;
+        private Rect windowRect = new Rect(20, 20, 420, 600);
+        private Vector2 scrollPos = Vector2.zero;
+        private int selectedTab = 0;
+
+        private const string MSG_CMD      = "baseball:debug";
+        private const string MSG_RESPONSE = "baseball:debugResponse";
+
+        private InputAction toggleAction;
+
+        private static readonly string[] TabNames = { "Spawning", "Phases", "Info" };
+
+        private static readonly (BaseballPosition pos, string label)[] AllPositions = new[]
+        {
+            (BaseballPosition.Pitcher,    "P"),
+            (BaseballPosition.Catcher,    "C"),
+            (BaseballPosition.FirstBase,  "1B"),
+            (BaseballPosition.SecondBase, "2B"),
+            (BaseballPosition.Shortstop,  "SS"),
+            (BaseballPosition.ThirdBase,  "3B"),
+            (BaseballPosition.LeftField,  "LF"),
+            (BaseballPosition.CenterField,"CF"),
+            (BaseballPosition.RightField, "RF"),
+        };
+
+        public static void Initialize()
+        {
+            if (instance != null) return;
+
+            var go = new GameObject("BaseballDebugMenu");
+            DontDestroyOnLoad(go);
+            instance = go.AddComponent<DebugMenu>();
+
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnLevelStarted", OnLevelStarted);
+
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu initialized. F8 to toggle.");
+        }
+
+        private static void OnLevelStarted(Dictionary<string, object> _)
+        {
+            if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
+            NetworkManager.Singleton.CustomMessagingManager
+                .RegisterNamedMessageHandler(MSG_RESPONSE, OnResponseReceived);
+        }
+
+        public static void Shutdown()
+        {
+            if (instance != null)
+            {
+                instance.CleanupInput();
+                Destroy(instance.gameObject);
+                instance = null;
+            }
+
+            try
+            {
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnLevelStarted", OnLevelStarted);
+            }
+            catch { }
+
+            try
+            {
+                NetworkManager.Singleton?.CustomMessagingManager
+                    .UnregisterNamedMessageHandler(MSG_RESPONSE);
+            }
+            catch { }
+
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu shutdown");
+        }
+
+        private void Start()
+        {
+            toggleAction = new InputAction("ToggleDebugMenu", InputActionType.Button);
+            toggleAction.AddBinding("<Keyboard>/f8");
+            toggleAction.performed += _ =>
+            {
+                showMenu = !showMenu;
+                Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: {(showMenu ? "open" : "closed")}");
+            };
+            toggleAction.Enable();
+        }
+
+        private void CleanupInput()
+        {
+            toggleAction?.Disable();
+            toggleAction?.Dispose();
+        }
+
+        private static void OnResponseReceived(ulong _, FastBufferReader reader)
+        {
+            reader.ReadValueSafe(out bool success);
+            reader.ReadValueSafe(out string msg);
+            if (success)
+                Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu response: {msg}");
+            else
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] DebugMenu response FAILED: {msg}");
+        }
+
+        private void SendCmd(string cmd, string args = "")
+        {
+            if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
+            using var writer = new FastBufferWriter(256, Allocator.Temp);
+            writer.WriteValueSafe(cmd);
+            writer.WriteValueSafe(args);
+            NetworkManager.Singleton.CustomMessagingManager
+                .SendNamedMessage(MSG_CMD, NetworkManager.ServerClientId, writer);
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: sent {cmd}");
+        }
+
+        // ── GUI ──────────────────────────────────────────────────────────────
+
+        private void OnGUI()
+        {
+            if (!showMenu) return;
+            windowRect = GUI.Window(9911, windowRect, DrawWindow, "Baseball Debug (F8)");
+        }
+
+        private void DrawWindow(int id)
+        {
+            GUILayout.BeginVertical();
+
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < TabNames.Length; i++)
+                if (GUILayout.Button(TabNames[i], GUILayout.Width(130)))
+                    selectedTab = i;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4);
+
+            scrollPos = GUILayout.BeginScrollView(scrollPos, GUILayout.Width(400), GUILayout.Height(510));
+            switch (selectedTab)
+            {
+                case 0: DrawSpawningTab(); break;
+                case 1: DrawPhasesTab();   break;
+                case 2: DrawInfoTab();     break;
+            }
+            GUILayout.EndScrollView();
+
+            GUILayout.Label("F8 to close");
+            GUILayout.EndVertical();
+
+            GUI.DragWindow();
+        }
+
+        // ── Spawning tab ──────────────────────────────────────────────────────
+
+        private void DrawSpawningTab()
+        {
+            GUILayout.Label("=== BOT SPAWNING ===", Bold());
+
+            if (GUILayout.Button("Fill All Positions (17 bots)"))
+                SendCmd("fill_bots");
+
+            if (GUILayout.Button("Clear All Bots"))
+                SendCmd("clear_bots");
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== CURRENT CLAIMS ===", Bold());
+
+            foreach (var team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
+            {
+                GUILayout.Label($"--- {team} Team ---");
+                foreach (var (pos, label) in AllPositions)
+                {
+                    ulong claimant = 0;
+                    bool claimed = PositionManager.ClientTeamClaims.TryGetValue(team, out var claims)
+                                   && claims.TryGetValue(pos, out claimant);
+                    string who = claimed ? $"client {claimant}" : "—";
+                    GUILayout.Label($"  {label,3}: {who}");
+                }
+            }
+        }
+
+        // ── Phases tab ────────────────────────────────────────────────────────
+
+        private void DrawPhasesTab()
+        {
+            GUILayout.Label("=== GAME STATE ===", Bold());
+
+            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            if (gm != null)
+            {
+                var gs = gm.GameState.Value;
+                GUILayout.Label($"Phase:  {gs.Phase}");
+                GUILayout.Label($"Time:   {gs.Time}s");
+                GUILayout.Label($"Period: {gs.Period}  (= inning)");
+                GUILayout.Label($"Blue:   {gs.BlueScore}");
+                GUILayout.Label($"Red:    {gs.RedScore}");
+            }
+            else
+            {
+                GUILayout.Label("GameManager not available");
+            }
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== CONTROLS ===", Bold());
+
+            if (GUILayout.Button("Start Warmup"))  SendCmd("start_warmup");
+            if (GUILayout.Button("Start Match"))   SendCmd("start_match");
+            if (GUILayout.Button("Next Inning"))   SendCmd("next_inning");
+        }
+
+        // ── Info tab ──────────────────────────────────────────────────────────
+
+        private void DrawInfoTab()
+        {
+            GUILayout.Label("=== LOCAL PLAYER ===", Bold());
+
+            var player = GetLocalPlayer();
+            if (player != null)
+            {
+                GUILayout.Label($"Name:   {player.Username.Value}");
+                GUILayout.Label($"Team:   {player.Team.Value}");
+
+                var pos = PositionManager.ClientTeamClaims.TryGetValue(player.Team.Value, out var claims)
+                    ? FindPositionForClient(player.OwnerClientId, claims)
+                    : BaseballPosition.None;
+                GUILayout.Label($"Pos:    {pos}");
+
+                if (player.PlayerBody != null)
+                {
+                    var p = player.PlayerBody.transform.position;
+                    GUILayout.Label($"X: {p.x:F2}  Y: {p.y:F2}  Z: {p.z:F2}");
+
+                    if (GUILayout.Button("Copy Position to Log"))
+                        Debug.Log($"[{Plugin.MOD_NAME}] Position: new Vector3({p.x:F4}f, {p.y:F4}f, {p.z:F4}f)");
+                }
+            }
+            else
+            {
+                GUILayout.Label("No local player found");
+            }
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== SERVER ===", Bold());
+            GUILayout.Label($"Is Server: {NetworkManager.Singleton?.IsServer}");
+            GUILayout.Label($"Players:   {FindObjectsOfType<Player>().Length}");
+        }
+
+        // ── Helpers ───────────────────────────────────────────────────────────
+
+        private static GUIStyle Bold()
+        {
+            var s = new GUIStyle(GUI.skin.label);
+            s.fontStyle = FontStyle.Bold;
+            s.normal.textColor = Color.yellow;
+            return s;
+        }
+
+        private Player GetLocalPlayer()
+        {
+            foreach (var p in FindObjectsOfType<Player>())
+                if (p.IsOwner) return p;
+            return null;
+        }
+
+        private static BaseballPosition FindPositionForClient(
+            ulong clientId,
+            Dictionary<BaseballPosition, ulong> claims)
+        {
+            foreach (var kv in claims)
+                if (kv.Value == clientId) return kv.Key;
+            return BaseballPosition.None;
+        }
+    }
+}
+#endif

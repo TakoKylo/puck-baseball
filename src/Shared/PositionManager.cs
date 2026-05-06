@@ -118,6 +118,28 @@ namespace PuckBaseball
             return claims.ContainsKey(pos);
         }
 
+        // Called by DebugCommandHandler for bot assignment (bypasses networking/validation)
+        public static void ForceSetPosition(ulong clientId, PlayerTeam team, BaseballPosition pos)
+        {
+            if (!teamClaims.ContainsKey(team)) return;
+            ClearPlayerClaimAcrossTeams(clientId);
+            teamClaims[team][pos] = clientId;
+            playerPosition[clientId] = pos;
+        }
+
+        // Removes a client's claim from all teams (used by ForceSetPosition and bot cleanup)
+        public static void ClearPlayerClaimAcrossTeams(ulong clientId)
+        {
+            foreach (var claims in teamClaims.Values)
+            {
+                BaseballPosition? toRemove = null;
+                foreach (var kv in claims)
+                    if (kv.Value == clientId) { toRemove = kv.Key; break; }
+                if (toRemove.HasValue) claims.Remove(toRemove.Value);
+            }
+            playerPosition.Remove(clientId);
+        }
+
         public static void ResetClaims()
         {
             teamClaims[PlayerTeam.Red].Clear();
