@@ -109,8 +109,13 @@ namespace PuckBaseball
                 ulong id = player.OwnerClientId;
                 Vector3 pos = player.PlayerBody.transform.position;
 
+                // Bots are frozen at fielding positions which happen to be at the bases —
+                // auto-tracking them as runners causes false [BASE] messages.
                 if (!runnerProgress.ContainsKey(id))
-                    runnerProgress[id] = 0; // starts at home
+                {
+                    if (DebugCommandHandler.IsFakeClientId(id)) continue;
+                    runnerProgress[id] = 0;
+                }
 
                 int current = runnerProgress[id];
                 int next    = (current + 1) % 4; // 0→1→2→3→0
