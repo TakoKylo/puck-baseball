@@ -12,7 +12,7 @@ namespace PuckBaseball
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
-        private const float HIT_RADIUS = 1.5f;      // units — blade-to-ball distance that counts as contact
+        private const float HIT_RADIUS = 4.0f;      // units — blade-to-ball distance that counts as contact
         private const float SWING_COOLDOWN  = 0.4f; // seconds between swings per stick
         private const string MSG_SWING = "baseball:SwingEvent";
 

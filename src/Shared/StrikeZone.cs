@@ -16,10 +16,20 @@ namespace PuckBaseball
         // Pitch is live for this many seconds before auto-resolving
         private const float PITCH_TIMEOUT = 4f;
 
-        private static bool  pitchActive      = false;
-        private static bool  zoneWasCrossed   = false;
-        private static bool  wasInZone        = false;
-        private static float pitchTimer       = 0f;
+        // Horizontal velocity direction change beyond this dot product = deflection by stick.
+        // cos(30°) ≈ 0.87 — a natural gravity arc barely changes horizontal direction,
+        // but a stick deflection rotates the ball 30°+ in XZ immediately.
+        private const float DEFLECT_DOT_THRESHOLD = 0.87f;
+        private const float MIN_DEFLECT_SPEED     = 2f;    // ignore when ball is nearly still
+        private const float MIN_DEFLECT_DIST      = 2f;    // ignore deflections right at mound
+
+        private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
+
+        private static bool    pitchActive      = false;
+        private static bool    zoneWasCrossed   = false;
+        private static bool    wasInZone        = false;
+        private static float   pitchTimer       = 0f;
+        private static Vector3 prevBallVelH     = Vector3.zero; // horizontal velocity last frame
 
         // ── Public API ────────────────────────────────────────────────────────
 
@@ -32,6 +42,7 @@ namespace PuckBaseball
             zoneWasCrossed = false;
             wasInZone      = false;
             pitchTimer     = 0f;
+            prevBallVelH   = Vector3.zero;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch window opened");
         }
 
@@ -46,8 +57,37 @@ namespace PuckBaseball
             var ball = BallManager.CurrentBall;
             if (ball != null)
             {
-                bool inZone = Contains(ball.transform.position);
+                // ── Deflection detection (stick contact without swing) ────────────
+                // If the ball's horizontal direction changes sharply the stick touched it
+                // without the swing detector firing. Hand off to FoulDetector.
+                if (!FoulDetector.BallInPlay)
+                {
+                    var rb = ball.GetComponent<Rigidbody>();
+                    if (rb != null)
+                    {
+                        Vector3 velH = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
+                        float   dist = Vector3.Distance(ball.transform.position, PitcherSpawn);
 
+                        if (prevBallVelH.magnitude >= MIN_DEFLECT_SPEED
+                            && velH.magnitude     >= MIN_DEFLECT_SPEED
+                            && dist               >= MIN_DEFLECT_DIST)
+                        {
+                            float dot = Vector3.Dot(prevBallVelH.normalized, velH.normalized);
+                            if (dot < DEFLECT_DOT_THRESHOLD)
+                            {
+                                Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: deflection detected (dot={dot:F2}) — handing to FoulDetector");
+                                pitchActive  = false;
+                                prevBallVelH = Vector3.zero;
+                                FoulDetector.StartBallInPlay();
+                                return;
+                            }
+                        }
+                        prevBallVelH = velH;
+                    }
+                }
+
+                // ── Strike zone crossing ─────────────────────────────────────────
+                bool inZone = Contains(ball.transform.position);
                 if (inZone && !wasInZone)
                 {
                     zoneWasCrossed = true;

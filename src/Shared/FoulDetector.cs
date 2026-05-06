@@ -11,9 +11,10 @@ namespace PuckBaseball
         // ── Field geometry ────────────────────────────────────────────────────
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
 
-        // Foul line unit vectors (XZ plane) from home through each base
-        private static readonly Vector3 d3B = Vector3.Normalize(new Vector3(-28.853f, 0f,  4.037f));
-        private static readonly Vector3 d1B = Vector3.Normalize(new Vector3( -5.710f, 0f, 29.084f));
+        // Foul lines are axis-aligned from home plate:
+        //   Left foul line  → pure -X direction  (Z = home.z)
+        //   Right foul line → pure +Z direction  (X = home.x)
+        // Fair territory: X < home.x  AND  Z > home.z
 
         // ── Tuning ────────────────────────────────────────────────────────────
         private const float GROUND_THRESHOLD = 0.8f;  // y ≤ this → treat as landed
@@ -79,14 +80,10 @@ namespace PuckBaseball
         }
 
         // Returns true if worldPos is in foul territory.
-        // Fair territory: cross3B > 0 AND cross1B < 0 (between the two foul lines).
+        // Foul: X >= home.x (right of left foul line) OR Z <= home.z (behind right foul line)
         public static bool IsFoulTerritory(Vector3 worldPos)
         {
-            float vx = worldPos.x - HomePlate.x;
-            float vz = worldPos.z - HomePlate.z;
-            float cross3B = vx * d3B.z - vz * d3B.x;
-            float cross1B = vx * d1B.z - vz * d1B.x;
-            return !(cross3B > 0f && cross1B < 0f);
+            return worldPos.x >= HomePlate.x || worldPos.z <= HomePlate.z;
         }
 
         // ── Internal ──────────────────────────────────────────────────────────
