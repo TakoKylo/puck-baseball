@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Get-ChildItem *)",
+      "Bash(dotnet build *)",
+      "Read(//c/Users/kyle/Developer/PuckMods/**)",
+      "Read(//c/Users/kyle/Developer/**)",
+      "Bash(git remote *)",
+      "Bash(git branch *)",
+      "Bash(git push *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(sed 's/.*AddEventListener\\(\\\\s*//')",
+      "Bash(sed 's/\\\\s*,.*$//')",
+      "Bash(Select-String -Pattern \"error|Error|warning CS\")",
+      "Bash(Select-Object -First 20)",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\\" -File | Where-Object {$_.Extension -match '\\\\.\\(json|cfg|ini|txt|md|cmd|bat|sh\\)$'} | Select-Object FullName, Name)",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck\\\\\" -File | Where-Object {$_.Extension -match '\\\\.\\(json|cfg|ini|txt|md|cmd|bat|sh\\)$'} | Select-Object FullName, Name)",
+      "Bash(Remove-Item -Recurse -Force \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Plugins\\\\de_dust_2\" -ErrorAction SilentlyContinue)",
+      "Bash(Write-Host \"de_dust_2 removed\")",
+      "Bash(Write-Host \"de_dust_2 not found \\(already gone\\)\")",
+      "Bash(Select-Object -ExpandProperty FullName)"
+    ]
+  }
+}
