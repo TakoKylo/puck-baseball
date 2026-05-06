@@ -19,7 +19,16 @@
       "Bash(Remove-Item -Recurse -Force \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Plugins\\\\de_dust_2\" -ErrorAction SilentlyContinue)",
       "Bash(Write-Host \"de_dust_2 removed\")",
       "Bash(Write-Host \"de_dust_2 not found \\(already gone\\)\")",
-      "Bash(Select-Object -ExpandProperty FullName)"
+      "Bash(Select-Object -ExpandProperty FullName)",
+      "Bash(git checkout *)",
+      "Bash(Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\")",
+      "Bash(Select-String \"\\\\[puck-baseball\\\\]\")",
+      "Bash(Select-Object -Last 80)",
+      "PowerShell(Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\" | Where-Object { $_ -match \"13:45:0[4-9]|13:45:1[0-2]\" } | Select-Object -Last 50)",
+      "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start-2\\)..\\($start+80\\)] | ForEach-Object { $_ })",
+      "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start+70\\)..\\($start+130\\)] | ForEach-Object { $_ })",
+      "PowerShell($log = Get-Content \"C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck Dedicated Server\\\\Logs\\\\Puck.log\"; $start = \\($log | Select-String \"Enabling\\\\.\\\\.\\\\.\" | Select-Object -Last 1\\).LineNumber; $log[\\($start-2\\)..\\($start+100\\)] | ForEach-Object { $_ })",
+      "Bash(sort -t/ -k9)"
     ]
   }
 }

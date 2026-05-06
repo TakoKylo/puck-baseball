@@ -173,24 +173,17 @@ namespace PuckBaseball
 
             if (StrikeZone.IsPitchActive)
             {
-                // Classify as hit or miss based on blade-to-ball distance
                 var ball = BallManager.CurrentBall;
                 float dist = ball != null
                     ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
                     : float.MaxValue;
 
+                Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
+
                 if (dist <= HIT_RADIUS)
-                {
-                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: HIT (dist={dist:F2})");
-                    StrikeZone.OnHit();
-                    GameChat.Send($"[HIT] {playerName} makes contact!");
-                }
+                    StrikeZone.OnHit(playerName);
                 else
-                {
-                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: MISS (dist={dist:F2})");
-                    StrikeZone.OnSwingAndMiss();
-                    GameChat.Send($"[STRIKE] {playerName} swings and misses! (dist={dist:F1})");
-                }
+                    StrikeZone.OnSwingAndMiss(playerName);
             }
             else
             {

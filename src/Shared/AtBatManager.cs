@@ -1,0 +1,143 @@
+using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    // Tracks ball/strike count for the current at-bat.
+    // Server-authoritative; broadcasts count to clients for display.
+    public static class AtBatManager
+    {
+        private const int MAX_STRIKES = 3;
+        private const int MAX_BALLS   = 4;
+        private const string MSG_COUNT = "baseball:AtBatCount";
+
+        public static int Balls   { get; private set; } = 0;
+        public static int Strikes { get; private set; } = 0;
+
+        private static bool initialized = false;
+
+        // ── Lifecycle ────────────────────────────────────────────────────────
+
+        public static void Initialize()
+        {
+            if (initialized) return;
+
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnLevelStarted", OnLevelStarted);
+
+            initialized = true;
+            Debug.Log($"[{Plugin.MOD_NAME}] AtBatManager initialized");
+        }
+
+        public static void Shutdown()
+        {
+            if (!initialized) return;
+
+            try
+            {
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnLevelStarted", OnLevelStarted);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_COUNT);
+            }
+            catch { }
+
+            initialized = false;
+        }
+
+        private static void OnLevelStarted(Dictionary<string, object> _)
+        {
+            if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
+            if (!NetworkManager.Singleton.IsServer)
+            {
+                NetworkManager.Singleton.CustomMessagingManager
+                    .RegisterNamedMessageHandler(MSG_COUNT, OnCountReceived);
+            }
+
+            Reset(broadcast: false);
+        }
+
+        // ── At-bat events ────────────────────────────────────────────────────
+
+        public static void OnStrike(bool swinging, string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            Strikes++;
+            string type = swinging ? "swinging" : "looking";
+            string who  = string.IsNullOrEmpty(playerName) ? "" : $"{playerName} ";
+
+            if (Strikes >= MAX_STRIKES)
+            {
+                GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
+                InningManager.Server_AddOut();
+                Reset();
+            }
+            else
+            {
+                GameChat.Send($"[STRIKE {Strikes}] {who}({type}) — Count: {Balls}-{Strikes}");
+                Broadcast();
+            }
+        }
+
+        public static void OnBall(string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            Balls++;
+
+            if (Balls >= MAX_BALLS)
+            {
+                GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
+                Reset();
+            }
+            else
+            {
+                GameChat.Send($"[BALL {Balls}] Count: {Balls}-{Strikes}");
+                Broadcast();
+            }
+        }
+
+        public static void OnHit(string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
+            GameChat.Send($"[HIT] {who} makes contact! Count was {Balls}-{Strikes}");
+            Reset();
+        }
+
+        public static void Reset(bool broadcast = true)
+        {
+            Balls   = 0;
+            Strikes = 0;
+            if (broadcast) Broadcast();
+        }
+
+        // ── Networking ───────────────────────────────────────────────────────
+
+        private static void Broadcast()
+        {
+            var mgr = NetworkManager.Singleton?.CustomMessagingManager;
+            if (mgr == null) return;
+
+            foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
+            {
+                using var writer = new FastBufferWriter(8, Allocator.Temp);
+                writer.WriteByte((byte)Balls);
+                writer.WriteByte((byte)Strikes);
+                mgr.SendNamedMessage(MSG_COUNT, clientId, writer);
+            }
+        }
+
+        private static void OnCountReceived(ulong _, FastBufferReader reader)
+        {
+            reader.ReadByte(out byte b);
+            reader.ReadByte(out byte s);
+            Balls   = b;
+            Strikes = s;
+        }
+    }
+}

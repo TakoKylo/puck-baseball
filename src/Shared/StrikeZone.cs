@@ -75,22 +75,20 @@ namespace PuckBaseball
 
         // ── Resolution ────────────────────────────────────────────────────────
 
-        // Called by SwingDetector when swing + contact detected during a live pitch.
-        public static void OnHit()
+        public static void OnHit(string playerName = "")
         {
             if (!pitchActive) return;
             pitchActive = false;
-            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch cancelled (hit)");
-            // Chat handled by SwingDetector
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT");
+            AtBatManager.OnHit(playerName);
         }
 
-        // Called by SwingDetector when swing + no contact detected during a live pitch.
-        public static void OnSwingAndMiss()
+        public static void OnSwingAndMiss(string playerName = "")
         {
             if (!pitchActive) return;
             pitchActive = false;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging)");
-            // Chat handled by SwingDetector
+            AtBatManager.OnStrike(swinging: true, playerName: playerName);
         }
 
         private static void Resolve()
@@ -100,12 +98,12 @@ namespace PuckBaseball
             if (zoneWasCrossed)
             {
                 Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (looking)");
-                GameChat.Send("[STRIKE] Ball crossed the zone");
+                AtBatManager.OnStrike(swinging: false);
             }
             else
             {
                 Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: BALL");
-                GameChat.Send("[BALL] Ball missed the zone");
+                AtBatManager.OnBall();
             }
         }
     }
