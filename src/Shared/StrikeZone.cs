@@ -16,21 +16,10 @@ namespace PuckBaseball
         // Pitch is live for this many seconds before auto-resolving
         private const float PITCH_TIMEOUT = 4f;
 
-        // Horizontal direction change beyond this dot product = deflection by stick.
-        // cos(30°) ≈ 0.87 — gravity arc barely changes XZ direction; a stick deflects 30°+.
-        private const float DEFLECT_DOT_THRESHOLD = 0.87f;
-        private const float MIN_DEFLECT_DIST      = 2f;    // ignore deflections right at mound
-        private const float MAX_DEFLECT_HOME_DIST = 6f;    // passive deflections only near the batter
-
-        private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
-        private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
-
-        private static bool    pitchActive      = false;
-        private static bool    zoneWasCrossed   = false;
-        private static bool    wasInZone        = false;
-        private static float   pitchTimer       = 0f;
-        private static Vector3 prevBallPos      = Vector3.zero; // ball position last frame
-        private static Vector3 prevDispH        = Vector3.zero; // horizontal displacement last frame
+        private static bool  pitchActive    = false;
+        private static bool  zoneWasCrossed = false;
+        private static bool  wasInZone      = false;
+        private static float pitchTimer     = 0f;
 
         // ── Public API ────────────────────────────────────────────────────────
 
@@ -43,9 +32,8 @@ namespace PuckBaseball
             zoneWasCrossed = false;
             wasInZone      = false;
             pitchTimer     = 0f;
-            prevBallPos    = Vector3.zero;
-            prevDispH      = Vector3.zero;
             GameStateManager.TransitionTo(BaseballState.Pitching);
+            BotAIManager.OnPitchFired();
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch window opened");
         }
 
@@ -60,39 +48,6 @@ namespace PuckBaseball
             var ball = BallManager.CurrentBall;
             if (ball != null)
             {
-                // ── Deflection detection (stick contact without swing) ────────────
-                // Track horizontal displacement between frames. A sharp direction change
-                // means the stick deflected the ball without a swing being detected.
-                // Uses position delta — no Rigidbody access needed.
-                if (!zoneWasCrossed && !FoulDetector.BallInPlay && prevBallPos != Vector3.zero)
-                {
-                    Vector3 pos   = ball.transform.position;
-                    Vector3 dispH = new Vector3(pos.x - prevBallPos.x, 0f, pos.z - prevBallPos.z);
-                    float   dist  = Vector3.Distance(pos, PitcherSpawn);
-                    float   homeDist = Vector3.Distance(
-                        new Vector3(pos.x, 0f, pos.z),
-                        new Vector3(HomePlate.x, 0f, HomePlate.z));
-
-                    if (dist >= MIN_DEFLECT_DIST
-                        && homeDist <= MAX_DEFLECT_HOME_DIST
-                        && prevDispH.sqrMagnitude > 0.00001f
-                        && dispH.sqrMagnitude    > 0.00001f)
-                    {
-                        float dot = Vector3.Dot(prevDispH.normalized, dispH.normalized);
-                        if (dot < DEFLECT_DOT_THRESHOLD)
-                        {
-                            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: deflection detected (dot={dot:F2}) — handing to FoulDetector");
-                            pitchActive = false;
-                            prevBallPos = Vector3.zero;
-                            prevDispH   = Vector3.zero;
-                            FoulDetector.StartBallInPlay();
-                            return;
-                        }
-                    }
-                    prevDispH = dispH;
-                }
-                prevBallPos = ball.transform.position;
-
                 // ── Strike zone crossing ─────────────────────────────────────────
                 bool inZone = Contains(ball.transform.position);
                 if (inZone && !wasInZone)
@@ -121,11 +76,12 @@ namespace PuckBaseball
 
         // ── Resolution ────────────────────────────────────────────────────────
 
-        public static void OnHit(string playerName = "")
+        public static void OnHit(string playerName = "", float swingVelocity = 0f)
         {
             if (!pitchActive) return;
             pitchActive = false;
-            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT");
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT (vel={swingVelocity:F1})");
+            BaseballAudioManager.PlayContactSound(swingVelocity);
             AtBatManager.OnHit(playerName);
         }
 

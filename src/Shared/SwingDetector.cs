@@ -138,29 +138,24 @@ namespace PuckBaseball
         private void FixedUpdate()
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
-            var sticks = cooldowns.Keys.ToArray();
+            ulong batterId = BatterManager.CurrentBatterClientId.Value;
 
-            // ── Swing detection ───────────────────────────────────────────────
-            foreach (var stick in sticks)
+            foreach (var stick in cooldowns.Keys.ToArray())
             {
-                if (stick == null || stick.Rigidbody == null || stick.Player == null)
-                    continue;
+                if (stick == null || stick.Rigidbody == null || stick.Player == null) continue;
+                if (stick.Player.OwnerClientId != batterId) continue;
 
                 float angVel = stick.Rigidbody.angularVelocity.magnitude;
-                float timeSinceLast = Time.time - cooldowns[stick];
+                if (angVel < SWING_THRESHOLD) continue;
+                if (Time.time - cooldowns[stick] < SWING_COOLDOWN) continue;
 
-                if (angVel < SWING_THRESHOLD || timeSinceLast < SWING_COOLDOWN)
-                    continue;
-
-                // Require the blade to be moving toward the mound, not on the backswing.
                 var positioner = stick.StickPositioner;
                 if (positioner != null)
                 {
-                    var vel = positioner.BladeTargetVelocity;
-                    var horizontal = new Vector3(vel.x, 0f, vel.z);
-                    if (Vector3.Dot(horizontal.normalized, SwingDirection) < 0.2f)
-                        continue;
+                    var horizontal = new Vector3(positioner.BladeTargetVelocity.x, 0f, positioner.BladeTargetVelocity.z);
+                    if (Vector3.Dot(horizontal.normalized, SwingDirection) < 0.2f) continue;
                 }
 
                 cooldowns[stick] = Time.time;
@@ -172,43 +167,27 @@ namespace PuckBaseball
         {
             string playerName = stick.Player?.Username.Value.ToString() ?? "unknown";
             PlayerTeam team   = stick.Player?.Team.Value ?? PlayerTeam.None;
-            string teamName   = team.ToString();
 
             TotalSwings++;
-            LastSwing = $"{playerName} ({teamName}) vel={velocity:F1}";
+            LastSwing = $"{playerName} ({team}) vel={velocity:F1}";
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: SWING — {LastSwing}");
 
-            if (StrikeZone.IsPitchActive)
-            {
-                // Only the current batter's swing affects pitch outcome
-                bool isBatter = !BatterManager.CurrentBatterClientId.HasValue ||
-                                stick.Player.OwnerClientId == BatterManager.CurrentBatterClientId.Value;
+            if (!StrikeZone.IsPitchActive)
+                return;
 
-                if (!isBatter)
-                {
-                    GameChat.Send($"[SWING] {playerName} ({teamName})");
-                }
-                else
-                {
-                    var ball = BallManager.CurrentBall;
-                    float dist = ball != null
-                        ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
-                        : float.MaxValue;
+            var ball = BallManager.CurrentBall;
+            float dist = ball != null
+                ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
+                : float.MaxValue;
 
-                    Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
+            Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
 
-                    if (dist <= HIT_RADIUS)
-                        StrikeZone.OnHit(playerName);
-                    else
-                        StrikeZone.OnSwingAndMiss(playerName);
-                }
-            }
+            if (dist <= HIT_RADIUS)
+                StrikeZone.OnHit(playerName, velocity);
             else
-            {
-                GameChat.Send($"[SWING] {playerName} ({teamName})");
-            }
+                StrikeZone.OnSwingAndMiss(playerName);
 
-            BroadcastSwing(playerName, teamName, TotalSwings);
+            BroadcastSwing(playerName, team.ToString(), TotalSwings);
         }
 
         private static void BroadcastSwing(string playerName, string teamName, int total)

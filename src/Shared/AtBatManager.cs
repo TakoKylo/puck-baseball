@@ -127,9 +127,13 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
-            BaseballAudioManager.PlayFairBall();
             if (BatterManager.CurrentBatterClientId.HasValue)
-                BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
+            {
+                ulong id = BatterManager.CurrentBatterClientId.Value;
+                BaseRunnerTracker.RegisterBatterAsRunner(id);
+                if (DebugCommandHandler.IsFakeClientId(id))
+                    BotAIManager.OnBotBatterFairHit(id);
+            }
             GameStateManager.TransitionTo(BaseballState.InPlay);
             BatterManager.AdvanceBatter();
             Reset();

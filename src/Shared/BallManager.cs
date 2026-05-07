@@ -171,7 +171,7 @@ namespace PuckBaseball
         private const float LAST_TOUCH_RADIUS = 3f;
 
         public static float PitchSpeed  = 25f;
-        public static float PitchAimY   = 4.5f;
+        public static float PitchAimY   = 3.5f;
 
         public static void Server_Pitch()
         {
@@ -196,7 +196,9 @@ namespace PuckBaseball
 
                 var aimTarget = new Vector3(HomePlate.x, PitchAimY, HomePlate.z);
                 Vector3 direction = (aimTarget - PitcherSpawn).normalized;
-                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, direction * PitchSpeed, false);
+                // Spawn 2 units in front of the pitcher so the ball clears the pitcher's body
+                Vector3 ballStart = PitcherSpawn + direction * 2f;
+                currentBall = pm.Server_SpawnPuck(ballStart, Quaternion.identity, direction * PitchSpeed, false);
 
                 if (currentBall != null)
                 {

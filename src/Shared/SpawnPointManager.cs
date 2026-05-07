@@ -12,41 +12,43 @@ namespace PuckBaseball
             = new Dictionary<BaseballPosition, Vector3>
         {
             { BaseballPosition.Pitcher,     new Vector3(-13.576f,  1.289f,  13.581f) },
-            { BaseballPosition.Catcher,     new Vector3(  1.007f,  0.895f,  -1.011f) },
-            { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.850f,  29.337f) },
-            { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.850f,  30.820f) },
-            { BaseballPosition.Shortstop,   new Vector3(-29.610f,  0.850f,  17.750f) },
-            { BaseballPosition.ThirdBase,   new Vector3(-29.110f,  0.850f,   4.290f) },
-            { BaseballPosition.LeftField,   new Vector3(-60.883f,  0.9615f, 10.250f) },
-            { BaseballPosition.CenterField, new Vector3(-50.080f,  0.9615f, 50.080f) },
-            { BaseballPosition.RightField,  new Vector3( -9.980f,  0.9615f, 59.760f) },
+            { BaseballPosition.Catcher,     new Vector3(  2.800f,  0.000f,  -2.829f) },
+            { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
+            { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },
+            { BaseballPosition.Shortstop,   new Vector3(-29.610f,  0.000f,  17.750f) },
+            { BaseballPosition.ThirdBase,   new Vector3(-29.110f,  0.000f,   4.290f) },
+            { BaseballPosition.LeftField,   new Vector3(-60.883f,  0.000f,  10.250f) },
+            { BaseballPosition.CenterField, new Vector3(-50.080f,  0.000f,  50.080f) },
+            { BaseballPosition.RightField,  new Vector3( -9.980f,  0.000f,  59.760f) },
         };
 
         // Batter's box (right-handed). LH box at (0.536, 0.887, 0.917) deferred.
-        public static readonly Vector3 BatterSpawn = new Vector3(-0.983f, 0.895f, -0.462f);
+        public static readonly Vector3 BatterSpawn = new Vector3(-0.983f, 0.000f, -0.462f);
 
         private static readonly Vector3[] RedBenchPositions =
         {
-            new Vector3( -8.025f, 1.381f, -22.811f),
-            new Vector3( -9.870f, 1.381f, -22.615f),
-            new Vector3(-11.806f, 1.381f, -22.446f),
-            new Vector3(-13.756f, 1.381f, -22.330f),
-            new Vector3(-15.681f, 1.381f, -22.142f),
-            new Vector3(-17.807f, 1.381f, -21.980f),
-            new Vector3(-19.508f, 1.381f, -21.861f),
-            new Vector3(-21.533f, 1.381f, -21.674f),
+            new Vector3( -8.025f, 0.9f, -22.811f),
+            new Vector3( -9.870f, 0.9f, -22.615f),
+            new Vector3(-11.806f, 0.9f, -22.446f),
+            new Vector3(-13.756f, 0.9f, -22.330f),
+            new Vector3(-15.681f, 0.9f, -22.142f),
+            new Vector3(-17.807f, 0.9f, -21.980f),
+            new Vector3(-19.508f, 0.9f, -21.861f),
+            new Vector3(-21.533f, 0.9f, -21.674f),
+            new Vector3(-23.450f, 0.9f, -21.490f), // slot 8 (RF)
         };
 
         private static readonly Vector3[] BlueBenchPositions =
         {
-            new Vector3(21.671f, 1.381f, 21.457f),
-            new Vector3(21.828f, 1.381f, 19.561f),
-            new Vector3(22.003f, 1.310f, 17.690f),
-            new Vector3(22.134f, 1.413f, 15.761f),
-            new Vector3(22.248f, 1.381f, 13.813f),
-            new Vector3(22.494f, 1.381f, 11.797f),
-            new Vector3(22.593f, 1.381f,  9.916f),
-            new Vector3(22.731f, 1.381f,  8.098f),
+            new Vector3(21.671f, 0.9f, 21.457f),
+            new Vector3(21.828f, 0.9f, 19.561f),
+            new Vector3(22.003f, 0.9f, 17.690f),
+            new Vector3(22.134f, 0.9f, 15.761f),
+            new Vector3(22.248f, 0.9f, 13.813f),
+            new Vector3(22.494f, 0.9f, 11.797f),
+            new Vector3(22.593f, 0.9f,  9.916f),
+            new Vector3(22.731f, 0.9f,  8.098f),
+            new Vector3(22.870f, 0.9f,  6.280f), // slot 8 (RF)
         };
 
         public static Vector3 GetBenchPosition(PlayerTeam team, int index)
@@ -56,7 +58,29 @@ namespace PuckBaseball
             return arr[index];
         }
 
-        private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
+        public static int GetBenchIndexForPosition(BaseballPosition pos)
+        {
+            int index = GetSlotIndex(pos);
+            if (index < 0) return 0;
+            return Mathf.Clamp(index, 0, 8);
+        }
+
+        private static readonly Vector3 HomePlate   = new Vector3(-0.257f, 0f,  0.253f);
+        private static readonly Vector3 PitcherPos  = new Vector3(-13.576f, 0f, 13.581f);
+
+        // Returns the correct facing rotation for a given spawn position.
+        // Batters face the pitcher; everyone else faces home plate.
+        public static Quaternion GetSpawnRotation(Vector3 spawnPos)
+        {
+            bool isBatterBox = Vector3.Distance(
+                new Vector3(spawnPos.x, 0f, spawnPos.z),
+                new Vector3(BatterSpawn.x, 0f, BatterSpawn.z)) < 0.5f;
+
+            Vector3 target = isBatterBox ? PitcherPos : new Vector3(HomePlate.x, 0f, HomePlate.z);
+            Vector3 dir = new Vector3(target.x - spawnPos.x, 0f, target.z - spawnPos.z);
+            if (dir == Vector3.zero) return Quaternion.identity;
+            return Quaternion.LookRotation(dir.normalized);
+        }
 
         private static bool initialized = false;
 
@@ -159,6 +183,17 @@ namespace PuckBaseball
             BaseballPosition.RightField,
         };
 
+        public static int GetSlotIndex(BaseballPosition pos)
+        {
+            for (int i = 0; i < SlotOrder.Length; i++)
+            {
+                if (SlotOrder[i] == pos)
+                    return i;
+            }
+
+            return -1;
+        }
+
         private static BaseballPosition SlotIndexToPosition(int index)
         {
             return index < SlotOrder.Length ? SlotOrder[index] : BaseballPosition.Pitcher;
@@ -169,6 +204,11 @@ namespace PuckBaseball
             foreach (var kv in PositionLabels)
                 if (kv.Value == label) return kv.Key;
             return BaseballPosition.None;
+        }
+
+        public static string GetPositionLabel(BaseballPosition pos)
+        {
+            return PositionLabels.TryGetValue(pos, out var label) ? label : "N/A";
         }
 
         private static void OnLevelSpawned(Dictionary<string, object> _)
@@ -184,11 +224,16 @@ namespace PuckBaseball
             var oldPhase = (GamePhase)message["oldGamePhase"];
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: phase {oldPhase} -> {newPhase}");
 
-            if (newPhase == GamePhase.FaceOff || newPhase == GamePhase.Warmup)
+            if (newPhase == GamePhase.Warmup)
             {
                 PositionManager.ResetClaims();
                 MovePlayerPositions();
                 TeleportAllPlayersToSpawns();
+            }
+            else if (newPhase == GamePhase.FaceOff)
+            {
+                MovePlayerPositions();
+                TeleportFieldingTeamToSpawns();
             }
         }
 
@@ -196,6 +241,9 @@ namespace PuckBaseball
 
         public static Vector3 GetSpawnPositionForPlayer(Player player)
         {
+            if (BatterManager.TryGetBattingSpawnForPlayer(player, out var battingSpawn))
+                return battingSpawn;
+
             var pos = PositionManager.GetPositionForPlayer(player);
             if (pos == BaseballPosition.None) return Vector3.zero;
             if (Spawns.TryGetValue(pos, out var v)) return v;
@@ -257,6 +305,51 @@ namespace PuckBaseball
             catch (Exception ex)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] SpawnPointManager: error teleporting players: {ex}");
+            }
+        }
+
+        public static void TeleportFieldingTeamToSpawns()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            try
+            {
+                var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                if (playerManager == null)
+                {
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] SpawnPointManager: PlayerManager not found");
+                    return;
+                }
+
+                var fieldingTeam = InningManager.FieldingTeam;
+                foreach (var player in playerManager.GetPlayers())
+                {
+                    if (player == null || player.Team.Value != fieldingTeam) continue;
+
+                    Vector3 spawnPos = GetSpawnPositionForPlayer(player);
+                    if (spawnPos == Vector3.zero)
+                    {
+                        Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: no fielding position for {player.Username.Value}, skipping");
+                        continue;
+                    }
+
+                    Quaternion spawnRot = FaceHomePlate(spawnPos);
+
+                    if (player.PlayerBody != null)
+                    {
+                        player.PlayerBody.Server_Teleport(spawnPos, spawnRot);
+                        Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: teleported fielder {player.Username.Value} to {spawnPos}");
+                    }
+                    else
+                    {
+                        player.Server_RespawnCharacter(spawnPos, spawnRot, player.Role.Value);
+                        Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: respawned fielder {player.Username.Value} at {spawnPos}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] SpawnPointManager: error teleporting fielders: {ex}");
             }
         }
 
@@ -375,7 +468,7 @@ namespace PuckBaseball
                 {
                     Debug.Log($"[{Plugin.MOD_NAME}] SpawnCharacter: overriding {__instance.Username.Value} {position} -> {custom}");
                     position = custom;
-                    rotation = Quaternion.LookRotation((new Vector3(-0.257f, 0f, 0.253f) - custom).normalized);
+                    rotation = SpawnPointManager.GetSpawnRotation(custom);
                 }
             }
             catch (Exception ex)
@@ -395,7 +488,7 @@ namespace PuckBaseball
                 {
                     Debug.Log($"[{Plugin.MOD_NAME}] RespawnCharacter: overriding {__instance.Username.Value} {position} -> {custom}");
                     position = custom;
-                    rotation = Quaternion.LookRotation((new Vector3(-0.257f, 0f, 0.253f) - custom).normalized);
+                    rotation = SpawnPointManager.GetSpawnRotation(custom);
                 }
             }
             catch (Exception ex)
@@ -415,7 +508,7 @@ namespace PuckBaseball
                 {
                     Debug.Log($"[{Plugin.MOD_NAME}] SpawnPlayerBody: overriding {__instance.Username.Value} {position} -> {custom}");
                     position = custom;
-                    rotation = Quaternion.LookRotation((new Vector3(-0.257f, 0f, 0.253f) - custom).normalized);
+                    rotation = SpawnPointManager.GetSpawnRotation(custom);
                 }
             }
             catch (Exception ex)

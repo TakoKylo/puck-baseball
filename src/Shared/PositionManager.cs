@@ -403,6 +403,14 @@ namespace PuckBaseball
                 {
                     available.Server_Claim(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: auto-claimed Puck slot '{available.Name}' for {player.Username.Value}");
+
+                    // Also record the corresponding baseball position so fill_bots skips it
+                    var baseballPos = SpawnPointManager.LabelToPosition(available.Name);
+                    if (baseballPos != BaseballPosition.None)
+                    {
+                        ForceSetPosition(player.OwnerClientId, newTeam, baseballPos);
+                        Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: auto-claimed baseball position {baseballPos} for {player.Username.Value}");
+                    }
                 }
             }
             catch (Exception ex)

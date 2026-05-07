@@ -42,6 +42,8 @@ namespace PuckBaseball
 
             MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
                 "Event_OnLevelStarted", OnLevelStarted);
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnGamePhaseChanged", OnGamePhaseChanged);
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler initialized");
         }
@@ -54,6 +56,8 @@ namespace PuckBaseball
             {
                 MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
                     "Event_OnLevelStarted", OnLevelStarted);
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
             }
             catch { }
 
@@ -79,6 +83,34 @@ namespace PuckBaseball
             NetworkManager.Singleton.CustomMessagingManager
                 .RegisterNamedMessageHandler(MSG_CMD, OnCommandReceived);
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: registered command handler");
+        }
+
+        private static void OnGamePhaseChanged(Dictionary<string, object> msg)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            var phase = (GamePhase)msg["newGamePhase"];
+
+            if (phase == GamePhase.Warmup)
+            {
+                // Clear bots on warmup so restarts get a clean slate
+                ClearBots();
+            }
+            else if (phase == GamePhase.FaceOff && fakePlayers.Count == 0)
+            {
+                // First FaceOff of this match — auto-fill unclaimed positions,
+                // then refresh batting/fielding setup so bots are positioned correctly.
+                instance?.StartCoroutine(AutoFillBots());
+            }
+        }
+
+        private static IEnumerator AutoFillBots()
+        {
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-filling bot positions");
+            yield return instance.StartCoroutine(FillBots(ulong.MaxValue)); // ulong.MaxValue = no client response
+            // Rebuild lineup and reposition everyone now that bots exist
+            BatterManager.ForceRefreshHalfInning();
+            SpawnPointManager.TeleportFieldingTeamToSpawns();
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-fill complete, {fakePlayers.Count} bots active");
         }
 
         // ── Command dispatcher ────────────────────────────────────────────────
@@ -273,12 +305,12 @@ namespace PuckBaseball
                 mesh.SetUsername(player.Username.Value.ToString());
                 mesh.SetRole(role);
 
-                body.Rigidbody.isKinematic  = false;
-                body.Rigidbody.constraints  = RigidbodyConstraints.None;
-                body.Rigidbody.linearVelocity = Vector3.zero;
+                body.Rigidbody.isKinematic   = false;
+                body.Rigidbody.constraints   = RigidbodyConstraints.None;
+                body.Rigidbody.linearVelocity  = Vector3.zero;
                 body.Rigidbody.angularVelocity = Vector3.zero;
-                body.transform.position     = spawnPos;
-                body.Rigidbody.position     = spawnPos;
+                // Do NOT reset position here — PositionBattingTeam or TeleportFieldingTeamToSpawns
+                // may have already moved the bot to its correct bench/field position.
 
                 Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: configured bot {player.Username.Value} role={role}");
             }
