@@ -20,8 +20,10 @@ namespace PuckBaseball
         // cos(30°) ≈ 0.87 — gravity arc barely changes XZ direction; a stick deflects 30°+.
         private const float DEFLECT_DOT_THRESHOLD = 0.87f;
         private const float MIN_DEFLECT_DIST      = 2f;    // ignore deflections right at mound
+        private const float MAX_DEFLECT_HOME_DIST = 6f;    // passive deflections only near the batter
 
         private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
+        private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
 
         private static bool    pitchActive      = false;
         private static bool    zoneWasCrossed   = false;
@@ -43,6 +45,7 @@ namespace PuckBaseball
             pitchTimer     = 0f;
             prevBallPos    = Vector3.zero;
             prevDispH      = Vector3.zero;
+            GameStateManager.TransitionTo(BaseballState.Pitching);
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch window opened");
         }
 
@@ -61,13 +64,17 @@ namespace PuckBaseball
                 // Track horizontal displacement between frames. A sharp direction change
                 // means the stick deflected the ball without a swing being detected.
                 // Uses position delta — no Rigidbody access needed.
-                if (!FoulDetector.BallInPlay && prevBallPos != Vector3.zero)
+                if (!zoneWasCrossed && !FoulDetector.BallInPlay && prevBallPos != Vector3.zero)
                 {
                     Vector3 pos   = ball.transform.position;
                     Vector3 dispH = new Vector3(pos.x - prevBallPos.x, 0f, pos.z - prevBallPos.z);
                     float   dist  = Vector3.Distance(pos, PitcherSpawn);
+                    float   homeDist = Vector3.Distance(
+                        new Vector3(pos.x, 0f, pos.z),
+                        new Vector3(HomePlate.x, 0f, HomePlate.z));
 
                     if (dist >= MIN_DEFLECT_DIST
+                        && homeDist <= MAX_DEFLECT_HOME_DIST
                         && prevDispH.sqrMagnitude > 0.00001f
                         && dispH.sqrMagnitude    > 0.00001f)
                     {

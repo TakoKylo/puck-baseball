@@ -27,6 +27,10 @@ namespace PuckBaseball
         // Per-stick: time of last detected swing
         private readonly Dictionary<Stick, float> cooldowns = new Dictionary<Stick, float>();
 
+        // Expose active sticks so BallManager can do last-touch proximity checks
+        public static IEnumerable<Stick> ActiveSticks =>
+            instance != null ? (IEnumerable<Stick>)instance.cooldowns.Keys : Enumerable.Empty<Stick>();
+
         // Public read-outs for the debug menu — updated on both server and clients
         public static int    TotalSwings { get; private set; } = 0;
         public static string LastSwing   { get; private set; } = "—";
@@ -136,34 +140,6 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
 
             var sticks = cooldowns.Keys.ToArray();
-
-            // ── Passive contact check ─────────────────────────────────────────
-            // If the ball is within HIT_RADIUS of any stick while a pitch is live
-            // and no swing was detected, the stick deflected the ball passively.
-            if (StrikeZone.IsPitchActive && !FoulDetector.BallInPlay)
-            {
-                var ball = BallManager.CurrentBall;
-                if (ball != null)
-                {
-                    var battingTeam = InningManager.BattingTeam;
-                    foreach (var stick in sticks)
-                    {
-                        if (stick == null || stick.Player == null) continue;
-                        if (stick.Player.Team.Value != battingTeam) continue;
-                        // Only check the current batter's stick
-                        if (BatterManager.CurrentBatterClientId.HasValue &&
-                            stick.Player.OwnerClientId != BatterManager.CurrentBatterClientId.Value) continue;
-                        float d = Vector3.Distance(stick.BladeHandlePosition, ball.transform.position);
-                        if (d <= HIT_RADIUS)
-                        {
-                            string who = stick.Player.Username.Value.ToString();
-                            Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: passive contact (dist={d:F2}) by {who}");
-                            StrikeZone.OnHit(who);
-                            break;
-                        }
-                    }
-                }
-            }
 
             // ── Swing detection ───────────────────────────────────────────────
             foreach (var stick in sticks)

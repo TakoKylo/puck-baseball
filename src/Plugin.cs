@@ -40,10 +40,12 @@ namespace PuckBaseball
             stadiumReplacer = new StadiumReplacer();
             stadiumReplacer.Enable();
 
+            BaseballAudioManager.Initialize(StadiumReplacer.GetModDirectory());
             CrowdPatches.Initialize();
             PositionManager.Initialize();
             SpawnPointManager.Initialize();
             InningManager.Initialize();
+            GameStateManager.Initialize();
             BallManager.Initialize();
             AtBatManager.Initialize();
             BatterManager.Initialize();
@@ -72,11 +74,13 @@ namespace PuckBaseball
             BatterManager.Shutdown();
             AtBatManager.Shutdown();
             BallManager.Shutdown();
+            GameStateManager.Shutdown();
             InningManager.Shutdown();
             DebugCommandHandler.Shutdown();
             SpawnPointManager.Shutdown();
             CrowdPatches.Shutdown();
             PositionManager.Shutdown();
+            BaseballAudioManager.Shutdown();
 
             stadiumReplacer?.Disable();
             stadiumReplacer = null;

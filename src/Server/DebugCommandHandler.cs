@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using Unity.Collections;
 using Unity.Netcode;
@@ -211,17 +212,19 @@ namespace PuckBaseball
 
                         var playerObj = Instantiate(prefab);
                         var netObj    = playerObj.GetComponent<NetworkObject>();
-                        netObj.SpawnWithOwnership(fakeId, true);
-
                         var player = playerObj.GetComponent<Player>();
-                        player.Username.Value = botName;
-                        player.Team.Value     = team;
-                        player.Number.Value   = 90 + spawned;
-                        player.Role.Value     = PlayerRole.Attacker;
+
+                        PlayerRole role = PositionManager.GetRoleForPosition(pos);
+
+                        netObj.SpawnWithOwnership(fakeId, true);
+                        ApplyBotNetworkValues(player, botName, team, 90 + spawned, role);
 
                         PositionManager.ForceSetPosition(fakeId, team, pos);
+                        PositionManager.TransitionPlayerToPlay(player, team, pos);
 
-                        Vector3 spawnPos = SpawnPointManager.GetSpawnPosition(pos);
+                        Vector3 spawnPos = SpawnPointManager.GetSpawnPositionForPlayer(player);
+                        if (spawnPos == Vector3.zero)
+                            spawnPos = SpawnPointManager.GetSpawnPosition(pos);
                         Vector3 homeDir  = new Vector3(-0.257f, 0f, 0.253f) - spawnPos;
                         homeDir.y = 0f;
                         Quaternion rot = homeDir == Vector3.zero
@@ -231,12 +234,12 @@ namespace PuckBaseball
                         if (player.PlayerBody != null)
                             player.Server_DespawnCharacter();
 
-                        player.Server_SpawnCharacter(spawnPos, rot, PlayerRole.Attacker);
+                        player.Server_SpawnCharacter(spawnPos, rot, role);
 
                         fakePlayers.Add(player);
                         spawned++;
 
-                        instance?.StartCoroutine(ConfigureBot(player, team, spawnPos, spawned));
+                        instance?.StartCoroutine(ConfigureBot(player, team, spawnPos, spawned, role));
 
                         Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: spawned bot {botName} (fakeId={fakeId}) at {spawnPos}");
                     }
@@ -253,7 +256,7 @@ namespace PuckBaseball
             SendResponse(sender, true, $"Spawned {spawned} bots ({errors} errors)");
         }
 
-        private static IEnumerator ConfigureBot(Player player, PlayerTeam team, Vector3 spawnPos, int number)
+        private static IEnumerator ConfigureBot(Player player, PlayerTeam team, Vector3 spawnPos, int number, PlayerRole role)
         {
             yield return new WaitForEndOfFrame();
             yield return new WaitForSeconds(0.1f);
@@ -265,17 +268,19 @@ namespace PuckBaseball
                 var body = player.PlayerBody;
                 var mesh = body.PlayerMesh;
 
-                mesh.SetJersey(team, "Default");
-                mesh.SetNumber((90 + number).ToString());
+                mesh.SetJersey(team, "default");
+                mesh.SetNumber(player.Number.Value.ToString());
                 mesh.SetUsername(player.Username.Value.ToString());
-                mesh.SetRole(PlayerRole.Attacker);
+                mesh.SetRole(role);
 
                 body.Rigidbody.isKinematic  = false;
-                body.Rigidbody.constraints  = RigidbodyConstraints.FreezeAll;
+                body.Rigidbody.constraints  = RigidbodyConstraints.None;
+                body.Rigidbody.linearVelocity = Vector3.zero;
+                body.Rigidbody.angularVelocity = Vector3.zero;
                 body.transform.position     = spawnPos;
                 body.Rigidbody.position     = spawnPos;
 
-                Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: configured bot {player.Username.Value}");
+                Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: configured bot {player.Username.Value} role={role}");
             }
             catch (Exception ex)
             {
@@ -290,6 +295,8 @@ namespace PuckBaseball
                 try
                 {
                     if (player == null) continue;
+                    if (player.PlayerPosition != null)
+                        player.PlayerPosition.Server_Unclaim();
                     PositionManager.ClearPlayerClaimAcrossTeams(player.OwnerClientId);
                     player.Server_DespawnCharacter();
                     player.NetworkObject.Despawn(true);
@@ -303,5 +310,65 @@ namespace PuckBaseball
 
         public static bool IsFakePlayer(Player player) => fakePlayers.Contains(player);
         public static bool IsFakeClientId(ulong id)    => id >= 8888888UL && id < 8888888UL + 1000;
+
+        private static void ApplyBotNetworkValues(Player player, string username, PlayerTeam team, int number, PlayerRole role = PlayerRole.Attacker)
+        {
+            if (player == null) return;
+
+            player.Username.Value = username;
+            player.Team.Value     = team;
+            player.Number.Value   = number;
+            player.Role.Value     = role;
+
+            player.VisorAttackerBlueSkin.Value = new FixedString32Bytes("visor_default_attacker");
+            player.VisorAttackerRedSkin.Value  = new FixedString32Bytes("visor_default_attacker");
+            player.JerseyAttackerBlueSkin.Value = new FixedString32Bytes("default");
+            player.JerseyAttackerRedSkin.Value  = new FixedString32Bytes("default");
+            player.StickAttackerBlueSkin.Value = new FixedString32Bytes("classic_attacker");
+            player.StickAttackerRedSkin.Value  = new FixedString32Bytes("classic_attacker");
+            player.StickShaftAttackerBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
+            player.StickShaftAttackerRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
+            player.StickBladeAttackerBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
+            player.StickBladeAttackerRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
+            player.Mustache.Value = new FixedString32Bytes("none");
+            player.Beard.Value    = new FixedString32Bytes("none");
+
+            if (role == PlayerRole.Goalie)
+            {
+                player.VisorGoalieBlueSkin.Value = new FixedString32Bytes("visor_default_attacker");
+                player.VisorGoalieRedSkin.Value  = new FixedString32Bytes("visor_default_attacker");
+                player.JerseyGoalieBlueSkin.Value = new FixedString32Bytes("default");
+                player.JerseyGoalieRedSkin.Value  = new FixedString32Bytes("default");
+                player.StickGoalieBlueSkin.Value = new FixedString32Bytes("classic_goalie");
+                player.StickGoalieRedSkin.Value  = new FixedString32Bytes("classic_goalie");
+                player.StickShaftGoalieBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
+                player.StickShaftGoalieRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
+                player.StickBladeGoalieBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
+                player.StickBladeGoalieRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_CreateVote))]
+    public static class VoteManagerFakePlayerPatch
+    {
+        [HarmonyPrefix]
+        public static void IgnoreFakePlayersInVoteThreshold(ref int votesNeeded)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (playerManager == null) return;
+
+            int realPlayers = playerManager.GetPlayers(false)
+                .Count(player => player != null && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+
+            int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
+            if (votesNeeded != adjustedVotesNeeded)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {votesNeeded} -> {adjustedVotesNeeded} (ignoring bots)");
+                votesNeeded = adjustedVotesNeeded;
+            }
+        }
     }
 }

@@ -104,12 +104,29 @@ namespace PuckBaseball
 
             StrikeZone.Tick(Time.deltaTime);
             FoulDetector.Tick(Time.deltaTime);
+            UpdateLastTouch();
 
             checkTimer += Time.deltaTime;
             if (checkTimer < CHECK_INTERVAL) return;
             checkTimer = 0f;
 
             CheckBallInPlay();
+        }
+
+        private static void UpdateLastTouch()
+        {
+            if (currentBall == null) return;
+            Vector3 ballPos = currentBall.transform.position;
+
+            foreach (var stick in SwingDetector.ActiveSticks)
+            {
+                if (stick == null || stick.Player == null) continue;
+                if (Vector3.Distance(stick.BladeHandlePosition, ballPos) <= LAST_TOUCH_RADIUS)
+                {
+                    PuckLastTouchedByClientId = stick.Player.OwnerClientId;
+                    PuckLastTouchedByTeam = stick.Player.Team.Value;
+                }
+            }
         }
 
         private void CheckBallInPlay()
@@ -147,6 +164,11 @@ namespace PuckBaseball
         }
 
         // ── Ball spawning ────────────────────────────────────────────────────
+
+        // Last-touch tracking — updated every frame; used for force/tag out detection
+        public static ulong PuckLastTouchedByClientId { get; private set; } = ulong.MaxValue;
+        public static PlayerTeam PuckLastTouchedByTeam { get; private set; } = PlayerTeam.None;
+        private const float LAST_TOUCH_RADIUS = 3f;
 
         public static float PitchSpeed  = 25f;
         public static float PitchAimY   = 4.5f;
@@ -194,6 +216,8 @@ namespace PuckBaseball
             if (instance == null) return;
 
             FoulDetector.ClearBallInPlay();
+            PuckLastTouchedByClientId = ulong.MaxValue;
+            PuckLastTouchedByTeam = PlayerTeam.None;
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
@@ -207,6 +231,9 @@ namespace PuckBaseball
             yield return new WaitForSeconds(0.5f);
             SpawnBall();
             respawnCoroutine = null;
+            // Ensure state returns to PrePitch after any ball respawn
+            if (GameStateManager.CurrentState != BaseballState.PrePitch)
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
         }
 
         private static IEnumerator SpawnAfterDelay(float delay)

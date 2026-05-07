@@ -71,15 +71,21 @@ namespace PuckBaseball
 
             if (Strikes >= MAX_STRIKES)
             {
+                bool endsHalfInning = InningManager.Outs + 1 >= 3;
                 GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
+                BaseballAudioManager.PlayBatterOut(BatterManager.CurrentBatterClientId);
                 InningManager.Server_AddOut();
-                BatterManager.AdvanceBatter();
+                if (!endsHalfInning)
+                    BatterManager.AdvanceBatter(retireCurrentBatter: true);
                 Reset();
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
             else
             {
                 GameChat.Send($"[STRIKE {Strikes}] {who}({type}) — Count: {Balls}-{Strikes}");
+                BaseballAudioManager.PlayStrike();
                 Broadcast();
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
         }
 
@@ -92,13 +98,19 @@ namespace PuckBaseball
             if (Balls >= MAX_BALLS)
             {
                 GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
+                BaseballAudioManager.PlayBallFour();
+                if (BatterManager.CurrentBatterClientId.HasValue)
+                    BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
                 BatterManager.AdvanceBatter();
                 Reset();
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
             else
             {
                 GameChat.Send($"[BALL {Balls}] Count: {Balls}-{Strikes}");
+                BaseballAudioManager.PlayBall();
                 Broadcast();
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
         }
 
@@ -115,6 +127,10 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
+            BaseballAudioManager.PlayFairBall();
+            if (BatterManager.CurrentBatterClientId.HasValue)
+                BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
+            GameStateManager.TransitionTo(BaseballState.InPlay);
             BatterManager.AdvanceBatter();
             Reset();
         }
@@ -133,7 +149,9 @@ namespace PuckBaseball
             {
                 GameChat.Send($"[FOUL] {who} — Count stays {Balls}-{Strikes}");
             }
+            BaseballAudioManager.PlayFoulBall();
             Broadcast();
+            GameStateManager.TransitionTo(BaseballState.PrePitch);
             // BallManager.Server_RespawnBall() is called by FoulDetector.Resolve — not here
         }
 

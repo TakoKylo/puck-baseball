@@ -162,13 +162,16 @@ namespace PuckBaseball
             {
                 GameOver = true;
                 Debug.Log($"[{Plugin.MOD_NAME}] InningManager: game over (home={HomeRuns} away={AwayRuns})");
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
                 BroadcastState();
                 EndGame();
                 return;
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: half-inning advanced -> inning {Inning} {(Half == 0 ? "TOP" : "BOT")}");
+            GameStateManager.TransitionTo(BaseballState.PrePitch);
             BroadcastState();
+            BaseballAudioManager.PlayChangeSides();
 
             // Advance period in the game engine so the scoreboard reflects the inning
             try
