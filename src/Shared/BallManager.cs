@@ -104,6 +104,7 @@ namespace PuckBaseball
 
             StrikeZone.Tick(Time.deltaTime);
             FoulDetector.Tick(Time.deltaTime);
+            ZoneDetector.Tick(Time.deltaTime);
             UpdateLastTouch();
 
             checkTimer += Time.deltaTime;

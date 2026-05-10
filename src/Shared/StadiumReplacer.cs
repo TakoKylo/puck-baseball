@@ -79,6 +79,7 @@ namespace PuckBaseball
 
         private void Event_OnLevelDestroyed(Dictionary<string, object> message)
         {
+            ZoneDetector.Reset();
             RestoreOriginalArena();
         }
 
@@ -182,8 +183,63 @@ namespace PuckBaseball
             DisableCollidersByLayer(goalPostLayer, "Goal Post");
             DisableCollidersByLayer(goalNetLayer, "Goal Net");
 
+            SetupZoneDetectors();
+
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium position: {stadiumInstance.transform.position}");
             Debug.Log($"[{Plugin.MOD_NAME}] Hidden {hiddenRenderers.Count} renderers, disabled {disabledColliders.Count} colliders.");
+        }
+
+        private void SetupZoneDetectors()
+        {
+            if (stadiumInstance == null) return;
+
+            // Goal Net is the layer Puck reserves for trigger interactions with the puck.
+            // Putting our zones there guarantees OnTriggerEnter fires when the ball crosses.
+            int goalNetLayer = LayerMask.NameToLayer("Goal Net");
+            if (goalNetLayer < 0)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] ZoneSetup: 'Goal Net' layer not found, falling back to Default");
+                goalNetLayer = 0;
+            }
+
+            int attached = 0;
+
+            foreach (var col in stadiumInstance.GetComponentsInChildren<Collider>(true))
+            {
+                string objName = col.gameObject.name;
+
+                ZoneType? zone = null;
+                if (objName.IndexOf("HomeRun", System.StringComparison.OrdinalIgnoreCase) >= 0
+                    || objName.IndexOf("Homerun", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    zone = ZoneType.HomeRun;
+                else if (objName.IndexOf("OOB", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    zone = ZoneType.FoulOOB;
+
+                if (zone == null) continue;
+
+                // Solid wall (non-trigger) on Goal Net layer — puck physically collides
+                // with it and OnCollisionEnter fires on the zone's MonoBehaviour.
+                col.gameObject.layer = goalNetLayer;
+                col.isTrigger = false;
+
+                if (col.gameObject.GetComponent<ZoneDetector>() == null)
+                {
+                    var det = col.gameObject.AddComponent<ZoneDetector>();
+                    det.Zone = zone.Value;
+                    attached++;
+                    Debug.Log($"[{Plugin.MOD_NAME}] ZoneSetup: {zone.Value} '{objName}'");
+                    Debug.Log($"[{Plugin.MOD_NAME}]   transform.position = {col.transform.position}");
+                    Debug.Log($"[{Plugin.MOD_NAME}]   transform.lossyScale = {col.transform.lossyScale}");
+                    Debug.Log($"[{Plugin.MOD_NAME}]   bounds.center = {col.bounds.center}, bounds.size = {col.bounds.size}");
+                    if (col is MeshCollider mc && mc.sharedMesh != null)
+                    {
+                        Debug.Log($"[{Plugin.MOD_NAME}]   mesh '{mc.sharedMesh.name}': verts={mc.sharedMesh.vertexCount}, tris={mc.sharedMesh.triangles.Length / 3}");
+                    }
+                }
+            }
+
+            ZoneDetector.Reset();
+            Debug.Log($"[{Plugin.MOD_NAME}] SetupZoneDetectors: {attached} detector(s) attached.");
         }
 
         /// <summary>
