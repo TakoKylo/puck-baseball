@@ -11,7 +11,7 @@ namespace PuckBaseball
         private static readonly Dictionary<BaseballPosition, Vector3> Spawns
             = new Dictionary<BaseballPosition, Vector3>
         {
-            { BaseballPosition.Pitcher,     new Vector3(-13.576f,  1.289f,  13.581f) },
+            { BaseballPosition.Pitcher,     new Vector3(-13.576f,  0.000f,  13.581f) },
             { BaseballPosition.Catcher,     new Vector3(  2.800f,  0.000f,  -2.829f) },
             { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },

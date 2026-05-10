@@ -20,6 +20,14 @@ namespace PuckBaseball
         // Current position in each team's lineup (wraps around)
         private static int indexBlue = 0;
         private static int indexRed  = 0;
+
+        // Bot batting queue — filled when all real players are on base
+        private static List<ulong> botBatterQueue = new List<ulong>();
+        private static int         botBatterIndex  = 0;
+
+        // Deferred batter advance — fires on next Update when state returns to PrePitch
+        private static bool pendingAdvance = false;
+        private static bool pendingRetire  = false;
         private static int configuredInning = -1;
         private static int configuredHalf = -1;
         private static int observedInning = -1;
@@ -106,8 +114,27 @@ namespace PuckBaseball
         {
             var battingTeam = InningManager.BattingTeam;
             BuildLineup(battingTeam);
+            BuildBotQueue(battingTeam);
             PositionBattingTeam(battingTeam);
         }
+
+        private static void BuildBotQueue(PlayerTeam team)
+        {
+            botBatterQueue.Clear();
+            botBatterIndex = 0;
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (pm == null) return;
+            foreach (var p in pm.GetPlayers()
+                .Where(p => p != null && p.Team.Value == team && DebugCommandHandler.IsFakeClientId(p.OwnerClientId))
+                .OrderBy(p => SpawnPointManager.GetSlotIndex(PositionManager.GetPositionForPlayer(p))))
+            {
+                botBatterQueue.Add(p.OwnerClientId);
+            }
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: bot queue built for {team} ({botBatterQueue.Count} bots)");
+        }
+
+        private static int  GetIndex(PlayerTeam t) => t == PlayerTeam.Blue ? indexBlue : indexRed;
+        private static void SetIndex(PlayerTeam t, int v) { if (t == PlayerTeam.Blue) indexBlue = v; else indexRed = v; }
 
         private static void SetupHalfInningIfNeeded()
         {
@@ -286,54 +313,133 @@ namespace PuckBaseball
 
             var battingTeam = InningManager.BattingTeam;
             var lineup      = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
-
-            if (lineup.Count == 0) return;
-
-            ulong? retiredClientId = retireCurrentBatter ? CurrentBatterClientId : null;
-
-            if (battingTeam == PlayerTeam.Blue) indexBlue = (indexBlue + 1) % lineup.Count;
-            else                                indexRed  = (indexRed  + 1) % lineup.Count;
-
-            int index  = battingTeam == PlayerTeam.Blue ? indexBlue : indexRed;
-            var pm     = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm          = NetworkBehaviourSingleton<PlayerManager>.Instance;
             if (pm == null) return;
 
-            var next = pm.GetPlayerByClientId(lineup[index]);
-            if (next == null) return;
-
-            if (retiredClientId.HasValue && lineup.Count > 1)
+            // Retire current batter to bench on strikeout
+            if (retireCurrentBatter && CurrentBatterClientId.HasValue)
             {
-                var retired = pm.GetPlayerByClientId(retiredClientId.Value);
-                Vector3 bench = SpawnPointManager.GetBenchPosition(battingTeam, lineup.Count - 2);
-                if (retired != null && bench != Vector3.zero)
-                    TeleportToBench(retired, bench);
+                var retired = pm.GetPlayerByClientId(CurrentBatterClientId.Value);
+                if (retired != null)
+                {
+                    Vector3 bench;
+                    if (lineup.Contains(CurrentBatterClientId.Value))
+                        bench = SpawnPointManager.GetBenchPosition(battingTeam, System.Math.Max(0, lineup.Count - 2));
+                    else
+                    {
+                        var rPos = PositionManager.GetPositionForPlayer(retired);
+                        bench = SpawnPointManager.GetBenchPosition(battingTeam, SpawnPointManager.GetBenchIndexForPosition(rPos));
+                    }
+                    if (bench != Vector3.zero) TeleportToBench(retired, bench);
+                }
             }
 
-            CurrentBatterClientId = lineup[index];
+            ulong? nextId = FindNextEligibleBatter(battingTeam, lineup);
+            if (!nextId.HasValue) return;
+
+            var next = pm.GetPlayerByClientId(nextId.Value);
+            if (next == null) return;
+
+            CurrentBatterClientId = nextId;
             TeleportToBatterBox(next);
-            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {next.Username.Value} up to bat (index {index})");
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {next.Username.Value} up to bat");
             GameChat.Send($"[BATTER] {next.Username.Value} is up to bat");
+        }
+
+        private static ulong? FindNextEligibleBatter(PlayerTeam team, List<ulong> lineup)
+        {
+            int index = GetIndex(team);
+
+            // 1. Try real players in order — skip any currently on base as runners
+            for (int i = 1; i <= lineup.Count; i++)
+            {
+                int slot = (index + i) % lineup.Count;
+                ulong id = lineup[slot];
+                if (!BaseRunnerTracker.IsLiveRunner(id))
+                {
+                    SetIndex(team, slot);
+                    return id;
+                }
+            }
+
+            // 2. All real players are on base — cycle through bot queue
+            if (botBatterQueue.Count == 0) return null;
+            for (int attempts = 0; attempts < botBatterQueue.Count; attempts++)
+            {
+                ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
+                botBatterIndex++;
+                if (!BaseRunnerTracker.IsLiveRunner(botId))
+                    return botId;
+            }
+
+            return null;
         }
 
         // ── Helpers ──────────────────────────────────────────────────────────
 
         private static readonly Vector3 PitcherMound = new Vector3(-13.576f, 1.289f, 13.581f);
 
+        private static Quaternion BatterBoxRotation()
+        {
+            Vector3 dir = new Vector3(PitcherMound.x - SpawnPointManager.BatterSpawn.x, 0f,
+                                      PitcherMound.z - SpawnPointManager.BatterSpawn.z).normalized;
+            return Quaternion.LookRotation(dir);
+        }
+
         private static void TeleportToBatterBox(Player player)
         {
-            Vector3 pos = SpawnPointManager.BatterSpawn;
-            Vector3 dir = new Vector3(PitcherMound.x - pos.x, 0f, PitcherMound.z - pos.z).normalized;
-            Quaternion rot = Quaternion.LookRotation(dir);
+            Vector3    pos = SpawnPointManager.BatterSpawn;
+            Quaternion rot = BatterBoxRotation();
 
             if (player.PlayerBody != null)
             {
                 player.PlayerBody.Server_Teleport(pos, rot);
-                player.PlayerBody.Rigidbody.isKinematic = false;
+                player.PlayerBody.Rigidbody.isKinematic = true; // locked until pitch fires
             }
             else
             {
                 player.Server_RespawnCharacter(pos, rot, player.Role.Value);
             }
+        }
+
+        // Called when a pitch fires — unfreeze the batter so they can swing.
+        public static void UnlockCurrentBatter()
+        {
+            if (!CurrentBatterClientId.HasValue) return;
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
+            if (batter?.PlayerBody != null)
+                batter.PlayerBody.Rigidbody.isKinematic = false;
+        }
+
+        // Snap batter back to box and lock — used after foul, strike, or ball.
+        public static void LockBatterInBox()
+        {
+            if (!CurrentBatterClientId.HasValue) return;
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
+            if (batter?.PlayerBody == null) return;
+            batter.PlayerBody.Server_Teleport(SpawnPointManager.BatterSpawn, BatterBoxRotation());
+            batter.PlayerBody.Rigidbody.isKinematic = true;
+        }
+
+        // Queue a batter advance — fires on next Update once state returns to PrePitch.
+        public static void QueueBatterAdvance(bool retire = false)
+        {
+            pendingAdvance = true;
+            pendingRetire  = retire;
+        }
+
+        private void Update()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (!pendingAdvance) return;
+            if (GameStateManager.CurrentState != BaseballState.PrePitch) return;
+
+            pendingAdvance = false;
+            bool retire    = pendingRetire;
+            pendingRetire  = false;
+            AdvanceBatter(retire);
         }
 
         private static void TeleportToBench(Player player, Vector3 bench)
@@ -368,6 +474,10 @@ namespace PuckBaseball
             observedHalf = -1;
             lineupBlue.Clear();
             lineupRed.Clear();
+            botBatterQueue.Clear();
+            botBatterIndex  = 0;
+            pendingAdvance  = false;
+            pendingRetire   = false;
         }
     }
 }

@@ -35,7 +35,9 @@
       "PowerShell(winget install *)",
       "PowerShell($src = \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck 2026.05.06 - 16.11.38.03.mp4\"; $dst = \"C:\\\\Users\\\\kyle\\\\Videos\\\\NVIDIA\\\\Puck\\\\Puck_compressed.mp4\"; & \"C:\\\\Users\\\\kyle\\\\AppData\\\\Local\\\\Microsoft\\\\WinGet\\\\Links\\\\ffmpeg.exe\" -i $src -b:v 1200k -b:a 128k -y $dst 2>&1 | Select-Object -Last 3)",
       "Bash(git merge *)",
-      "Bash(git stash *)"
+      "Bash(git stash *)",
+      "Bash(powershell -Command \"Select-String -Path 'C:\\\\Program Files \\(x86\\)\\\\Steam\\\\steamapps\\\\common\\\\Puck\\\\Logs\\\\Puck.log' -Pattern 'puck-baseball' | Select-Object -Last 150 | Select-Object -ExpandProperty Line | Out-String -Width 300\")",
+      "Read(//c/Program Files \\(x86\\)/Steam/steamapps/common/Puck Dedicated Server/Logs/**)"
     ]
   }
 }

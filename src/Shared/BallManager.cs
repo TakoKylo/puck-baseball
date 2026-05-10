@@ -19,7 +19,7 @@ namespace PuckBaseball
         private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
 
         // Ball is "out of play" when it travels beyond this distance from home plate
-        private const float OUT_OF_PLAY_DIST = 90f;
+        private const float OUT_OF_PLAY_DIST = 200f; // only fires if ball leaves the stadium entirely
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
 
         private float checkTimer = 0f;
@@ -133,15 +133,29 @@ namespace PuckBaseball
         {
             if (currentBall == null)
             {
-                // Ball gone, respawn
                 Server_RespawnBall();
                 return;
             }
 
-            float dist = Vector3.Distance(currentBall.transform.position, HomePlate);
-            if (dist > OUT_OF_PLAY_DIST || currentBall.transform.position.y < -5f)
+            Vector3 pos = currentBall.transform.position;
+
+            // Ball fell through the floor — always recover
+            if (pos.y < -5f)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ball out of play (dist={dist:F1}), respawning");
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ball underground, respawning");
+                Server_RespawnBall();
+                return;
+            }
+
+            // During InPlay the ball can be anywhere on the field.
+            // BaseRunnerTracker's runners-settled logic ends the play naturally.
+            if (GameStateManager.CurrentState == BaseballState.InPlay) return;
+
+            // Outside InPlay: only respawn truly lost balls (left the stadium).
+            float dist = Vector3.Distance(pos, HomePlate);
+            if (dist > OUT_OF_PLAY_DIST)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ball lost (dist={dist:F1}), respawning");
                 Server_RespawnBall();
             }
 
@@ -186,6 +200,24 @@ namespace PuckBaseball
 
         private static IEnumerator PitchCoroutine()
         {
+            var aimTarget = new Vector3(HomePlate.x, PitchAimY, HomePlate.z);
+            Vector3 direction = (aimTarget - PitcherSpawn).normalized;
+            Vector3 ballStart = PitcherSpawn + direction * 2f;
+
+            if (currentBall != null && !StrikeZone.IsPitchActive)
+            {
+                // Ball is already sitting at the mound — launch it directly.
+                // No despawn/respawn needed, eliminates the double-spawn visual.
+                currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
+                currentBall.Rigidbody.position = ballStart;
+                currentBall.Rigidbody.linearVelocity = direction * PitchSpeed;
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched speed={PitchSpeed} aimY={PitchAimY}");
+                StrikeZone.OnPitchFired();
+                respawnCoroutine = null;
+                yield break;
+            }
+
+            // No ball exists yet — despawn any stale reference and spawn fresh.
             DespawnBall();
             yield return new WaitForSeconds(0.2f);
 
@@ -194,15 +226,11 @@ namespace PuckBaseball
                 var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
                 if (pm == null) yield break;
 
-                var aimTarget = new Vector3(HomePlate.x, PitchAimY, HomePlate.z);
-                Vector3 direction = (aimTarget - PitcherSpawn).normalized;
-                // Spawn 2 units in front of the pitcher so the ball clears the pitcher's body
-                Vector3 ballStart = PitcherSpawn + direction * 2f;
                 currentBall = pm.Server_SpawnPuck(ballStart, Quaternion.identity, direction * PitchSpeed, false);
 
                 if (currentBall != null)
                 {
-                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched speed={PitchSpeed} aimY={PitchAimY}");
+                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={PitchSpeed} aimY={PitchAimY}");
                     StrikeZone.OnPitchFired();
                 }
             }

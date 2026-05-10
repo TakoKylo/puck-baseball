@@ -76,7 +76,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayBatterOut(BatterManager.CurrentBatterClientId);
                 InningManager.Server_AddOut();
                 if (!endsHalfInning)
-                    BatterManager.AdvanceBatter(retireCurrentBatter: true);
+                    BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
                 Reset();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
@@ -86,6 +86,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BatterManager.LockBatterInBox(); // snap back to box and freeze
             }
         }
 
@@ -101,7 +102,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayBallFour();
                 if (BatterManager.CurrentBatterClientId.HasValue)
                     BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
-                BatterManager.AdvanceBatter();
+                BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
             }
@@ -111,6 +112,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayBall();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BatterManager.LockBatterInBox();
             }
         }
 
@@ -135,7 +137,7 @@ namespace PuckBaseball
                     BotAIManager.OnBotBatterFairHit(id);
             }
             GameStateManager.TransitionTo(BaseballState.InPlay);
-            BatterManager.AdvanceBatter();
+            BatterManager.QueueBatterAdvance(retire: false); // fires when ball goes out of play
             Reset();
         }
 
@@ -156,7 +158,8 @@ namespace PuckBaseball
             BaseballAudioManager.PlayFoulBall();
             Broadcast();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
-            // BallManager.Server_RespawnBall() is called by FoulDetector.Resolve — not here
+            // Batter stays free to move until the foul delay expires — LockBatterInBox is
+            // called by FoulDetector when it finally triggers Server_RespawnBall.
         }
 
         public static void Reset(bool broadcast = true)

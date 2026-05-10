@@ -34,6 +34,7 @@ namespace PuckBaseball
             pitchTimer     = 0f;
             GameStateManager.TransitionTo(BaseballState.Pitching);
             BotAIManager.OnPitchFired();
+            BatterManager.UnlockCurrentBatter();
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch window opened");
         }
 

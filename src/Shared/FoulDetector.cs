@@ -11,45 +11,57 @@ namespace PuckBaseball
         // ── Field geometry ────────────────────────────────────────────────────
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
 
-        // Foul lines are axis-aligned from home plate:
-        //   Left foul line  → pure -X direction  (Z = home.z)
-        //   Right foul line → pure +Z direction  (X = home.x)
-        // Fair territory: X < home.x  AND  Z > home.z
-
         // ── Tuning ────────────────────────────────────────────────────────────
-        private const float GROUND_THRESHOLD = 0.8f;  // y ≤ this → treat as landed
-        private const float MIN_TRAVEL_DIST  = 3f;    // must leave home plate area first
-        private const float FAIR_TIMEOUT     = 10f;   // seconds in air → assume fair (HR arc)
+        private const float GROUND_THRESHOLD    = 0.8f;  // y ≤ this → treat as landed
+        private const float MIN_TRAVEL_DIST     = 3f;    // must leave home plate area first
+        private const float FAIR_TIMEOUT        = 10f;   // seconds in air → assume fair (HR arc)
+        private const float FOUL_RESOLVE_DELAY  = 2f;    // seconds after foul lands → respawn
 
         // ── State ─────────────────────────────────────────────────────────────
         public static bool BallInPlay { get; private set; } = false;
 
-        private static string currentBatter = "";
-        private static float  timer         = 0f;
+        private static string currentBatter      = "";
+        private static float  timer              = 0f;
+        private static bool   foulResolveWaiting = false;
+        private static float  foulResolveTimer   = 0f;
 
         // ── Public API ────────────────────────────────────────────────────────
 
-        // Called by AtBatManager.OnHit when contact is confirmed.
         public static void StartBallInPlay(string playerName = "")
         {
-            BallInPlay    = true;
-            currentBatter = playerName;
-            timer         = 0f;
+            BallInPlay         = true;
+            currentBatter      = playerName;
+            timer              = 0f;
+            foulResolveWaiting = false;
+            foulResolveTimer   = 0f;
             Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: ball in play — watching for landing");
         }
 
         // Called by BallManager.Update() every frame (server only).
         public static void Tick(float dt)
         {
-            if (!BallInPlay) return;
             if (!NetworkManager.Singleton.IsServer) return;
+
+            // Count down foul resolve delay (runs even after BallInPlay becomes false)
+            if (foulResolveWaiting)
+            {
+                foulResolveTimer -= dt;
+                if (foulResolveTimer <= 0f)
+                {
+                    foulResolveWaiting = false;
+                    BatterManager.LockBatterInBox(); // snap batter back after delay
+                    BallManager.Server_RespawnBall();
+                }
+                return;
+            }
+
+            if (!BallInPlay) return;
 
             timer += dt;
 
             var ball = BallManager.CurrentBall;
             if (ball == null)
             {
-                // Ball disappeared before landing — clean up without resolving
                 BallInPlay = false;
                 return;
             }
@@ -65,7 +77,7 @@ namespace PuckBaseball
                 return;
             }
 
-            // Wait until ball has left home plate and is near the ground
+            // Wait until ball has left home plate area and dropped near the ground
             if (pos.y > GROUND_THRESHOLD || dist < MIN_TRAVEL_DIST) return;
 
             bool isFoul = IsFoulTerritory(pos);
@@ -76,11 +88,11 @@ namespace PuckBaseball
         // Called by BallManager.Server_RespawnBall() to cancel detection on forced respawn.
         public static void ClearBallInPlay()
         {
-            BallInPlay = false;
+            BallInPlay         = false;
+            foulResolveWaiting = false;
+            foulResolveTimer   = 0f;
         }
 
-        // Returns true if worldPos is in foul territory.
-        // Foul: X >= home.x (right of left foul line) OR Z <= home.z (behind right foul line)
         public static bool IsFoulTerritory(Vector3 worldPos)
         {
             return worldPos.x >= HomePlate.x || worldPos.z <= HomePlate.z;
@@ -90,7 +102,7 @@ namespace PuckBaseball
 
         private static void Resolve(bool fair)
         {
-            BallInPlay = false; // set before calling out — ClearBallInPlay becomes a no-op
+            BallInPlay = false;
 
             if (fair)
             {
@@ -98,8 +110,11 @@ namespace PuckBaseball
             }
             else
             {
+                // Foul: sound + count update immediately, respawn after 2-second delay
                 AtBatManager.OnFoulBall(currentBatter);
-                BallManager.Server_RespawnBall();
+                foulResolveWaiting = true;
+                foulResolveTimer   = FOUL_RESOLVE_DELAY;
+                // BallManager.Server_RespawnBall() is called by Tick() after the delay
             }
         }
     }

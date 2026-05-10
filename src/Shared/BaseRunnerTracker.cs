@@ -33,8 +33,10 @@ namespace PuckBaseball
         private static BaseRunnerTracker instance;
         private static bool initialized = false;
 
-        private float checkTimer = 0f;
-        private const float CHECK_INTERVAL = 0.1f;
+        private float checkTimer    = 0f;
+        private float settledTimer  = 0f;
+        private const float CHECK_INTERVAL   = 0.1f;
+        private const float SETTLED_REQUIRED = 1.5f; // seconds all runners must be on bases to end play
 
         // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -88,6 +90,7 @@ namespace PuckBaseball
             liveRunners.Clear();
             runnerLastBase.Clear();
             forcedRunners.Clear();
+            if (instance != null) instance.settledTimer = 0f;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: bases cleared");
         }
 
@@ -132,6 +135,28 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{batterId} registered. Forced: [{forcedLog}]");
         }
 
+        public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId);
+
+        // Returns a snapshot of forced runner assignments: runner clientId → target base index (0-3)
+        public static Dictionary<ulong, int> GetForcedRunners() =>
+            new Dictionary<ulong, int>(forcedRunners);
+
+        // Returns true when every live runner is standing on the base they last touched.
+        private static bool AllRunnersOnBase()
+        {
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (pm == null) return false;
+            foreach (ulong id in liveRunners)
+            {
+                var player = pm.GetPlayerByClientId(id);
+                if (player?.PlayerBody == null) return false;
+                runnerLastBase.TryGetValue(id, out int baseIdx);
+                if (Vector3.Distance(player.PlayerBody.transform.position, Bases[baseIdx]) > BASE_RADIUS)
+                    return false;
+            }
+            return true;
+        }
+
         public static string GetRunnerStatus()
         {
             if (liveRunners.Count == 0) return "bases empty";
@@ -161,16 +186,39 @@ namespace PuckBaseball
             if (liveRunners.Count > 0)
                 CheckBaseTouching();
 
-            if (GameStateManager.CurrentState != BaseballState.InPlay) return;
+            if (GameStateManager.CurrentState != BaseballState.InPlay)
+            {
+                settledTimer = 0f;
+                return;
+            }
 
             CheckForceOuts();
             CheckTagOuts();
 
-            // All runners accounted for — play naturally concluded
+            // All runners scored or put out — play over immediately
             if (liveRunners.Count == 0)
             {
+                settledTimer = 0f;
                 GameStateManager.TransitionTo(BaseballState.PlayDead);
                 BallManager.Server_RespawnBall();
+                return;
+            }
+
+            // All remaining runners are safely standing on bases — end play after settle time
+            if (AllRunnersOnBase())
+            {
+                settledTimer += CHECK_INTERVAL;
+                if (settledTimer >= SETTLED_REQUIRED)
+                {
+                    settledTimer = 0f;
+                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: all runners settled, ending play");
+                    GameStateManager.TransitionTo(BaseballState.PlayDead);
+                    BallManager.Server_RespawnBall();
+                }
+            }
+            else
+            {
+                settledTimer = 0f;
             }
         }
 
@@ -200,6 +248,15 @@ namespace PuckBaseball
                     InningManager.Server_AddRun();
                     liveRunners.Remove(id);
                     runnerLastBase.Remove(id);
+                    // Send runner back to bench so they aren't frozen at home plate
+                    var scoredPos = PositionManager.GetPositionForPlayer(player);
+                    int benchIdx  = SpawnPointManager.GetBenchIndexForPosition(scoredPos);
+                    Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
+                    if (bench != Vector3.zero && player.PlayerBody != null)
+                    {
+                        player.PlayerBody.Server_Teleport(bench, Quaternion.identity);
+                        player.PlayerBody.Rigidbody.isKinematic = true;
+                    }
                 }
                 else
                 {
