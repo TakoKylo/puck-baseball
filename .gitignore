@@ -3,3 +3,5 @@ obj/
 *.user
 .vs/
 build-errors.log
+blender/
+illustrator/
