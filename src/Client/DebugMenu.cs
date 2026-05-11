@@ -24,7 +24,7 @@ namespace PuckBaseball
         private InputAction recordStartAction;
         private InputAction recordStopAction;
 
-        private static readonly string[] TabNames = { "Spawning", "Phases", "Info" };
+        private static readonly string[] TabNames = { "Spawning", "Phases", "Info", "Diagnostics" };
 
         private static readonly (BaseballPosition pos, string label)[] AllPositions = new[]
         {
@@ -160,7 +160,7 @@ namespace PuckBaseball
 
             GUILayout.BeginHorizontal();
             for (int i = 0; i < TabNames.Length; i++)
-                if (GUILayout.Button(TabNames[i], GUILayout.Width(130)))
+                if (GUILayout.Button(TabNames[i], GUILayout.Width(95)))
                     selectedTab = i;
             GUILayout.EndHorizontal();
 
@@ -172,6 +172,7 @@ namespace PuckBaseball
                 case 0: DrawSpawningTab(); break;
                 case 1: DrawPhasesTab();   break;
                 case 2: DrawInfoTab();     break;
+                case 3: DrawDiagnosticsTab(); break;
             }
             GUILayout.EndScrollView();
 
@@ -316,6 +317,29 @@ namespace PuckBaseball
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
+
+        private void DrawDiagnosticsTab()
+        {
+            GUILayout.Label("=== SERVER DIAGNOSTICS ===", Bold());
+            GUILayout.Label("Results are written to both this client log and the server log with [diag].");
+
+            if (GUILayout.Button("Run All Diagnostics"))
+                SendCmd("diag_all");
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== SCENARIOS ===", Bold());
+
+            if (GUILayout.Button("Warmup State"))
+                SendCmd("diag", "warmup_state");
+            if (GUILayout.Button("Catcher Roles"))
+                SendCmd("diag", "catcher_roles");
+            if (GUILayout.Button("Bot Cleanup"))
+                SendCmd("diag", "bot_cleanup");
+            if (GUILayout.Button("Bot Batter Swing"))
+                SendCmd("diag", "bot_batter_swing");
+            if (GUILayout.Button("Ball State"))
+                SendCmd("diag", "ball_state");
+        }
 
         private static GUIStyle Bold()
         {

@@ -32,6 +32,65 @@ client/server plugin folders.
 This does not replace in-game testing for physics feel, collision behavior, or visual
 animation. It should catch the boring regressions before a server/client launch.
 
+## Autonomous Server Smoke Test
+
+Run this when a change needs a real dedicated-server startup check:
+
+```powershell
+.\tools\autonomous_smoke.ps1
+```
+
+The smoke runner:
+
+- builds and deploys the mod
+- stops any existing Puck Dedicated Server process
+- clears the dedicated-server log
+- starts `Puck Dedicated Server\Puck.exe`
+- waits for `[puck-baseball] Enabled.`
+- waits for the diagnostics heartbeat file
+- writes a diagnostic request file for `diag_all`
+- parses `response.json`
+- scans the server log for exceptions and `[diag] ... FAIL`
+- stops the server unless `-KeepServer` is passed
+
+Useful options:
+
+```powershell
+.\tools\autonomous_smoke.ps1 -NoBuild
+.\tools\autonomous_smoke.ps1 -KeepServer
+.\tools\autonomous_smoke.ps1 -Scenario catcher_roles
+```
+
+## In-Game Diagnostics
+
+Open the debug menu with `F8` and use the `Diagnostics` tab to run server-side
+PASS/FAIL checks while a client is connected. Results are logged with `[diag]` in
+both the client and dedicated-server logs.
+
+The same diagnostics can be triggered without a client by writing the scenario name to:
+
+```text
+%LOCALAPPDATA%\..\LocalLow\NS7\Puck\puck_baseball_diagnostics\request.txt
+```
+
+The server writes:
+
+```text
+%LOCALAPPDATA%\..\LocalLow\NS7\Puck\puck_baseball_diagnostics\response.json
+```
+
+Available scenarios:
+
+- `diag_all` - run every diagnostic.
+- `diag warmup_state` - verifies warmup has no live pitch/foul state or bots.
+- `diag catcher_roles` - verifies only the defending catcher is goalie.
+- `diag bot_cleanup` - verifies bots are gone during warmup or empty server.
+- `diag bot_batter_swing` - verifies active bot batters keep normal stick physics.
+- `diag ball_state` - verifies the current ball exists and is not in a bad state.
+
+The diagnostics monitor also runs periodically on the server and rate-limits failure
+logs, so obvious regressions show up without needing to click the buttons.
+
 ---
 
 All tests are designed for **solo testing on a dedicated server** unless noted.  

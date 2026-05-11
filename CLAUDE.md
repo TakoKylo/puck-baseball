@@ -27,6 +27,12 @@ Options:
 .\tools\regression_check.ps1 -DeployBuild
 ```
 
+Run the dedicated-server smoke test when runtime server behavior changed:
+
+```powershell
+.\tools\autonomous_smoke.ps1
+```
+
 Default is compile-only and does not deploy into Puck. Deploy manually only when needed:
 
 ```powershell
@@ -51,6 +57,7 @@ Read logs proactively when debugging. Prefix mod logs with `[puck-baseball]`.
 - `src/Server/DebugCommandHandler.cs`: debug commands and bots.
 - `src/Shared`: stadium, positions, ball, batting, strikes, foul/fair, runners, innings, audio, AI, diving, catches.
 - `tools/regression_check.ps1`: regression harness.
+- `tools/autonomous_smoke.ps1`: dedicated-server diagnostic smoke runner.
 
 ## Do Not Regress
 

@@ -27,6 +27,12 @@ Useful variants:
 .\tools\regression_check.ps1 -DeployBuild
 ```
 
+Runtime smoke test when server behavior changed:
+
+```powershell
+.\tools\autonomous_smoke.ps1
+```
+
 Default regression check uses compile-only MSBuild so it does not deploy into a running Puck install. Use deploy builds only when you need to copy the DLL/assets:
 
 ```powershell
@@ -53,6 +59,7 @@ Use `[puck-baseball]` in logs.
 - `src/Shared`: gameplay systems for stadium, positions, ball, batting, strikes, foul/fair, runners, inning state, audio, AI, diving, air catches.
 - `assets/sounds`: announcer/SFX assets.
 - `tools/regression_check.ps1`: automated regression harness.
+- `tools/autonomous_smoke.ps1`: dedicated-server diagnostic smoke runner.
 
 ## High-Risk Rules
 

@@ -156,6 +156,8 @@ namespace PuckBaseball
                 case "pitch_speed_down":  PitchAdjust(senderClientId, -5f, 0f); break;
                 case "pitch_aim_up":      PitchAdjust(senderClientId,  0f, 0.5f); break;
                 case "pitch_aim_down":    PitchAdjust(senderClientId,  0f, -0.5f); break;
+                case "diag":              RunDiagnostics(senderClientId, args); break;
+                case "diag_all":          RunDiagnostics(senderClientId, "all"); break;
                 case "record_pitch_start": PitchRecorder.Server_StartRecording(senderClientId); SendResponse(senderClientId, true, "Recording started"); break;
                 case "record_pitch_stop":  PitchRecorder.Server_StopRecording(); SendResponse(senderClientId, true, "Recording stopped"); break;
                 default:
@@ -224,6 +226,12 @@ namespace PuckBaseball
             BallManager.PitchSpeed = Mathf.Max(5f, BallManager.PitchSpeed + dSpeed);
             BallManager.PitchAimY  = BallManager.PitchAimY + dAim;
             SendResponse(sender, true, $"Pitch: speed={BallManager.PitchSpeed} aimY={BallManager.PitchAimY:F1}");
+        }
+
+        private static void RunDiagnostics(ulong sender, string scenario)
+        {
+            var result = BaseballDiagnostics.Run(scenario);
+            SendResponse(sender, result.Success, result.Message);
         }
 
         // ── Bot spawning ──────────────────────────────────────────────────────

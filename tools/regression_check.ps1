@@ -120,7 +120,11 @@ $baseRunner = Read-RepoText "src\Shared\BaseRunnerTracker.cs"
 $botAI = Read-RepoText "src\Shared\BotAIManager.cs"
 $positionManager = Read-RepoText "src\Shared\PositionManager.cs"
 $spawnPointManager = Read-RepoText "src\Shared\SpawnPointManager.cs"
+$diagnostics = Read-RepoText "src\Shared\BaseballDiagnostics.cs"
 $debugCommands = Read-RepoText "src\Server\DebugCommandHandler.cs"
+$debugMenu = Read-RepoText "src\Client\DebugMenu.cs"
+$plugin = Read-RepoText "src\Plugin.cs"
+$smokeRunner = Read-RepoText "tools\autonomous_smoke.ps1"
 $minimapPatch = Read-RepoText "src\Client\MinimapHidePatch.cs"
 
 Write-Host "`nWarmup and pitch-state guards" -ForegroundColor Cyan
@@ -181,6 +185,32 @@ Assert-Contains "ClearBots scans active fake clients" $debugCommands "ClearBots\
 Assert-Contains "ClearBots clears fielder movement" $debugCommands "ClearAllFielderMovement\(\)" "bot cleanup should stop fielder AI"
 Assert-Contains "ClearBots clears runner movement" $debugCommands "ClearAllRunnerMovement\(\)" "bot cleanup should stop runner AI"
 
+Write-Host "`nIn-game diagnostics hooks" -ForegroundColor Cyan
+Assert-FileExists "BaseballDiagnostics file exists" "src\Shared\BaseballDiagnostics.cs"
+Assert-Contains "Plugin initializes diagnostics" $plugin "BaseballDiagnostics\.Initialize\(\)" "Plugin.OnEnable should start server diagnostics"
+Assert-Contains "Plugin shuts down diagnostics" $plugin "BaseballDiagnostics\.Shutdown\(\)" "Plugin.OnDisable should stop diagnostics"
+Assert-Contains "Diagnostics emit [diag] log marker" $diagnostics "\[diag\]" "diagnostics logs should be grep-friendly"
+Assert-Contains "Diagnostics exposes request file" $diagnostics "request\.txt" "diagnostics should support file-triggered smoke tests"
+Assert-Contains "Diagnostics writes response file" $diagnostics "response\.json" "diagnostics should write machine-readable smoke responses"
+Assert-Contains "Diagnostics writes heartbeat file" $diagnostics "heartbeat\.txt" "diagnostics should expose a server-ready heartbeat"
+Assert-Contains "Diagnostics command runner exists" $diagnostics "public\s+static\s+DiagnosticResult\s+Run\(string scenario\)" "diagnostics should be callable by debug command"
+Assert-Contains "Warmup diagnostic exists" $diagnostics "CheckWarmupState\(\)" "warmup regression should be diagnosable in-game"
+Assert-Contains "Catcher-role diagnostic exists" $diagnostics "CheckCatcherRoles\(\)" "catcher role regression should be diagnosable in-game"
+Assert-Contains "Bot-cleanup diagnostic exists" $diagnostics "CheckBotCleanup\(\)" "bot cleanup regression should be diagnosable in-game"
+Assert-Contains "Bot-batter diagnostic exists" $diagnostics "CheckBotBatterSwing\(\)" "bot batter regression should be diagnosable in-game"
+Assert-Contains "Ball-state diagnostic exists" $diagnostics "CheckBallState\(\)" "ball state regression should be diagnosable in-game"
+Assert-Contains "Debug command exposes diagnostics" $debugCommands "case\s+`"diag`"[\s\S]*RunDiagnostics\(senderClientId,\s*args\)" "debug command handler should expose scenario diagnostics"
+Assert-Contains "Debug command exposes diag_all" $debugCommands "case\s+`"diag_all`"[\s\S]*RunDiagnostics\(senderClientId,\s*`"all`"\)" "debug command handler should expose full diagnostics"
+Assert-Contains "Debug menu has diagnostics tab" $debugMenu "DrawDiagnosticsTab\(\)" "F8 menu should expose diagnostic commands"
+Assert-Contains "Debug menu can run all diagnostics" $debugMenu "SendCmd\(`"diag_all`"\)" "F8 menu should run all diagnostics"
+Assert-Contains "Debug menu can run scenario diagnostics" $debugMenu "SendCmd\(`"diag`",\s*`"warmup_state`"\)" "F8 menu should run scenario diagnostics"
+Assert-FileExists "Autonomous smoke runner exists" "tools\autonomous_smoke.ps1"
+Assert-FileExists "Autonomous smoke cmd wrapper exists" "tools\autonomous_smoke.cmd"
+Assert-Contains "Smoke runner launches dedicated server" $smokeRunner "Puck Dedicated Server[\s\S]*Start-Process" "smoke runner should launch the dedicated server"
+Assert-Contains "Smoke runner requests diagnostics" $smokeRunner "request\.txt[\s\S]*Move-Item" "smoke runner should write diagnostic request file"
+Assert-Contains "Smoke runner parses diagnostic response" $smokeRunner "response\.json[\s\S]*ConvertFrom-Json" "smoke runner should parse machine-readable response"
+Assert-Contains "Smoke runner scans logs" $smokeRunner "Assert-LogClean" "smoke runner should fail on server log errors"
+
 Write-Host "`nOut eligibility and state regressions" -ForegroundColor Cyan
 $forceOuts = Get-Region $baseRunner "private static void CheckForceOuts" "private static void CheckTagOuts"
 $tagOuts = Get-Region $baseRunner "private static void CheckTagOuts" "private static void RecordOut"
@@ -235,7 +265,7 @@ if (!$SkipBuild) {
         if ($DeployBuild) {
             & dotnet build puck-baseball.csproj --verbosity quiet
         } else {
-            & dotnet msbuild puck-baseball.csproj /t:CoreCompile /p:Configuration=Debug /verbosity:quiet
+            & dotnet msbuild puck-baseball.csproj "/t:ResolveReferences;CoreCompile" /p:Configuration=Debug /verbosity:quiet
         }
         if ($LASTEXITCODE -eq 0) {
             if ($DeployBuild) {

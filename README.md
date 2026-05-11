@@ -27,6 +27,16 @@ Useful options:
 .\tools\regression_check.ps1 -DeployBuild
 ```
 
+For an end-to-end dedicated-server smoke test:
+
+```powershell
+.\tools\autonomous_smoke.ps1
+```
+
+That script builds/deploys, restarts the dedicated server, waits for the mod diagnostics
+heartbeat, requests `diag_all`, scans the server log, then stops the server unless
+`-KeepServer` is passed.
+
 ## Building
 
 Normal builds deploy the DLL and assets into Puck plugin folders:
@@ -54,6 +64,7 @@ assets/
   sounds/                    # Announcer and SFX clips
 tools/
   regression_check.ps1       # Automated regression harness
+  autonomous_smoke.ps1       # Dedicated-server diagnostic smoke runner
 ```
 
 ## Logs
