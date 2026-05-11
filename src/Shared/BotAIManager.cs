@@ -191,11 +191,47 @@ namespace PuckBaseball
                 if (isRunner)        shouldLock = false;                        // always free
                 else if (isBench)    shouldLock = true;                         // always frozen
                 else if (isBatter)   shouldLock = !StrikeZone.IsPitchActive && !FoulDetector.BallInPlay; // free during pitch or foul arc
-                else if (isFielder)  shouldLock = !ballActive;                  // free during play
+                else if (isFielder)  shouldLock = !ballActive
+                                               && !(PitchRecorder.IsRecording && player.OwnerClientId == PitchRecorder.RecordingPitcherClientId)
+                                               && !(PitchRecorder.IsPlaying   && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId);
                 else                 shouldLock = true;
 
-                if (player.PlayerBody.Rigidbody.isKinematic != shouldLock)
-                    player.PlayerBody.Rigidbody.isKinematic = shouldLock;
+                SetPlayerLocked(player, shouldLock, keepStickFree: isBatter);
+            }
+        }
+
+        private static void SetPlayerLocked(Player player, bool locked, bool keepStickFree)
+        {
+            if (player?.PlayerBody == null) return;
+
+            var body = player.PlayerBody;
+            Stick stick = player.Stick;
+            bool targetStickLocked = locked && !keepStickFree;
+            bool hasStick = stick?.Rigidbody != null;
+            bool bodyLocked = body.Rigidbody.constraints == RigidbodyConstraints.FreezeAll;
+            bool stickLocked = !hasStick || stick.Rigidbody.constraints == RigidbodyConstraints.FreezeAll;
+            bool bodyKinematic = body.Rigidbody.isKinematic;
+            bool stickKinematic = hasStick && stick.Rigidbody.isKinematic;
+
+            if (!bodyKinematic && !stickKinematic && bodyLocked == locked && stickLocked == targetStickLocked)
+                return;
+
+            body.Rigidbody.isKinematic = false;
+            if (hasStick)
+                stick.Rigidbody.isKinematic = false;
+
+            if (locked)
+            {
+                body.Server_Freeze();
+                if (targetStickLocked)
+                    stick?.Server_Freeze();
+                else
+                    stick?.Server_Unfreeze();
+            }
+            else
+            {
+                body.Server_Unfreeze();
+                stick?.Server_Unfreeze();
             }
         }
 
@@ -216,11 +252,12 @@ namespace PuckBaseball
             {
                 prePitchTimer = 0f;
                 Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: pitcher bot auto-pitching");
-                BallManager.Server_Pitch();
+                if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
+                    BallManager.Server_Pitch();
             }
         }
 
-        private static ulong? GetFieldingTeamPitcher()
+        public static ulong? GetFieldingTeamPitcher()
         {
             var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
             if (pm == null) return null;
@@ -271,6 +308,7 @@ namespace PuckBaseball
             dir.y = Random.Range(HIT_Y_MIN, HIT_Y_MAX);
             dir = dir.normalized;
 
+            ball.Rigidbody.isKinematic = false;
             ball.Rigidbody.linearVelocity = dir * Random.Range(HIT_SPEED_MIN, HIT_SPEED_MAX);
         }
 
@@ -296,14 +334,16 @@ namespace PuckBaseball
 
                 if (dist <= ARRIVE_DIST)
                 {
-                    player.PlayerBody.Rigidbody.linearVelocity = Vector3.zero;
+                    if (!player.PlayerBody.Rigidbody.isKinematic)
+                        player.PlayerBody.Rigidbody.linearVelocity = Vector3.zero;
                     toRemove.Add(id);
                     Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot {id} arrived at 1B");
                     continue;
                 }
 
                 Vector3 runDir = new Vector3(target.x - pos.x, 0f, target.z - pos.z).normalized;
-                player.PlayerBody.Rigidbody.linearVelocity = runDir * RUN_SPEED;
+                if (!player.PlayerBody.Rigidbody.isKinematic)
+                    player.PlayerBody.Rigidbody.linearVelocity = runDir * RUN_SPEED;
             }
 
             foreach (ulong id in toRemove)

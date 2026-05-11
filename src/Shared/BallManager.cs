@@ -16,7 +16,7 @@ namespace PuckBaseball
         private static bool initialized = false;
 
         // Pitcher position from SpawnPointManager
-        private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 1.289f, 13.581f);
+        private static readonly Vector3 PitcherSpawn = new Vector3(-13.576f, 0.500f, 13.581f);
 
         // Ball is "out of play" when it travels beyond this distance from home plate
         private const float OUT_OF_PLAY_DIST = 200f; // only fires if ball leaves the stadium entirely
@@ -209,6 +209,7 @@ namespace PuckBaseball
             {
                 // Ball is already sitting at the mound — launch it directly.
                 // No despawn/respawn needed, eliminates the double-spawn visual.
+                currentBall.Rigidbody.isKinematic = false;
                 currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
                 currentBall.Rigidbody.position = ballStart;
                 currentBall.Rigidbody.linearVelocity = direction * PitchSpeed;
@@ -231,6 +232,7 @@ namespace PuckBaseball
 
                 if (currentBall != null)
                 {
+                    BallAudioCollisionWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={PitchSpeed} aimY={PitchAimY}");
                     StrikeZone.OnPitchFired();
                 }
@@ -288,7 +290,10 @@ namespace PuckBaseball
                 currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, Vector3.zero, false);
 
                 if (currentBall != null)
+                {
+                    BallAudioCollisionWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
+                }
                 else
                     Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: Server_SpawnPuck returned null");
             }
@@ -310,6 +315,24 @@ namespace PuckBaseball
             catch { }
 
             currentBall = null;
+        }
+
+        public static void Server_ResetBallToMound()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (currentBall != null)
+            {
+                currentBall.Rigidbody.isKinematic = false;
+                currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
+                currentBall.Rigidbody.position = PitcherSpawn;
+                currentBall.Rigidbody.linearVelocity = Vector3.zero;
+                currentBall.Rigidbody.angularVelocity = Vector3.zero;
+                BallAudioCollisionWatcher.Attach(currentBall);
+            }
+            else
+            {
+                SpawnBall();
+            }
         }
 
         // ── Accessors ────────────────────────────────────────────────────────

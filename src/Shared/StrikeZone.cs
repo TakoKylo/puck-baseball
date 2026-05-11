@@ -19,19 +19,33 @@ namespace PuckBaseball
         private static bool  pitchActive    = false;
         private static bool  zoneWasCrossed = false;
         private static bool  wasInZone      = false;
+        private static bool  hasPreviousBallPos = false;
         private static float pitchTimer     = 0f;
+        private static Vector3 previousBallPos = Vector3.zero;
 
         // ── Public API ────────────────────────────────────────────────────────
 
         public static bool IsPitchActive => pitchActive;
 
         // Call when a pitch is fired. Resets state and starts the detection window.
-        public static void OnPitchFired()
+        public static void OnPitchFired(float pitchSpeedOverride = -1f)
         {
             pitchActive    = true;
             zoneWasCrossed = false;
             wasInZone      = false;
+            hasPreviousBallPos = false;
             pitchTimer     = 0f;
+            var ball = BallManager.CurrentBall;
+            if (ball != null)
+            {
+                previousBallPos = ball.transform.position;
+                hasPreviousBallPos = true;
+            }
+            BallAudioCollisionWatcher.BeginPitch(ball);
+            float pitchSpeed = pitchSpeedOverride >= 0f
+                ? pitchSpeedOverride
+                : (ball?.Rigidbody != null ? ball.Rigidbody.linearVelocity.magnitude : 0f);
+            BaseballAudioManager.PlayPitchForEveryone(pitchSpeed);
             GameStateManager.TransitionTo(BaseballState.Pitching);
             BotAIManager.OnPitchFired();
             BatterManager.UnlockCurrentBatter();
@@ -50,13 +64,17 @@ namespace PuckBaseball
             if (ball != null)
             {
                 // ── Strike zone crossing ─────────────────────────────────────────
-                bool inZone = Contains(ball.transform.position);
-                if (inZone && !wasInZone)
+                Vector3 currentBallPos = ball.transform.position;
+                bool inZone = Contains(currentBallPos);
+                bool sweptZone = hasPreviousBallPos && SegmentIntersects(previousBallPos, currentBallPos);
+                if ((inZone || sweptZone) && !wasInZone)
                 {
                     zoneWasCrossed = true;
-                    Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: ball entered zone");
+                    Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: ball entered zone{(sweptZone && !inZone ? " (swept)" : "")}");
                 }
                 wasInZone = inZone;
+                previousBallPos = currentBallPos;
+                hasPreviousBallPos = true;
             }
 
             // Resolve when ball passes home plate (Z drops below threshold) or timeout
@@ -75,6 +93,39 @@ namespace PuckBaseball
                 && Mathf.Abs(local.z) <= HalfExtents.z;
         }
 
+        private static bool SegmentIntersects(Vector3 startWorld, Vector3 endWorld)
+        {
+            Vector3 start = InvRot * (startWorld - Center);
+            Vector3 end = InvRot * (endWorld - Center);
+            Vector3 delta = end - start;
+
+            float tMin = 0f;
+            float tMax = 1f;
+            return Slab(start.x, delta.x, HalfExtents.x, ref tMin, ref tMax)
+                && Slab(start.y, delta.y, HalfExtents.y, ref tMin, ref tMax)
+                && Slab(start.z, delta.z, HalfExtents.z, ref tMin, ref tMax);
+        }
+
+        private static bool Slab(float start, float delta, float halfExtent, ref float tMin, ref float tMax)
+        {
+            if (Mathf.Abs(delta) < 0.0001f)
+                return Mathf.Abs(start) <= halfExtent;
+
+            float inv = 1f / delta;
+            float t1 = (-halfExtent - start) * inv;
+            float t2 = ( halfExtent - start) * inv;
+            if (t1 > t2)
+            {
+                float temp = t1;
+                t1 = t2;
+                t2 = temp;
+            }
+
+            tMin = Mathf.Max(tMin, t1);
+            tMax = Mathf.Min(tMax, t2);
+            return tMin <= tMax;
+        }
+
         // ── Resolution ────────────────────────────────────────────────────────
 
         public static void OnHit(string playerName = "", float swingVelocity = 0f)
@@ -82,7 +133,7 @@ namespace PuckBaseball
             if (!pitchActive) return;
             pitchActive = false;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT (vel={swingVelocity:F1})");
-            BaseballAudioManager.PlayContactSound(swingVelocity);
+            BallAudioCollisionWatcher.MarkBatterHit(BallManager.CurrentBall, swingVelocity);
             AtBatManager.OnHit(playerName);
         }
 

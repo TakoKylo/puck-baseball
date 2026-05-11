@@ -136,6 +136,8 @@ namespace PuckBaseball
                 case "pitch_speed_down":  PitchAdjust(senderClientId, -5f, 0f); break;
                 case "pitch_aim_up":      PitchAdjust(senderClientId,  0f, 0.5f); break;
                 case "pitch_aim_down":    PitchAdjust(senderClientId,  0f, -0.5f); break;
+                case "record_pitch_start": PitchRecorder.Server_StartRecording(senderClientId); SendResponse(senderClientId, true, "Recording started"); break;
+                case "record_pitch_stop":  PitchRecorder.Server_StopRecording(); SendResponse(senderClientId, true, "Recording stopped"); break;
                 default:
                     SendResponse(senderClientId, false, $"Unknown command: {cmd}");
                     break;

@@ -259,6 +259,38 @@ namespace PuckBaseball
                 ?.GetPlayerByClientId(CurrentBatterClientId.Value);
         }
 
+        public static ulong? GetOnDeckBatterClientId()
+        {
+            var battingTeam = InningManager.BattingTeam;
+            var lineup = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
+
+            if (CurrentBatterClientId.HasValue && lineup.Count > 0)
+            {
+                int currentIndex = lineup.IndexOf(CurrentBatterClientId.Value);
+                if (currentIndex >= 0)
+                {
+                    for (int offset = 1; offset < lineup.Count; offset++)
+                    {
+                        ulong id = lineup[(currentIndex + offset) % lineup.Count];
+                        if (!BaseRunnerTracker.IsLiveRunner(id))
+                            return id;
+                    }
+                }
+            }
+
+            if (botBatterQueue.Count == 0) return null;
+
+            for (int attempts = 0; attempts < botBatterQueue.Count; attempts++)
+            {
+                ulong id = botBatterQueue[(botBatterIndex + attempts) % botBatterQueue.Count];
+                if (CurrentBatterClientId.HasValue && id == CurrentBatterClientId.Value) continue;
+                if (!BaseRunnerTracker.IsLiveRunner(id))
+                    return id;
+            }
+
+            return null;
+        }
+
         public static bool TryGetBattingSpawnForPlayer(Player player, out Vector3 spawn)
         {
             spawn = Vector3.zero;
@@ -393,8 +425,9 @@ namespace PuckBaseball
 
             if (player.PlayerBody != null)
             {
+                PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(pos, rot);
-                player.PlayerBody.Rigidbody.isKinematic = true; // locked until pitch fires
+                LockPlayerBody(player.PlayerBody, keepStickFree: true); // body locked until pitch fires, stick stays playable
             }
             else
             {
@@ -409,7 +442,7 @@ namespace PuckBaseball
             var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody != null)
-                batter.PlayerBody.Rigidbody.isKinematic = false;
+                UnlockPlayerBody(batter.PlayerBody);
         }
 
         // Snap batter back to box and lock — used after foul, strike, or ball.
@@ -419,8 +452,9 @@ namespace PuckBaseball
             var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody == null) return;
+            PreparePlayerBodyForTeleport(batter.PlayerBody);
             batter.PlayerBody.Server_Teleport(SpawnPointManager.BatterSpawn, BatterBoxRotation());
-            batter.PlayerBody.Rigidbody.isKinematic = true;
+            LockPlayerBody(batter.PlayerBody, keepStickFree: true);
         }
 
         // Queue a batter advance — fires on next Update once state returns to PrePitch.
@@ -446,8 +480,9 @@ namespace PuckBaseball
         {
             if (player.PlayerBody != null)
             {
+                PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(bench, Quaternion.identity);
-                player.PlayerBody.Rigidbody.isKinematic = true;
+                LockPlayerBody(player.PlayerBody, keepStickFree: false);
             }
             else
             {
@@ -458,9 +493,57 @@ namespace PuckBaseball
         private static void Teleport(Player player, Vector3 pos)
         {
             if (player.PlayerBody != null)
+            {
+                PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(pos, Quaternion.identity);
+            }
             else
                 player.Server_RespawnCharacter(pos, Quaternion.identity, player.Role.Value);
+        }
+
+        private static void PreparePlayerBodyForTeleport(PlayerBodyV2 body)
+        {
+            if (body == null) return;
+            body.Rigidbody.isKinematic = false;
+            body.Server_Unfreeze();
+
+            Stick stick = body.Stick;
+            if (stick?.Rigidbody != null)
+            {
+                stick.Rigidbody.isKinematic = false;
+                stick.Server_Unfreeze();
+            }
+        }
+
+        private static void LockPlayerBody(PlayerBodyV2 body, bool keepStickFree)
+        {
+            if (body == null) return;
+            body.Rigidbody.isKinematic = false;
+            body.Server_Freeze();
+
+            Stick stick = body.Stick;
+            if (stick?.Rigidbody != null)
+            {
+                stick.Rigidbody.isKinematic = false;
+                if (keepStickFree)
+                    stick.Server_Unfreeze();
+                else
+                    stick.Server_Freeze();
+            }
+        }
+
+        private static void UnlockPlayerBody(PlayerBodyV2 body)
+        {
+            if (body == null) return;
+            body.Rigidbody.isKinematic = false;
+            body.Server_Unfreeze();
+
+            Stick stick = body.Stick;
+            if (stick?.Rigidbody != null)
+            {
+                stick.Rigidbody.isKinematic = false;
+                stick.Server_Unfreeze();
+            }
         }
 
         private static void Reset()

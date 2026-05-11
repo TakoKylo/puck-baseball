@@ -21,6 +21,8 @@ namespace PuckBaseball
 
         private InputAction toggleAction;
         private InputAction pitchAction;
+        private InputAction recordStartAction;
+        private InputAction recordStopAction;
 
         private static readonly string[] TabNames = { "Spawning", "Phases", "Info" };
 
@@ -99,6 +101,16 @@ namespace PuckBaseball
             pitchAction.AddBinding("<Keyboard>/f7");
             pitchAction.performed += _ => SendCmd("pitch_test");
             pitchAction.Enable();
+
+            recordStartAction = new InputAction("RecordPitchStart", InputActionType.Button);
+            recordStartAction.AddBinding("<Keyboard>/leftBracket");
+            recordStartAction.performed += _ => SendCmd("record_pitch_start");
+            recordStartAction.Enable();
+
+            recordStopAction = new InputAction("RecordPitchStop", InputActionType.Button);
+            recordStopAction.AddBinding("<Keyboard>/rightBracket");
+            recordStopAction.performed += _ => SendCmd("record_pitch_stop");
+            recordStopAction.Enable();
         }
 
         private void CleanupInput()
@@ -107,6 +119,10 @@ namespace PuckBaseball
             toggleAction?.Dispose();
             pitchAction?.Disable();
             pitchAction?.Dispose();
+            recordStartAction?.Disable();
+            recordStartAction?.Dispose();
+            recordStopAction?.Disable();
+            recordStopAction?.Dispose();
         }
 
         private static void OnResponseReceived(ulong _, FastBufferReader reader)
@@ -258,17 +274,29 @@ namespace PuckBaseball
 
                 if (player.PlayerBody != null)
                 {
-                    var p = player.PlayerBody.transform.position;
-                    GUILayout.Label($"X: {p.x:F2}  Y: {p.y:F2}  Z: {p.z:F2}");
+                    var t = player.PlayerBody.transform;
+                    var p = t.position;
+                    var e = t.rotation.eulerAngles;
+                    GUILayout.Label($"Pos X: {p.x:F2}  Y: {p.y:F2}  Z: {p.z:F2}");
+                    GUILayout.Label($"Rot X: {e.x:F2}  Y: {e.y:F2}  Z: {e.z:F2}");
 
-                    if (GUILayout.Button("Copy Position to Log"))
+                    if (GUILayout.Button("Log Position + Rotation"))
+                    {
                         Debug.Log($"[{Plugin.MOD_NAME}] Position: new Vector3({p.x:F4}f, {p.y:F4}f, {p.z:F4}f)");
+                        Debug.Log($"[{Plugin.MOD_NAME}] Rotation: Quaternion.Euler({e.x:F4}f, {e.y:F4}f, {e.z:F4}f)");
+                    }
                 }
             }
             else
             {
                 GUILayout.Label("No local player found");
             }
+
+            GUILayout.Space(8);
+            GUILayout.Label("=== PITCH RECORDING ===", Bold());
+            GUILayout.Label(PitchRecorder.IsRecording
+                ? "● RECORDING  (] to stop)"
+                : "○ Idle  ([ to start)");
 
             GUILayout.Space(8);
             GUILayout.Label("=== AT-BAT ===", Bold());

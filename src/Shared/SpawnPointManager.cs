@@ -11,7 +11,7 @@ namespace PuckBaseball
         private static readonly Dictionary<BaseballPosition, Vector3> Spawns
             = new Dictionary<BaseballPosition, Vector3>
         {
-            { BaseballPosition.Pitcher,     new Vector3(-13.576f,  0.000f,  13.581f) },
+            { BaseballPosition.Pitcher,     new Vector3(-13.020f,  0.000f,  15.610f) },
             { BaseballPosition.Catcher,     new Vector3(  2.800f,  0.000f,  -2.829f) },
             { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },
@@ -22,8 +22,9 @@ namespace PuckBaseball
             { BaseballPosition.RightField,  new Vector3( -9.980f,  0.000f,  59.760f) },
         };
 
-        // Batter's box (right-handed). LH box at (0.536, 0.887, 0.917) deferred.
-        public static readonly Vector3 BatterSpawn = new Vector3(-0.983f, 0.000f, -0.462f);
+        public static readonly Vector3 BatterSpawn   = new Vector3(-0.853f, 0.000f, -1.480f); // RH batter
+        public static readonly Vector3 BatterSpawnLH = new Vector3( 1.323f, 0.000f,  0.687f); // LH batter
+        public static readonly Vector3 PitcherSpawnLH = new Vector3(-15.703f, 0.000f, 12.773f); // LH pitcher
 
         private static readonly Vector3[] RedBenchPositions =
         {
@@ -72,9 +73,9 @@ namespace PuckBaseball
         // Batters face the pitcher; everyone else faces home plate.
         public static Quaternion GetSpawnRotation(Vector3 spawnPos)
         {
-            bool isBatterBox = Vector3.Distance(
-                new Vector3(spawnPos.x, 0f, spawnPos.z),
-                new Vector3(BatterSpawn.x, 0f, BatterSpawn.z)) < 0.5f;
+            Vector3 spawnXZ = new Vector3(spawnPos.x, 0f, spawnPos.z);
+            bool isBatterBox = Vector3.Distance(spawnXZ, new Vector3(BatterSpawn.x,   0f, BatterSpawn.z))   < 0.5f
+                            || Vector3.Distance(spawnXZ, new Vector3(BatterSpawnLH.x, 0f, BatterSpawnLH.z)) < 0.5f;
 
             Vector3 target = isBatterBox ? PitcherPos : new Vector3(HomePlate.x, 0f, HomePlate.z);
             Vector3 dir = new Vector3(target.x - spawnPos.x, 0f, target.z - spawnPos.z);

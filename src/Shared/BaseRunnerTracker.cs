@@ -254,8 +254,16 @@ namespace PuckBaseball
                     Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
                     if (bench != Vector3.zero && player.PlayerBody != null)
                     {
+                        player.PlayerBody.Rigidbody.isKinematic = false;
+                        player.PlayerBody.Server_Unfreeze();
+                        if (player.Stick?.Rigidbody != null)
+                        {
+                            player.Stick.Rigidbody.isKinematic = false;
+                            player.Stick.Server_Unfreeze();
+                        }
                         player.PlayerBody.Server_Teleport(bench, Quaternion.identity);
-                        player.PlayerBody.Rigidbody.isKinematic = true;
+                        player.PlayerBody.Server_Freeze();
+                        player.Stick?.Server_Freeze();
                     }
                 }
                 else

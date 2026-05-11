@@ -172,6 +172,8 @@ namespace PuckBaseball
             LastSwing = $"{playerName} ({team}) vel={velocity:F1}";
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: SWING — {LastSwing}");
 
+            BaseballAudioManager.PlaySwingWooshForBatterAndOnDeck(velocity);
+
             if (!StrikeZone.IsPitchActive)
                 return;
 

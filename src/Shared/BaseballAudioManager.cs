@@ -11,8 +11,12 @@ namespace PuckBaseball
     public static class BaseballAudioManager
     {
         private const string MSG_PLAY_SOUND = "baseball:Audio:PlaySound";
+        private const string MSG_PLAY_SFX = "baseball:Audio:PlaySfx";
+        private const string MSG_PLAY_PITCH_SEQUENCE = "baseball:Audio:PlayPitchSequence";
+        private const string MSG_STOP_PITCH_SEQUENCE = "baseball:Audio:StopPitchSequence";
         private const float LATE_JOIN_PLAYBALL_DELAY = 1f;
         private const float MASTER_VOLUME = 0.35f;
+        private const float SFX_VOLUME = 0.7f;
 
         private const string GROUP_BALL = "ball";
         private const string GROUP_BALL_FOUR = "ball4";
@@ -27,19 +31,36 @@ namespace PuckBaseball
         private const string GROUP_CONTACT_FAST = "fast_swing";
         private const string GROUP_CONTACT_SLOW = "slow_swing";
         private const string GROUP_CONTACT_TIP  = "tip";
+        private const string GROUP_CONTACT_HIT  = "hit";
+        private const string GROUP_BALL_FLY_LINE = "ball_fly1";
+        private const string GROUP_BALL_FLY_ARC = "ball_fly2";
+        private const string GROUP_PITCH_INTRO = "pitch_intro";
+        private const string GROUP_PITCH_OUTRO = "pitch_outro";
+        private const string GROUP_CATCHER_CATCH = "catcher_catch";
 
         // Angular velocity thresholds (rad/s) for contact sound selection
         private const float CONTACT_FAST_THRESHOLD = 12f;
         private const float CONTACT_SLOW_THRESHOLD =  9f;
+        private const float PITCH_SOUND_MIN_SPEED = 8f;
+        private const float HIT_SOUND_MIN_SPEED = 10f;
+        private const float FLY_SOUND_MIN_SPEED = 18f;
+        private const float FLY_BALL_ARC_ANGLE_THRESHOLD = 45f;
+        private const float HIT_SFX_VOLUME = 1.3f;
+        private const float FLY_SFX_VOLUME = 0.75f;
 
         private static readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>();
         private static readonly Dictionary<string, List<string>> clipGroups = new Dictionary<string, List<string>>();
         private static readonly List<QueuedClip> pendingClips = new List<QueuedClip>();
         private static readonly List<DelayedClientClip> delayedClientClips = new List<DelayedClientClip>();
+        private static readonly List<DelayedSfxClip> delayedSfxClips = new List<DelayedSfxClip>();
         private static readonly System.Random rng = new System.Random();
 
         private static GameObject managerObject;
         private static AudioSource audioSource;
+        private static AudioSource sfxAudioSource;
+        private static AudioSource pitchAudioSource;
+        private static BaseballAudioDriver driver;
+        private static Coroutine pitchSequenceCoroutine;
         private static string soundFolder;
         private static bool initialized;
         private static bool messageHandlerRegistered;
@@ -59,7 +80,17 @@ namespace PuckBaseball
             audioSource.spatialBlend = 0f;
             audioSource.volume = 1f;
 
-            managerObject.AddComponent<BaseballAudioDriver>();
+            sfxAudioSource = managerObject.AddComponent<AudioSource>();
+            sfxAudioSource.playOnAwake = false;
+            sfxAudioSource.spatialBlend = 0f;
+            sfxAudioSource.volume = 1f;
+
+            pitchAudioSource = managerObject.AddComponent<AudioSource>();
+            pitchAudioSource.playOnAwake = false;
+            pitchAudioSource.spatialBlend = 0f;
+            pitchAudioSource.volume = 1f;
+
+            driver = managerObject.AddComponent<BaseballAudioDriver>();
 
             LoadSounds();
 
@@ -100,12 +131,16 @@ namespace PuckBaseball
 
             pendingClips.Clear();
             delayedClientClips.Clear();
+            delayedSfxClips.Clear();
 
             if (managerObject != null)
             {
                 UnityEngine.Object.Destroy(managerObject);
                 managerObject = null;
                 audioSource = null;
+                sfxAudioSource = null;
+                pitchAudioSource = null;
+                driver = null;
             }
 
             foreach (var clip in clips.Values)
@@ -135,6 +170,82 @@ namespace PuckBaseball
                          : swingVelocity >= CONTACT_SLOW_THRESHOLD ? GROUP_CONTACT_SLOW
                          : GROUP_CONTACT_TIP;
             PlayGroupForEveryone(group);
+        }
+
+        public static void PlaySwingWooshForBatterAndOnDeck(float swingVelocity)
+        {
+            string group = swingVelocity >= CONTACT_FAST_THRESHOLD
+                ? GROUP_CONTACT_FAST
+                : GROUP_CONTACT_SLOW;
+            PlaySfxGroupForBatterAndOnDeck(group);
+        }
+
+        public static void PlayBattedBallContactForBatterAndOnDeck(
+            Vector3 contactVelocity,
+            Vector3 flyVelocity,
+            bool hasFlyVelocity)
+        {
+            float speed = contactVelocity.magnitude;
+            if (speed < HIT_SOUND_MIN_SPEED)
+            {
+                PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_TIP);
+                return;
+            }
+
+            PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_HIT, HIT_SFX_VOLUME);
+
+            if (!hasFlyVelocity)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted contact speed={speed:F1}, fly=none");
+                return;
+            }
+
+            speed = flyVelocity.magnitude;
+            if (speed < FLY_SOUND_MIN_SPEED)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted contact speed={contactVelocity.magnitude:F1}, fly too slow={speed:F1}");
+                return;
+            }
+
+            Vector3 horizontal = new Vector3(flyVelocity.x, 0f, flyVelocity.z);
+            float angle = horizontal.sqrMagnitude > 0.001f
+                ? Mathf.Atan2(flyVelocity.y, horizontal.magnitude) * Mathf.Rad2Deg
+                : 90f;
+            string flyGroup = angle >= FLY_BALL_ARC_ANGLE_THRESHOLD
+                ? GROUP_BALL_FLY_ARC
+                : GROUP_BALL_FLY_LINE;
+            PlaySfxGroupForBatterAndOnDeck(flyGroup, FLY_SFX_VOLUME);
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted exit speed={speed:F1}, angle={angle:F1}, fly={flyGroup}");
+        }
+
+        public static void PlayPitchForEveryone(float speed)
+        {
+            if (speed < PITCH_SOUND_MIN_SPEED)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: pitch sequence skipped speed={speed:F1}");
+                return;
+            }
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: pitch sequence start speed={speed:F1}");
+            PlayPitchSequenceForEveryone();
+        }
+
+        public static void StopPitchForEveryone()
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null || !nm.IsServer)
+            {
+                StopPitchSequenceLocal();
+                return;
+            }
+
+            foreach (ulong clientId in nm.ConnectedClientsIds)
+                StopPitchSequenceForClient(clientId);
+        }
+
+        public static void PlayCatcherCatchForEveryone()
+        {
+            PlaySfxGroupForEveryone(GROUP_CATCHER_CATCH);
         }
 
         public static void PlayBatterOut(ulong? batterClientId)
@@ -216,19 +327,25 @@ namespace PuckBaseball
                 return;
             }
 
-            LoadFamily(GROUP_BALL, "ball_*.wav");
-            LoadFamily(GROUP_BALL_FOUR, "ball4_*.wav");
-            LoadFamily(GROUP_BATTER_OUT, "batterout_*.wav");
-            LoadFamily(GROUP_CHANGE_SIDES, "changesides_*.wav");
-            LoadFamily(GROUP_FAIR_BALL, "fairball_*.wav");
-            LoadFamily(GROUP_FOUL_BALL, "foulball_*.wav");
-            LoadFamily(GROUP_OUT, "out_*.wav");
-            LoadFamily(GROUP_STRIKE, "strike_*.wav");
-            LoadFamily(GROUP_YOURE_OUT, "youreout_*.wav");
+            LoadNumberedFamily(GROUP_BALL, "ball");
+            LoadNumberedFamily(GROUP_BALL_FOUR, "ball4");
+            LoadNumberedFamily(GROUP_BATTER_OUT, "batterout");
+            LoadNumberedFamily(GROUP_CHANGE_SIDES, "changesides");
+            LoadNumberedFamily(GROUP_FAIR_BALL, "fairball");
+            LoadNumberedFamily(GROUP_FOUL_BALL, "foulball");
+            LoadNumberedFamily(GROUP_OUT, "out");
+            LoadNumberedFamily(GROUP_STRIKE, "strike");
+            LoadNumberedFamily(GROUP_YOURE_OUT, "youreout");
             LoadExact(GROUP_PLAY_BALL, "playball.wav");
             LoadExact(GROUP_CONTACT_FAST, "fast_swing.wav");
             LoadExact(GROUP_CONTACT_SLOW, "slow_swing.wav");
             LoadExact(GROUP_CONTACT_TIP,  "tip.wav");
+            LoadExact(GROUP_CONTACT_HIT,  "hit.wav");
+            LoadExact(GROUP_BALL_FLY_LINE, "ball_fly1.wav");
+            LoadExact(GROUP_BALL_FLY_ARC, "ball_fly2.wav");
+            LoadExact(GROUP_PITCH_INTRO, "pitch_intro.wav");
+            LoadExact(GROUP_PITCH_OUTRO, "pitch_outro.wav");
+            LoadExact(GROUP_CATCHER_CATCH, "catcher_catch.wav");
         }
 
         private static void LoadFamily(string groupName, string pattern)
@@ -240,6 +357,36 @@ namespace PuckBaseball
                 LoadClipIntoGroup(groupName, file);
 
             Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: group '{groupName}' loaded {GetGroupCount(groupName)} clips");
+        }
+
+        private static void LoadNumberedFamily(string groupName, string baseName)
+        {
+            string[] files = Directory.GetFiles(soundFolder, baseName + "_*.wav");
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+
+            string prefix = baseName + "_";
+            foreach (string file in files)
+            {
+                string clipName = Path.GetFileNameWithoutExtension(file);
+                if (!IsNumberedVariant(clipName, prefix)) continue;
+                LoadClipIntoGroup(groupName, file);
+            }
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: group '{groupName}' loaded {GetGroupCount(groupName)} clips");
+        }
+
+        private static bool IsNumberedVariant(string clipName, string prefix)
+        {
+            if (string.IsNullOrEmpty(clipName)) return false;
+            if (!clipName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            if (clipName.Length == prefix.Length) return false;
+
+            for (int i = prefix.Length; i < clipName.Length; i++)
+            {
+                if (!char.IsDigit(clipName[i])) return false;
+            }
+
+            return true;
         }
 
         private static void LoadExact(string groupName, string fileName)
@@ -490,6 +637,207 @@ namespace PuckBaseball
                 NetworkDelivery.Reliable);
         }
 
+        private static void PlaySfxGroupForBatterAndOnDeck(string groupName, float volume = 1f, float delay = 0f)
+        {
+            string clipName = PickClip(groupName);
+            if (clipName == null) return;
+
+            var targets = new HashSet<ulong>();
+            if (BatterManager.CurrentBatterClientId.HasValue)
+                targets.Add(BatterManager.CurrentBatterClientId.Value);
+            ulong? onDeck = BatterManager.GetOnDeckBatterClientId();
+            if (onDeck.HasValue)
+                targets.Add(onDeck.Value);
+
+            foreach (ulong clientId in targets)
+            {
+                if (IsConnectedClient(clientId))
+                    PlaySfxClipForClient(clipName, clientId, volume, delay);
+            }
+        }
+
+        private static void PlaySfxGroupForEveryone(string groupName, float volume = 1f)
+        {
+            string clipName = PickClip(groupName);
+            if (clipName == null) return;
+            PlaySfxClipForEveryone(clipName, volume);
+        }
+
+        private static void PlaySfxClipForEveryone(string clipName, float volume)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null || !nm.IsServer)
+            {
+                PlaySfxLocal(clipName, volume);
+                return;
+            }
+
+            foreach (ulong clientId in nm.ConnectedClientsIds)
+                PlaySfxClipForClient(clipName, clientId, volume);
+        }
+
+        private static void PlaySfxClipForClient(string clipName, ulong clientId, float volume, float delay = 0f)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null)
+            {
+                ScheduleSfxLocal(clipName, volume, delay);
+                return;
+            }
+
+            if (nm.IsClient && clientId == nm.LocalClientId)
+            {
+                ScheduleSfxLocal(clipName, volume, delay);
+                return;
+            }
+
+            if (!nm.IsServer || clientId == nm.LocalClientId)
+                return;
+
+            using var writer = new FastBufferWriter(256, Allocator.Temp);
+            writer.WriteValueSafe(clipName);
+            writer.WriteValueSafe(volume);
+            writer.WriteValueSafe(delay);
+            nm.CustomMessagingManager.SendNamedMessage(
+                MSG_PLAY_SFX,
+                clientId,
+                writer,
+                NetworkDelivery.Reliable);
+        }
+
+        private static void PlayPitchSequenceForEveryone()
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null || !nm.IsServer)
+            {
+                StartPitchSequenceLocal();
+                return;
+            }
+
+            foreach (ulong clientId in nm.ConnectedClientsIds)
+                PlayPitchSequenceForClient(clientId);
+        }
+
+        private static void PlayPitchSequenceForClient(ulong clientId)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null)
+            {
+                StartPitchSequenceLocal();
+                return;
+            }
+
+            if (nm.IsClient && clientId == nm.LocalClientId)
+            {
+                StartPitchSequenceLocal();
+                return;
+            }
+
+            if (!nm.IsServer || clientId == nm.LocalClientId)
+                return;
+
+            using var writer = new FastBufferWriter(4, Allocator.Temp);
+            nm.CustomMessagingManager.SendNamedMessage(
+                MSG_PLAY_PITCH_SEQUENCE,
+                clientId,
+                writer,
+                NetworkDelivery.Reliable);
+        }
+
+        private static void StopPitchSequenceForClient(ulong clientId)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null)
+            {
+                StopPitchSequenceLocal();
+                return;
+            }
+
+            if (nm.IsClient && clientId == nm.LocalClientId)
+            {
+                StopPitchSequenceLocal();
+                return;
+            }
+
+            if (!nm.IsServer || clientId == nm.LocalClientId)
+                return;
+
+            using var writer = new FastBufferWriter(4, Allocator.Temp);
+            nm.CustomMessagingManager.SendNamedMessage(
+                MSG_STOP_PITCH_SEQUENCE,
+                clientId,
+                writer,
+                NetworkDelivery.Reliable);
+        }
+
+        private static void PlaySfxLocal(string clipName, float volume)
+        {
+            if (sfxAudioSource == null) return;
+            if (clips.TryGetValue(clipName, out var clip) && clip != null)
+            {
+                sfxAudioSource.PlayOneShot(clip, Mathf.Clamp01(volume * SFX_VOLUME));
+            }
+            else
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseballAudioManager: sfx clip not loaded: {clipName}");
+            }
+        }
+
+        private static void ScheduleSfxLocal(string clipName, float volume, float delay)
+        {
+            if (delay <= 0f)
+            {
+                PlaySfxLocal(clipName, volume);
+                return;
+            }
+
+            delayedSfxClips.Add(new DelayedSfxClip
+            {
+                ClipName = clipName,
+                Volume = volume,
+                PlayAt = Time.time + delay
+            });
+        }
+
+        private static void StartPitchSequenceLocal()
+        {
+            if (driver == null || pitchAudioSource == null) return;
+            StopPitchSequenceLocal();
+            pitchSequenceCoroutine = driver.StartCoroutine(PlayPitchSequenceLocal());
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: pitch sequence local start");
+        }
+
+        private static IEnumerator<WaitForSeconds> PlayPitchSequenceLocal()
+        {
+            if (!clips.TryGetValue(GROUP_PITCH_INTRO, out var intro) || intro == null)
+                yield break;
+
+            pitchAudioSource.clip = intro;
+            pitchAudioSource.volume = SFX_VOLUME;
+            pitchAudioSource.Play();
+
+            yield return new WaitForSeconds(intro.length);
+
+            if (!clips.TryGetValue(GROUP_PITCH_OUTRO, out var outro) || outro == null)
+                yield break;
+
+            pitchAudioSource.clip = outro;
+            pitchAudioSource.volume = SFX_VOLUME;
+            pitchAudioSource.Play();
+        }
+
+        private static void StopPitchSequenceLocal()
+        {
+            if (pitchSequenceCoroutine != null && driver != null)
+            {
+                driver.StopCoroutine(pitchSequenceCoroutine);
+                pitchSequenceCoroutine = null;
+            }
+
+            if (pitchAudioSource != null)
+                pitchAudioSource.Stop();
+        }
+
         private static bool IsConnectedClient(ulong clientId)
         {
             var nm = NetworkManager.Singleton;
@@ -537,10 +885,24 @@ namespace PuckBaseball
             }
         }
 
+        private static void FlushDelayedSfxClips()
+        {
+            for (int i = delayedSfxClips.Count - 1; i >= 0; i--)
+            {
+                DelayedSfxClip delayed = delayedSfxClips[i];
+                if (Time.time < delayed.PlayAt)
+                    continue;
+
+                delayedSfxClips.RemoveAt(i);
+                PlaySfxLocal(delayed.ClipName, delayed.Volume);
+            }
+        }
+
         private static void Tick()
         {
             EnsureMessageHandler();
             FlushDelayedClientClips();
+            FlushDelayedSfxClips();
 
             if (audioSource == null || audioSource.isPlaying || pendingClips.Count == 0)
                 return;
@@ -568,6 +930,9 @@ namespace PuckBaseball
             if (shouldRegister && !messageHandlerRegistered)
             {
                 nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_SOUND, OnPlaySoundMessage);
+                nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_SFX, OnPlaySfxMessage);
+                nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_PITCH_SEQUENCE, OnPlayPitchSequenceMessage);
+                nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_STOP_PITCH_SEQUENCE, OnStopPitchSequenceMessage);
                 messageHandlerRegistered = true;
                 Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: network handler registered");
             }
@@ -585,6 +950,12 @@ namespace PuckBaseball
             {
                 NetworkManager.Singleton?.CustomMessagingManager
                     ?.UnregisterNamedMessageHandler(MSG_PLAY_SOUND);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_PLAY_SFX);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_PLAY_PITCH_SEQUENCE);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_STOP_PITCH_SEQUENCE);
             }
             catch { }
 
@@ -605,6 +976,31 @@ namespace PuckBaseball
             }
         }
 
+        private static void OnPlaySfxMessage(ulong senderClientId, FastBufferReader reader)
+        {
+            try
+            {
+                reader.ReadValueSafe(out string clipName);
+                reader.ReadValueSafe(out float volume);
+                reader.ReadValueSafe(out float delay);
+                ScheduleSfxLocal(clipName, volume, delay);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] BaseballAudioManager: failed to read sfx message: {ex.Message}");
+            }
+        }
+
+        private static void OnPlayPitchSequenceMessage(ulong senderClientId, FastBufferReader reader)
+        {
+            StartPitchSequenceLocal();
+        }
+
+        private static void OnStopPitchSequenceMessage(ulong senderClientId, FastBufferReader reader)
+        {
+            StopPitchSequenceLocal();
+        }
+
         private struct QueuedClip
         {
             public string ClipName;
@@ -615,6 +1011,13 @@ namespace PuckBaseball
         {
             public string ClipName;
             public ulong ClientId;
+            public float Volume;
+            public float PlayAt;
+        }
+
+        private struct DelayedSfxClip
+        {
+            public string ClipName;
             public float Volume;
             public float PlayAt;
         }
