@@ -130,10 +130,23 @@ namespace PuckBaseball
 
         public static void OnHit(string playerName = "", float swingVelocity = 0f)
         {
+            OnHitInternal(playerName, swingVelocity, Vector3.zero, hasKnownExitVelocity: false);
+        }
+
+        public static void OnHitWithExitVelocity(string playerName, float swingVelocity, Vector3 exitVelocity)
+        {
+            OnHitInternal(playerName, swingVelocity, exitVelocity, hasKnownExitVelocity: true);
+        }
+
+        private static void OnHitInternal(string playerName, float swingVelocity, Vector3 exitVelocity, bool hasKnownExitVelocity)
+        {
             if (!pitchActive) return;
             pitchActive = false;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT (vel={swingVelocity:F1})");
-            BallAudioCollisionWatcher.MarkBatterHit(BallManager.CurrentBall, swingVelocity);
+            if (hasKnownExitVelocity)
+                BallAudioCollisionWatcher.MarkBatterHitImmediate(BallManager.CurrentBall, swingVelocity, exitVelocity);
+            else
+                BallAudioCollisionWatcher.MarkBatterHit(BallManager.CurrentBall, swingVelocity);
             AtBatManager.OnHit(playerName);
         }
 

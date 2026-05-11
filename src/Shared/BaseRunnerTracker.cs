@@ -87,6 +87,7 @@ namespace PuckBaseball
 
         public static void ClearBases()
         {
+            BotAIManager.ClearAllRunnerMovement();
             liveRunners.Clear();
             runnerLastBase.Clear();
             forcedRunners.Clear();
@@ -246,25 +247,15 @@ namespace PuckBaseball
                     Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} scores!");
                     GameChat.Send($"[RUN] {player.Username.Value} scores!");
                     InningManager.Server_AddRun();
+                    BotAIManager.StopRunnerMovement(id, brake: false);
                     liveRunners.Remove(id);
                     runnerLastBase.Remove(id);
                     // Send runner back to bench so they aren't frozen at home plate
                     var scoredPos = PositionManager.GetPositionForPlayer(player);
                     int benchIdx  = SpawnPointManager.GetBenchIndexForPosition(scoredPos);
                     Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
-                    if (bench != Vector3.zero && player.PlayerBody != null)
-                    {
-                        player.PlayerBody.Rigidbody.isKinematic = false;
-                        player.PlayerBody.Server_Unfreeze();
-                        if (player.Stick?.Rigidbody != null)
-                        {
-                            player.Stick.Rigidbody.isKinematic = false;
-                            player.Stick.Server_Unfreeze();
-                        }
-                        player.PlayerBody.Server_Teleport(bench, Quaternion.identity);
-                        player.PlayerBody.Server_Freeze();
-                        player.Stick?.Server_Freeze();
-                    }
+                    if (bench != Vector3.zero)
+                        BatterManager.SendPlayerToBench(player, bench);
                 }
                 else
                 {
@@ -340,6 +331,7 @@ namespace PuckBaseball
             liveRunners.Remove(runnerId);
             forcedRunners.Remove(runnerId);
             runnerLastBase.Remove(runnerId);
+            BotAIManager.StopRunnerMovement(runnerId, brake: true);
 
             GameChat.Send($"[OUT] {reason}");
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: {reason}");

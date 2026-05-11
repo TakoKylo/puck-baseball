@@ -86,6 +86,30 @@ namespace PuckBaseball
             watcher.bestBattedFlyVelocity = Vector3.zero;
         }
 
+        public static void MarkBatterHitImmediate(Puck puck, float swingVelocity, Vector3 exitVelocity)
+        {
+            if (puck == null) return;
+            Attach(puck);
+            var watcher = puck.GetComponent<BallAudioCollisionWatcher>();
+            if (watcher == null) return;
+
+            watcher.catcherCatchLive = false;
+            watcher.batterStickTouched = true;
+            watcher.battedSoundArmed = false;
+            watcher.battedSoundPlayed = true;
+            watcher.battedSoundTimer = 0f;
+            watcher.hitSwingVelocity = swingVelocity;
+            watcher.velocityAtHit = exitVelocity;
+            watcher.bestBattedContactVelocity = exitVelocity;
+            watcher.bestBattedFlyVelocity = exitVelocity;
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAudioCollisionWatcher: immediate batted sound exit={exitVelocity.magnitude:F1}");
+            BaseballAudioManager.PlayBattedBallContactForBatterAndOnDeck(
+                exitVelocity,
+                exitVelocity,
+                hasFlyVelocity: true);
+        }
+
         private void Awake()
         {
             puck = GetComponent<Puck>();

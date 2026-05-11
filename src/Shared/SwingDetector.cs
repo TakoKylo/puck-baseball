@@ -141,6 +141,7 @@ namespace PuckBaseball
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
+            if (DebugCommandHandler.IsFakeClientId(batterId)) return;
 
             foreach (var stick in cooldowns.Keys.ToArray())
             {

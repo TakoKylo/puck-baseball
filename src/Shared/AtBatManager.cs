@@ -101,7 +101,10 @@ namespace PuckBaseball
                 GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
                 BaseballAudioManager.PlayBallFour();
                 if (BatterManager.CurrentBatterClientId.HasValue)
+                {
                     BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
+                    BotAIManager.QueueForcedBotRunners("walk");
+                }
                 BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
@@ -133,8 +136,7 @@ namespace PuckBaseball
             {
                 ulong id = BatterManager.CurrentBatterClientId.Value;
                 BaseRunnerTracker.RegisterBatterAsRunner(id);
-                if (DebugCommandHandler.IsFakeClientId(id))
-                    BotAIManager.OnBotBatterFairHit(id);
+                BotAIManager.QueueForcedBotRunners("fair hit");
             }
             GameStateManager.TransitionTo(BaseballState.InPlay);
             BatterManager.QueueBatterAdvance(retire: false); // fires when ball goes out of play

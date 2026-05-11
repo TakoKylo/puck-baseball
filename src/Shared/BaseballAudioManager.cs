@@ -649,11 +649,18 @@ namespace PuckBaseball
             if (onDeck.HasValue)
                 targets.Add(onDeck.Value);
 
+            bool playedAny = false;
             foreach (ulong clientId in targets)
             {
                 if (IsConnectedClient(clientId))
+                {
                     PlaySfxClipForClient(clipName, clientId, volume, delay);
+                    playedAny = true;
+                }
             }
+
+            if (!playedAny)
+                PlaySfxClipForEveryone(clipName, volume);
         }
 
         private static void PlaySfxGroupForEveryone(string groupName, float volume = 1f)

@@ -24,6 +24,11 @@ namespace PuckBaseball
 
         private float checkTimer = 0f;
         private const float CHECK_INTERVAL = 1f;
+        private const float MANUAL_PITCH_MIN_SPEED = 7f;
+        private const float MANUAL_PITCH_DIRECTION_DOT = 0.45f;
+        private const float MANUAL_PITCH_MAX_MOUND_DIST = 7f;
+        private static readonly Vector3 PitchToPlateDir =
+            new Vector3(HomePlate.x - PitcherSpawn.x, 0f, HomePlate.z - PitcherSpawn.z).normalized;
 
         // Slight delay between respawns to let the current ball settle
         private static Coroutine respawnCoroutine = null;
@@ -106,6 +111,7 @@ namespace PuckBaseball
             FoulDetector.Tick(Time.deltaTime);
             ZoneDetector.Tick(Time.deltaTime);
             UpdateLastTouch();
+            CheckManualPitchFired();
 
             checkTimer += Time.deltaTime;
             if (checkTimer < CHECK_INTERVAL) return;
@@ -128,6 +134,28 @@ namespace PuckBaseball
                     PuckLastTouchedByTeam = stick.Player.Team.Value;
                 }
             }
+        }
+
+        private static void CheckManualPitchFired()
+        {
+            if (currentBall?.Rigidbody == null) return;
+            if (StrikeZone.IsPitchActive) return;
+            if (GameStateManager.CurrentState != BaseballState.PrePitch) return;
+
+            Vector3 position = currentBall.transform.position;
+            Vector3 moundDelta = new Vector3(position.x - PitcherSpawn.x, 0f, position.z - PitcherSpawn.z);
+            if (moundDelta.magnitude > MANUAL_PITCH_MAX_MOUND_DIST) return;
+
+            Vector3 velocity = currentBall.Rigidbody.linearVelocity;
+            float speed = velocity.magnitude;
+            if (speed < MANUAL_PITCH_MIN_SPEED) return;
+
+            Vector3 horizontal = new Vector3(velocity.x, 0f, velocity.z);
+            if (horizontal.sqrMagnitude < 0.01f) return;
+            if (Vector3.Dot(horizontal.normalized, PitchToPlateDir) < MANUAL_PITCH_DIRECTION_DOT) return;
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager: manual pitch detected speed={speed:F1}");
+            StrikeZone.OnPitchFired(speed);
         }
 
         private void CheckBallInPlay()

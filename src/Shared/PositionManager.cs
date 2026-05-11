@@ -335,7 +335,25 @@ namespace PuckBaseball
                 : Quaternion.LookRotation(homeDir.normalized);
 
             if (player.PlayerBody != null)
+            {
+                if (player.PlayerBody.Rigidbody != null)
+                {
+                    player.PlayerBody.Rigidbody.isKinematic = false;
+                    player.PlayerBody.Rigidbody.constraints = RigidbodyConstraints.None;
+                    player.PlayerBody.Rigidbody.linearVelocity = Vector3.zero;
+                    player.PlayerBody.Rigidbody.angularVelocity = Vector3.zero;
+                }
+                player.PlayerBody.Server_Unfreeze();
+                if (player.Stick?.Rigidbody != null)
+                {
+                    player.Stick.Rigidbody.isKinematic = false;
+                    player.Stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                    player.Stick.Rigidbody.linearVelocity = Vector3.zero;
+                    player.Stick.Rigidbody.angularVelocity = Vector3.zero;
+                    player.Stick.Server_Unfreeze();
+                }
                 player.PlayerBody.Server_Teleport(spawnPos, rot);
+            }
             else
                 player.Server_RespawnCharacter(spawnPos, rot, role);
         }

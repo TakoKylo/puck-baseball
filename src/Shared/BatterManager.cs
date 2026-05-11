@@ -442,7 +442,12 @@ namespace PuckBaseball
             var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody != null)
-                UnlockPlayerBody(batter.PlayerBody);
+            {
+                if (DebugCommandHandler.IsFakeClientId(CurrentBatterClientId.Value))
+                    LockPlayerBody(batter.PlayerBody, keepStickFree: true);
+                else
+                    UnlockPlayerBody(batter.PlayerBody);
+            }
         }
 
         // Snap batter back to box and lock — used after foul, strike, or ball.
@@ -476,17 +481,23 @@ namespace PuckBaseball
             AdvanceBatter(retire);
         }
 
+        public static void SendPlayerToBench(Player player, Vector3 bench)
+        {
+            TeleportToBench(player, bench);
+        }
+
         private static void TeleportToBench(Player player, Vector3 bench)
         {
+            Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             if (player.PlayerBody != null)
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
-                player.PlayerBody.Server_Teleport(bench, Quaternion.identity);
+                player.PlayerBody.Server_Teleport(bench, rot);
                 LockPlayerBody(player.PlayerBody, keepStickFree: false);
             }
             else
             {
-                player.Server_RespawnCharacter(bench, Quaternion.identity, player.Role.Value);
+                player.Server_RespawnCharacter(bench, rot, player.Role.Value);
             }
         }
 
@@ -504,13 +515,22 @@ namespace PuckBaseball
         private static void PreparePlayerBodyForTeleport(PlayerBodyV2 body)
         {
             if (body == null) return;
-            body.Rigidbody.isKinematic = false;
+            if (body.Rigidbody != null)
+            {
+                body.Rigidbody.isKinematic = false;
+                body.Rigidbody.constraints = RigidbodyConstraints.None;
+                body.Rigidbody.linearVelocity = Vector3.zero;
+                body.Rigidbody.angularVelocity = Vector3.zero;
+            }
             body.Server_Unfreeze();
 
             Stick stick = body.Stick;
             if (stick?.Rigidbody != null)
             {
                 stick.Rigidbody.isKinematic = false;
+                stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                stick.Rigidbody.linearVelocity = Vector3.zero;
+                stick.Rigidbody.angularVelocity = Vector3.zero;
                 stick.Server_Unfreeze();
             }
         }
