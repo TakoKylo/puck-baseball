@@ -30,6 +30,13 @@ namespace PuckBaseball
         // Call when a pitch is fired. Resets state and starts the detection window.
         public static void OnPitchFired(float pitchSpeedOverride = -1f)
         {
+            if (BallManager.IsWarmupPhase())
+            {
+                Reset();
+                Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: ignored pitch fire during warmup");
+                return;
+            }
+
             pitchActive    = true;
             zoneWasCrossed = false;
             wasInZone      = false;
@@ -55,6 +62,12 @@ namespace PuckBaseball
         // Call from server Update each frame while a pitch may be live.
         public static void Tick(float dt)
         {
+            if (BallManager.IsWarmupPhase())
+            {
+                Reset();
+                return;
+            }
+
             if (!pitchActive) return;
             if (!NetworkManager.Singleton.IsServer) return;
 
@@ -143,6 +156,8 @@ namespace PuckBaseball
             if (!pitchActive) return;
             pitchActive = false;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT (vel={swingVelocity:F1})");
+            BallManager.RegisterBatterHit();
+            BotAIManager.OnBattedBallHit();
             if (hasKnownExitVelocity)
                 BallAudioCollisionWatcher.MarkBatterHitImmediate(BallManager.CurrentBall, swingVelocity, exitVelocity);
             else
@@ -156,6 +171,16 @@ namespace PuckBaseball
             pitchActive = false;
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging)");
             AtBatManager.OnStrike(swinging: true, playerName: playerName);
+        }
+
+        public static void Reset()
+        {
+            pitchActive = false;
+            zoneWasCrossed = false;
+            wasInZone = false;
+            hasPreviousBallPos = false;
+            pitchTimer = 0f;
+            previousBallPos = Vector3.zero;
         }
 
         private static void Resolve()

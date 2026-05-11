@@ -91,6 +91,7 @@ namespace PuckBaseball
             BallInPlay         = false;
             foulResolveWaiting = false;
             foulResolveTimer   = 0f;
+            BallAirCatchWatcher.ClearBattedBall();
         }
 
         public static bool IsFoulTerritory(Vector3 worldPos)
@@ -103,6 +104,7 @@ namespace PuckBaseball
         private static void Resolve(bool fair)
         {
             BallInPlay = false;
+            BallAirCatchWatcher.ClearBattedBall();
 
             if (fair)
             {

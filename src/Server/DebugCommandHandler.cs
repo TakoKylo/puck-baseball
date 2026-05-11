@@ -44,6 +44,8 @@ namespace PuckBaseball
                 "Event_OnLevelStarted", OnLevelStarted);
             MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
                 "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnPlayerRemoved", OnPlayerRemoved);
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler initialized");
         }
@@ -58,6 +60,8 @@ namespace PuckBaseball
                     "Event_OnLevelStarted", OnLevelStarted);
                 MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
                     "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnPlayerRemoved", OnPlayerRemoved);
             }
             catch { }
 
@@ -99,13 +103,20 @@ namespace PuckBaseball
             {
                 // First FaceOff of this match — auto-fill unclaimed positions,
                 // then refresh batting/fielding setup so bots are positioned correctly.
+                if (CountRealPlayers() == 0)
+                    return;
+
                 instance?.StartCoroutine(AutoFillBots());
             }
         }
 
         private static IEnumerator AutoFillBots()
         {
+            if (CountRealPlayers() == 0)
+                yield break;
+
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-filling bot positions");
+            PositionManager.ReconcileActivePlayerClaims();
             yield return instance.StartCoroutine(FillBots(ulong.MaxValue)); // ulong.MaxValue = no client response
             // Rebuild lineup and reposition everyone now that bots exist
             BatterManager.ForceRefreshHalfInning();
@@ -114,6 +125,15 @@ namespace PuckBaseball
         }
 
         // ── Command dispatcher ────────────────────────────────────────────────
+
+        private static void OnPlayerRemoved(Dictionary<string, object> _)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (CountRealPlayers() > 0) return;
+
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: last real player left, clearing bots");
+            ClearBots();
+        }
 
         private static void OnCommandReceived(ulong senderClientId, FastBufferReader reader)
         {
@@ -213,6 +233,14 @@ namespace PuckBaseball
             int spawned = 0;
             int errors  = 0;
 
+            if (CountRealPlayers() == 0)
+            {
+                SendResponse(sender, false, "No real players connected; not spawning bots");
+                yield break;
+            }
+
+            PositionManager.ReconcileActivePlayerClaims();
+
             var playerManager = PlayerManager.Instance;
             if (playerManager == null)
             {
@@ -248,7 +276,7 @@ namespace PuckBaseball
                         var netObj    = playerObj.GetComponent<NetworkObject>();
                         var player = playerObj.GetComponent<Player>();
 
-                        PlayerRole role = PositionManager.GetRoleForPosition(pos);
+                        PlayerRole role = PositionManager.GetRoleForPosition(pos, team);
 
                         netObj.SpawnWithOwnership(fakeId, true);
                         ApplyBotNetworkValues(player, botName, team, 90 + spawned, role);
@@ -324,11 +352,28 @@ namespace PuckBaseball
 
         private static void ClearBots()
         {
-            foreach (var player in fakePlayers)
+            BotAIManager.ClearAllFielderMovement();
+            BotAIManager.ClearAllRunnerMovement();
+
+            var playersToClear = new HashSet<Player>(fakePlayers.Where(p => p != null));
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                if (pm != null)
+                {
+                    foreach (var player in pm.GetPlayers())
+                    {
+                        if (player != null && IsFakeClientId(player.OwnerClientId))
+                            playersToClear.Add(player);
+                    }
+                }
+            }
+            catch { }
+
+            foreach (var player in playersToClear)
             {
                 try
                 {
-                    if (player == null) continue;
                     if (player.PlayerPosition != null)
                         player.PlayerPosition.Server_Unclaim();
                     PositionManager.ClearPlayerClaimAcrossTeams(player.OwnerClientId);
@@ -340,6 +385,23 @@ namespace PuckBaseball
             fakePlayers.Clear();
             botIndex = 0;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
+        }
+
+        private static int CountRealPlayers()
+        {
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                if (pm == null) return 0;
+                return pm.GetPlayers()
+                    .Count(p => p != null
+                             && !IsFakeClientId(p.OwnerClientId)
+                             && (p.Team.Value == PlayerTeam.Blue || p.Team.Value == PlayerTeam.Red));
+            }
+            catch
+            {
+                return 0;
+            }
         }
 
         public static bool IsFakePlayer(Player player) => fakePlayers.Contains(player);

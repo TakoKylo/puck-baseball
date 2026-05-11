@@ -250,21 +250,23 @@ namespace PuckBaseball
 
         public static void PlayBatterOut(ulong? batterClientId)
         {
-            if (batterClientId.HasValue && IsConnectedClient(batterClientId.Value))
-            {
-                string batterClip = PickClipFromFirstAvailable(GROUP_YOURE_OUT, GROUP_BATTER_OUT, GROUP_OUT);
-                string publicClip = PickPublicOutClip();
+            PlayStrikeout(batterClientId);
+        }
 
-                if (batterClip != null)
-                    PlayClipForClient(batterClip, batterClientId.Value, 1f);
-                if (publicClip != null)
-                    PlayClipForEveryoneExcept(publicClip, batterClientId.Value, 1f);
-                return;
-            }
+        public static void PlayStrikeout(ulong? batterClientId)
+        {
+            string batterOutClip = PickClipFromFirstAvailable(GROUP_BATTER_OUT, GROUP_OUT);
+            if (batterOutClip == null) return;
 
-            string fallbackClip = PickClipFromFirstAvailable(GROUP_BATTER_OUT, GROUP_OUT);
-            if (fallbackClip != null)
-                PlayClipForEveryone(fallbackClip, 1f);
+            PlayClipForEveryone(batterOutClip, 1f);
+        }
+
+        public static void PlayOut()
+        {
+            string outClip = PickClipFromFirstAvailable(GROUP_YOURE_OUT, GROUP_OUT);
+            if (outClip == null) return;
+
+            PlayClipForEveryone(outClip, 1f);
         }
 
         public static string GetSoundsFolder() => soundFolder;
@@ -277,6 +279,7 @@ namespace PuckBaseball
 
             if (newPhase == GamePhase.Warmup)
             {
+                StopPitchForEveryone();
                 playBallAnnounced = false;
             }
             else if (newPhase == GamePhase.FaceOff && !playBallAnnounced)
@@ -537,22 +540,6 @@ namespace PuckBaseball
             }
 
             Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseballAudioManager: no clips loaded for requested fallback groups");
-            return null;
-        }
-
-        private static string PickPublicOutClip()
-        {
-            bool hasOut = HasGroup(GROUP_OUT);
-            bool hasBatterOut = HasGroup(GROUP_BATTER_OUT);
-
-            if (hasOut && hasBatterOut)
-                return PickClip(rng.Next(2) == 0 ? GROUP_OUT : GROUP_BATTER_OUT);
-            if (hasOut)
-                return PickClip(GROUP_OUT);
-            if (hasBatterOut)
-                return PickClip(GROUP_BATTER_OUT);
-
-            Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseballAudioManager: no public out clips loaded");
             return null;
         }
 

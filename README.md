@@ -1,50 +1,68 @@
 # puck-baseball
 
-A Wii Baseball mod for [Puck](https://store.steampowered.com/app/2994020/Puck/) — physics-based baseball on a custom stadium, played with mouse and keyboard.
+A Wii Baseball-style mod for [Puck](https://store.steampowered.com/app/2994020/Puck/): physics baseball in a custom stadium, played with mouse and keyboard.
 
 ## Prerequisites
 
-- [Puck](https://store.steampowered.com/app/2994020/Puck/) (client)
-- Puck Dedicated Server (optional, for hosting)
-- [.NET SDK](https://dotnet.microsoft.com/download) (build only)
-- Puck mod template libs at `../PuckMods/TemplateMod/libs/`
+- Puck client
+- Puck Dedicated Server for hosting/testing
+- .NET SDK
+- Puck mod template libs at `C:\Users\kyle\Developer\PuckMods\TemplateMod\libs\`
+
+## Quality Gate
+
+Run the regression harness before handing off code changes:
+
+```powershell
+.\tools\regression_check.ps1
+```
+
+It checks source-level regressions, required sound assets, forbidden hooks, and a compile-only build. It does not deploy into the live game install by default.
+
+Useful options:
+
+```powershell
+.\tools\regression_check.ps1 -SkipBuild
+.\tools\regression_check.ps1 -ScanLogs
+.\tools\regression_check.ps1 -DeployBuild
+```
 
 ## Building
 
-The build automatically deploys the DLL and all assets to the Puck plugin folders.
+Normal builds deploy the DLL and assets into Puck plugin folders:
 
-**Deploy to both client and server:**
-```
+```powershell
 dotnet build puck-baseball.csproj --verbosity quiet
-```
-
-**Deploy to client only:**
-```
 dotnet build puck-baseball.csproj -c Client --verbosity quiet
-```
-
-**Deploy to server only:**
-```
 dotnet build puck-baseball.csproj -c Server --verbosity quiet
 ```
 
-Output paths (auto-copied on build):
-- Client: `Puck/Plugins/puck-baseball/`
-- Server: `Puck Dedicated Server/Plugins/puck-baseball/`
+Output paths:
+- Client: `C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\puck-baseball\`
+- Server: `C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Plugins\puck-baseball\`
 
 ## Repo Structure
 
-```
+```text
 src/
-  Plugin.cs           # Entry point
-  Shared/
-    StadiumReplacer.cs  # Replaces hockey rink with baseball stadium
+  Plugin.cs                  # Entry point and Harmony setup
+  Client/                    # Debug UI and client patches
+  Server/                    # Debug/admin commands
+  Shared/                    # Baseball gameplay, audio, AI, physics helpers
 assets/
-  stadium.bundle        # Unity AssetBundle (custom stadium)
-blender/                # Blender source files
+  stadium.bundle             # Custom stadium AssetBundle
+  sounds/                    # Announcer and SFX clips
+tools/
+  regression_check.ps1       # Automated regression harness
 ```
 
 ## Logs
 
 - Client: `C:\Program Files (x86)\Steam\steamapps\common\Puck\Logs\Puck.log`
 - Server: `C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Logs\Puck.log`
+
+## Notes
+
+- `TESTING.md` contains manual test flows and regression harness details.
+- `AGENTS.md` / `CLAUDE.md` contain concise agent instructions.
+- `MECHANICS.md` tracks broader gameplay scope.

@@ -11,7 +11,7 @@ namespace PuckBaseball
         private static readonly Dictionary<BaseballPosition, Vector3> Spawns
             = new Dictionary<BaseballPosition, Vector3>
         {
-            { BaseballPosition.Pitcher,     new Vector3(-13.020f,  0.000f,  15.610f) },
+            { BaseballPosition.Pitcher,     new Vector3(-13.020f,  0.650f,  15.610f) },
             { BaseballPosition.Catcher,     new Vector3(  2.800f,  0.000f,  -2.829f) },
             { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },
@@ -28,28 +28,28 @@ namespace PuckBaseball
 
         private static readonly Vector3[] RedBenchPositions =
         {
-            new Vector3( -8.025f, 0.9f, -22.811f),
-            new Vector3( -9.870f, 0.9f, -22.615f),
-            new Vector3(-11.806f, 0.9f, -22.446f),
-            new Vector3(-13.756f, 0.9f, -22.330f),
-            new Vector3(-15.681f, 0.9f, -22.142f),
-            new Vector3(-17.807f, 0.9f, -21.980f),
-            new Vector3(-19.508f, 0.9f, -21.861f),
-            new Vector3(-21.533f, 0.9f, -21.674f),
-            new Vector3(-23.450f, 0.9f, -21.490f), // slot 8 (RF)
+            new Vector3( -8.025f, 0.0f, -22.811f),
+            new Vector3( -9.870f, 0.0f, -22.615f),
+            new Vector3(-11.806f, 0.0f, -22.446f),
+            new Vector3(-13.756f, 0.0f, -22.330f),
+            new Vector3(-15.681f, 0.0f, -22.142f),
+            new Vector3(-17.807f, 0.0f, -21.980f),
+            new Vector3(-19.508f, 0.0f, -21.861f),
+            new Vector3(-21.533f, 0.0f, -21.674f),
+            new Vector3(-23.450f, 0.0f, -21.490f), // slot 8 (RF)
         };
 
         private static readonly Vector3[] BlueBenchPositions =
         {
-            new Vector3(21.671f, 0.9f, 21.457f),
-            new Vector3(21.828f, 0.9f, 19.561f),
-            new Vector3(22.003f, 0.9f, 17.690f),
-            new Vector3(22.134f, 0.9f, 15.761f),
-            new Vector3(22.248f, 0.9f, 13.813f),
-            new Vector3(22.494f, 0.9f, 11.797f),
-            new Vector3(22.593f, 0.9f,  9.916f),
-            new Vector3(22.731f, 0.9f,  8.098f),
-            new Vector3(22.870f, 0.9f,  6.280f), // slot 8 (RF)
+            new Vector3(21.671f, 0.0f, 21.457f),
+            new Vector3(21.828f, 0.0f, 19.561f),
+            new Vector3(22.003f, 0.0f, 17.690f),
+            new Vector3(22.134f, 0.0f, 15.761f),
+            new Vector3(22.248f, 0.0f, 13.813f),
+            new Vector3(22.494f, 0.0f, 11.797f),
+            new Vector3(22.593f, 0.0f,  9.916f),
+            new Vector3(22.731f, 0.0f,  8.098f),
+            new Vector3(22.870f, 0.0f,  6.280f), // slot 8 (RF)
         };
 
         public static Vector3 GetBenchPosition(PlayerTeam team, int index)
@@ -69,6 +69,7 @@ namespace PuckBaseball
         private static readonly Vector3 HomePlate   = new Vector3(-0.257f, 0f,  0.253f);
         private static readonly Vector3 PitcherPos  = new Vector3(-13.576f, 0f, 13.581f);
         private static readonly Vector3 FieldViewTarget = new Vector3(-13.576f, 0f, 13.581f);
+        private const float POST_TELEPORT_SETTLE_SECONDS = 0.15f;
 
         // Returns the correct facing rotation for a given spawn position.
         // Batters face the pitcher; everyone else faces home plate.
@@ -105,10 +106,17 @@ namespace PuckBaseball
         }
 
         private static bool initialized = false;
+        private static SpawnPointDriver driver;
+
+        private sealed class SpawnPointDriver : MonoBehaviour { }
 
         public static void Initialize()
         {
             if (initialized) return;
+
+            var go = new GameObject("BaseballSpawnPointManager");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            driver = go.AddComponent<SpawnPointDriver>();
 
             MonoBehaviourSingleton<EventManager>.Instance.AddEventListener("Event_OnLevelStarted", OnLevelStarted);
             MonoBehaviourSingleton<EventManager>.Instance.AddEventListener("Event_OnLevelSpawned", OnLevelSpawned);
@@ -129,6 +137,12 @@ namespace PuckBaseball
                 MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener("Event_OnGamePhaseChanged", OnGamePhaseChanged);
             }
             catch { }
+
+            if (driver != null)
+            {
+                UnityEngine.Object.Destroy(driver.gameObject);
+                driver = null;
+            }
 
             initialized = false;
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager shutdown");
@@ -248,7 +262,6 @@ namespace PuckBaseball
 
             if (newPhase == GamePhase.Warmup)
             {
-                PositionManager.ResetClaims();
                 MovePlayerPositions();
                 TeleportAllPlayersToSpawns();
             }
@@ -310,6 +323,46 @@ namespace PuckBaseball
             }
         }
 
+        private static void TeleportPlayerClean(Player player, Vector3 spawnPos, Quaternion spawnRot)
+        {
+            if (player?.PlayerBody == null) return;
+
+            PreparePlayerForTeleport(player);
+            player.PlayerBody.Server_Teleport(spawnPos, spawnRot);
+            ResetPlayerPhysics(player);
+            driver?.StartCoroutine(SettlePlayerAfterTeleport(player, spawnPos, spawnRot));
+        }
+
+        private static System.Collections.IEnumerator SettlePlayerAfterTeleport(Player player, Vector3 spawnPos, Quaternion spawnRot)
+        {
+            yield return new WaitForSeconds(POST_TELEPORT_SETTLE_SECONDS);
+
+            if (player?.PlayerBody == null) yield break;
+            player.PlayerBody.Server_Teleport(spawnPos, spawnRot);
+            ResetPlayerPhysics(player);
+        }
+
+        private static void ResetPlayerPhysics(Player player)
+        {
+            var body = player?.PlayerBody;
+            if (body?.Rigidbody != null)
+            {
+                body.Rigidbody.isKinematic = false;
+                body.Rigidbody.constraints = RigidbodyConstraints.None;
+                body.Rigidbody.linearVelocity = Vector3.zero;
+                body.Rigidbody.angularVelocity = Vector3.zero;
+            }
+
+            var stick = player?.Stick;
+            if (stick?.Rigidbody != null)
+            {
+                stick.Rigidbody.isKinematic = false;
+                stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                stick.Rigidbody.linearVelocity = Vector3.zero;
+                stick.Rigidbody.angularVelocity = Vector3.zero;
+            }
+        }
+
         public static void TeleportAllPlayersToSpawns()
         {
             if (!NetworkManager.Singleton.IsServer) return;
@@ -328,6 +381,8 @@ namespace PuckBaseball
                     if (player == null) continue;
                     if (player.Team.Value != PlayerTeam.Blue && player.Team.Value != PlayerTeam.Red) continue;
 
+                    PositionManager.ApplyCurrentRoleForHalf(player);
+
                     Vector3 spawnPos = GetSpawnPositionForPlayer(player);
                     if (spawnPos == Vector3.zero)
                     {
@@ -339,8 +394,7 @@ namespace PuckBaseball
 
                     if (player.PlayerBody != null)
                     {
-                        PreparePlayerForTeleport(player);
-                        player.PlayerBody.Server_Teleport(spawnPos, spawnRot);
+                        TeleportPlayerClean(player, spawnPos, spawnRot);
                         Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: teleported {player.Username.Value} to {spawnPos}");
                     }
                     else
@@ -374,6 +428,8 @@ namespace PuckBaseball
                 {
                     if (player == null || player.Team.Value != fieldingTeam) continue;
 
+                    PositionManager.ApplyCurrentRoleForHalf(player);
+
                     Vector3 spawnPos = GetSpawnPositionForPlayer(player);
                     if (spawnPos == Vector3.zero)
                     {
@@ -385,8 +441,7 @@ namespace PuckBaseball
 
                     if (player.PlayerBody != null)
                     {
-                        PreparePlayerForTeleport(player);
-                        player.PlayerBody.Server_Teleport(spawnPos, spawnRot);
+                        TeleportPlayerClean(player, spawnPos, spawnRot);
                         Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: teleported fielder {player.Username.Value} to {spawnPos}");
                     }
                     else

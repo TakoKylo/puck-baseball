@@ -139,6 +139,76 @@ namespace PuckBaseball
             return claims.ContainsKey(pos);
         }
 
+        public static void ReconcileActivePlayerClaims()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (pm == null) return;
+
+            var players = pm.GetPlayers().Where(p => p != null).ToList();
+            var activeIds = new HashSet<ulong>(players.Select(p => p.OwnerClientId));
+
+            foreach (var teamEntry in teamClaims)
+            {
+                PlayerTeam team = teamEntry.Key;
+                foreach (var claim in teamEntry.Value.ToArray())
+                {
+                    Player owner = pm.GetPlayerByClientId(claim.Value);
+                    if (owner != null && owner.Team.Value == team)
+                        continue;
+
+                    teamEntry.Value.Remove(claim.Key);
+                    playerPosition.Remove(claim.Value);
+                    BroadcastPositionUpdate(claim.Value, PlayerTeam.None, BaseballPosition.None);
+                }
+            }
+
+            foreach (ulong id in playerPosition.Keys.ToArray())
+            {
+                if (!activeIds.Contains(id))
+                    playerPosition.Remove(id);
+            }
+
+            foreach (Player player in players)
+            {
+                if (DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) continue;
+                PlayerTeam team = player.Team.Value;
+                if (team != PlayerTeam.Red && team != PlayerTeam.Blue) continue;
+
+                if (playerPosition.TryGetValue(player.OwnerClientId, out BaseballPosition existing)
+                    && teamClaims.TryGetValue(team, out var existingClaims)
+                    && existingClaims.TryGetValue(existing, out ulong existingOwner)
+                    && existingOwner == player.OwnerClientId)
+                {
+                    continue;
+                }
+
+                BaseballPosition pos = BaseballPosition.None;
+                if (player.PlayerPosition != null)
+                    pos = SpawnPointManager.LabelToPosition(player.PlayerPosition.Name);
+                if (pos == BaseballPosition.None) continue;
+
+                var claims = teamClaims[team];
+                if (claims.TryGetValue(pos, out ulong occupant) && occupant != player.OwnerClientId)
+                {
+                    if (!DebugCommandHandler.IsFakeClientId(occupant))
+                    {
+                        Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: cannot reconcile {player.Username.Value} to {team} {pos}; occupied by {occupant}");
+                        continue;
+                    }
+
+                    ClearPlayerClaimAcrossTeams(occupant);
+                }
+
+                ClearPlayerClaimAcrossTeams(player.OwnerClientId);
+                claims[pos] = player.OwnerClientId;
+                playerPosition[player.OwnerClientId] = pos;
+                BroadcastPositionUpdate(player.OwnerClientId, team, pos);
+                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: reconciled {player.Username.Value} to {team} {pos}");
+            }
+        }
+
         // Called by DebugCommandHandler for bot assignment (bypasses networking/validation)
         public static void ForceSetPosition(ulong clientId, PlayerTeam team, BaseballPosition pos)
         {
@@ -253,6 +323,67 @@ namespace PuckBaseball
             return pos == BaseballPosition.Catcher ? PlayerRole.Goalie : PlayerRole.Attacker;
         }
 
+        public static PlayerRole GetRoleForPosition(BaseballPosition pos, PlayerTeam team)
+        {
+            if (pos != BaseballPosition.Catcher) return PlayerRole.Attacker;
+            if (IsWarmupPhase()) return PlayerRole.Attacker;
+            return team == InningManager.FieldingTeam ? PlayerRole.Goalie : PlayerRole.Attacker;
+        }
+
+        public static void ApplyCurrentRoleForHalf(Player player)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (player == null) return;
+            if (player.Team.Value != PlayerTeam.Blue && player.Team.Value != PlayerTeam.Red) return;
+
+            BaseballPosition pos = GetPositionForPlayer(player);
+            PlayerRole desiredRole = GetRoleForPosition(pos, player.Team.Value);
+            if (player.Role.Value == desiredRole) return;
+
+            player.Role.Value = desiredRole;
+
+            Vector3 spawnPos = player.PlayerBody != null
+                ? player.PlayerBody.transform.position
+                : SpawnPointManager.GetSpawnPositionForPlayer(player);
+            Quaternion spawnRot = player.PlayerBody != null
+                ? player.PlayerBody.transform.rotation
+                : SpawnPointManager.GetSpawnRotation(spawnPos);
+
+            if (spawnPos == Vector3.zero)
+                spawnPos = SpawnPointManager.GetSpawnPosition(pos);
+            if (spawnPos == Vector3.zero)
+                return;
+            if (spawnRot == default(Quaternion))
+                spawnRot = SpawnPointManager.GetSpawnRotation(spawnPos);
+
+            player.Server_RespawnCharacter(spawnPos, spawnRot, desiredRole);
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: switched {player.Username.Value} to {desiredRole} for {pos} on {player.Team.Value}");
+        }
+
+        public static void RefreshAllPlayerRolesForCurrentHalf()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            try
+            {
+                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                if (pm == null) return;
+
+                foreach (var player in pm.GetPlayers())
+                    ApplyCurrentRoleForHalf(player);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] PositionManager: role refresh error: {ex.Message}");
+            }
+        }
+
+        private static bool IsWarmupPhase()
+        {
+            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            return gm != null && gm.GameState.Value.Phase == GamePhase.Warmup;
+        }
+
         public static void TransitionPlayerToPlay(Player player, PlayerTeam team, BaseballPosition desiredPos = BaseballPosition.None)
         {
             try
@@ -266,7 +397,7 @@ namespace PuckBaseball
 
                 if (slots == null) return;
 
-                PlayerRole desiredRole = GetRoleForPosition(desiredPos);
+                PlayerRole desiredRole = GetRoleForPosition(desiredPos, team);
                 PlayerPosition available = null;
 
                 if (desiredPos != BaseballPosition.None)
@@ -296,6 +427,7 @@ namespace PuckBaseball
 
                 if (available != null)
                 {
+                    player.Role.Value = desiredRole;
                     available.Server_Claim(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: claimed Puck slot '{available.Name}' ({available.Role}) for {player.Username.Value}");
                 }

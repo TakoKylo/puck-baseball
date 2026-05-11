@@ -156,6 +156,9 @@ namespace PuckBaseball
             }
 
             Stick stick = GetOtherStick(collision);
+            if (stick != null)
+                BallManager.TryRegisterStickPlay(stick, "stick-collision");
+
             bool catcherCollision = IsCatcherCollision(collision, stick);
 
             if (pitchCollisionPending)

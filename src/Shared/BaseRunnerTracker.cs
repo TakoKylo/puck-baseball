@@ -88,6 +88,7 @@ namespace PuckBaseball
         public static void ClearBases()
         {
             BotAIManager.ClearAllRunnerMovement();
+            BatterManager.RestoreAllTossedSticks();
             liveRunners.Clear();
             runnerLastBase.Clear();
             forcedRunners.Clear();
@@ -256,6 +257,7 @@ namespace PuckBaseball
                     Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
                     if (bench != Vector3.zero)
                         BatterManager.SendPlayerToBench(player, bench);
+                    BatterManager.KeepPlayerSticklessOnBench(id);
                 }
                 else
                 {
@@ -331,10 +333,12 @@ namespace PuckBaseball
             liveRunners.Remove(runnerId);
             forcedRunners.Remove(runnerId);
             runnerLastBase.Remove(runnerId);
+            BatterManager.RestoreStickForPlayerId(runnerId);
             BotAIManager.StopRunnerMovement(runnerId, brake: true);
 
             GameChat.Send($"[OUT] {reason}");
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: {reason}");
+            BaseballAudioManager.PlayOut();
 
             bool endsHalf = InningManager.Outs + 1 >= 3;
             InningManager.Server_AddOut();

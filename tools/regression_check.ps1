@@ -1,0 +1,280 @@
+param(
+    [switch]$SkipBuild,
+    [switch]$DeployBuild,
+    [switch]$ScanLogs,
+    [string]$ClientLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck\Logs\Puck.log",
+    [string]$ServerLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Logs\Puck.log"
+)
+
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+$Failures = New-Object System.Collections.Generic.List[string]
+$Warnings = New-Object System.Collections.Generic.List[string]
+$Passes = 0
+
+function Pass($name) {
+    $script:Passes++
+    Write-Host "[PASS] $name" -ForegroundColor Green
+}
+
+function Fail($name, $message) {
+    $script:Failures.Add("$name - $message") | Out-Null
+    Write-Host "[FAIL] $name - $message" -ForegroundColor Red
+}
+
+function Warn($name, $message) {
+    $script:Warnings.Add("$name - $message") | Out-Null
+    Write-Host "[WARN] $name - $message" -ForegroundColor Yellow
+}
+
+function Read-RepoText($relativePath) {
+    $path = Join-Path $Root $relativePath
+    if (!(Test-Path -LiteralPath $path)) {
+        Fail "file exists: $relativePath" "missing file"
+        return ""
+    }
+    return Get-Content -LiteralPath $path -Raw
+}
+
+function Assert-FileExists($name, $relativePath) {
+    $path = Join-Path $Root $relativePath
+    if (Test-Path -LiteralPath $path) { Pass $name } else { Fail $name "missing $relativePath" }
+}
+
+function Assert-Contains($name, $text, $pattern, $message) {
+    if ([regex]::IsMatch($text, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
+        Pass $name
+    } else {
+        Fail $name $message
+    }
+}
+
+function Assert-NotContains($name, $text, $pattern, $message) {
+    if ([regex]::IsMatch($text, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
+        Fail $name $message
+    } else {
+        Pass $name
+    }
+}
+
+function Get-Region($text, $startMarker, $endMarker) {
+    $start = $text.IndexOf($startMarker)
+    if ($start -lt 0) { return "" }
+    $end = $text.IndexOf($endMarker, $start + $startMarker.Length)
+    if ($end -lt 0) { return $text.Substring($start) }
+    return $text.Substring($start, $end - $start)
+}
+
+function Assert-RegionFound($name, $region, $marker) {
+    if ($region.Length -gt 0) { Pass $name } else { Fail $name "could not find region starting at '$marker'" }
+}
+
+function Assert-AssetFamily($familyName, $pattern) {
+    $path = Join-Path $Root "assets\sounds"
+    $matches = Get-ChildItem -LiteralPath $path -Filter $pattern -ErrorAction SilentlyContinue
+    if ($matches -and $matches.Count -gt 0) {
+        Pass "sound family: $familyName"
+    } else {
+        Fail "sound family: $familyName" "no assets matching $pattern"
+    }
+}
+
+function Scan-Log($name, $path) {
+    if (!(Test-Path -LiteralPath $path)) {
+        Warn "log scan: $name" "log not found: $path"
+        return
+    }
+
+    $lines = Get-Content -LiteralPath $path -Tail 1500
+    $text = $lines -join "`n"
+
+    if ($text -match "(?i)(NullReferenceException|InvalidOperationException|IndexOutOfRangeException|CRITICAL|Harmony patch error)") {
+        Fail "log scan: $name" "recent log contains exception/error marker"
+    } else {
+        Pass "log scan: $name exception markers"
+    }
+
+    $spam = $lines |
+        Where-Object { $_ -match "\[puck-baseball\]|\[BALL|\[STRIKE|\[OUT|\[BATTER" } |
+        Group-Object |
+        Where-Object { $_.Count -ge 35 } |
+        Sort-Object Count -Descending |
+        Select-Object -First 1
+
+    if ($spam) {
+        Fail "log scan: $name spam" "line repeated $($spam.Count)x: $($spam.Name)"
+    } else {
+        Pass "log scan: $name spam"
+    }
+}
+
+Write-Host "puck-baseball regression checks" -ForegroundColor Cyan
+Write-Host "Repo: $Root" -ForegroundColor DarkGray
+
+$ballManager = Read-RepoText "src\Shared\BallManager.cs"
+$strikeZone = Read-RepoText "src\Shared\StrikeZone.cs"
+$audio = Read-RepoText "src\Shared\BaseballAudioManager.cs"
+$atBat = Read-RepoText "src\Shared\AtBatManager.cs"
+$baseRunner = Read-RepoText "src\Shared\BaseRunnerTracker.cs"
+$botAI = Read-RepoText "src\Shared\BotAIManager.cs"
+$positionManager = Read-RepoText "src\Shared\PositionManager.cs"
+$spawnPointManager = Read-RepoText "src\Shared\SpawnPointManager.cs"
+$debugCommands = Read-RepoText "src\Server\DebugCommandHandler.cs"
+$minimapPatch = Read-RepoText "src\Client\MinimapHidePatch.cs"
+
+Write-Host "`nWarmup and pitch-state guards" -ForegroundColor Cyan
+Assert-Contains "BallManager update skips baseball ticks during warmup" $ballManager "if\s*\(!IsWarmupPhase\(\)\)\s*\{[\s\S]*StrikeZone\.Tick[\s\S]*FoulDetector\.Tick[\s\S]*ZoneDetector\.Tick[\s\S]*CheckManualPitchFired" "BallManager.Update must gate pitch/foul/zone/manual pitch logic behind !IsWarmupPhase()"
+Assert-Contains "BallManager warmup clears pitch state" $ballManager "newPhase\s*==\s*GamePhase\.Warmup[\s\S]*StrikeZone\.Reset\(\)[\s\S]*FoulDetector\.ClearBallInPlay\(\)[\s\S]*GameStateManager\.TransitionTo\(BaseballState\.PrePitch\)" "warmup should reset strike/foul/baseball state"
+Assert-Contains "Server_Pitch ignores warmup" $ballManager "Server_Pitch\(\)[\s\S]*IsWarmupPhase\(\)[\s\S]*return;" "debug/manual pitch should not fire during warmup"
+Assert-Contains "StrikeZone.OnPitchFired ignores warmup" $strikeZone "OnPitchFired[\s\S]*BallManager\.IsWarmupPhase\(\)[\s\S]*Reset\(\)[\s\S]*return;" "pitch fired must be ignored during warmup"
+Assert-Contains "StrikeZone.Tick ignores warmup" $strikeZone "Tick\(float dt\)[\s\S]*BallManager\.IsWarmupPhase\(\)[\s\S]*Reset\(\)[\s\S]*return;" "strike/ball resolution must not tick during warmup"
+Assert-Contains "Warmup stops pitch audio sequence" $audio "newPhase\s*==\s*GamePhase\.Warmup[\s\S]*StopPitchForEveryone\(\)" "warmup must stop pitch intro/outro audio"
+
+Write-Host "`nAudio routing" -ForegroundColor Cyan
+$onStrike = Get-Region $atBat "public static void OnStrike" "public static void OnBall"
+$onFlyOut = Get-Region $atBat "public static void OnFlyOut" "// Called by FoulDetector when ball lands in fair territory"
+$recordOut = Get-Region $baseRunner "private static void RecordOut" "`r`n    }`r`n}"
+$playOut = Get-Region $audio "public static void PlayOut()" "public static string GetSoundsFolder"
+$playStrikeout = Get-Region $audio "public static void PlayStrikeout" "public static void PlayOut"
+Assert-RegionFound "AtBatManager.OnStrike region exists" $onStrike "public static void OnStrike"
+Assert-Contains "Strike three uses strikeout audio" $onStrike "PlayStrikeout\(BatterManager\.CurrentBatterClientId\)" "strikeout should use batterout audio"
+Assert-NotContains "AtBatManager no longer routes outs through PlayBatterOut" $atBat "PlayBatterOut\(" "normal outs should not use batterout audio"
+Assert-RegionFound "AtBatManager.OnFlyOut region exists" $onFlyOut "public static void OnFlyOut"
+Assert-Contains "Fly outs use normal out audio" $onFlyOut "PlayOut\(\)" "fly outs should use youreout/out audio"
+Assert-RegionFound "BaseRunnerTracker.RecordOut region exists" $recordOut "private static void RecordOut"
+Assert-Contains "Force/tag outs use normal out audio" $recordOut "PlayOut\(\)" "runner outs should use youreout/out audio"
+Assert-RegionFound "BaseballAudioManager.PlayOut region exists" $playOut "public static void PlayOut"
+Assert-Contains "Normal out audio prefers youreout/out" $playOut "GROUP_YOURE_OUT[\s\S]*GROUP_OUT" "PlayOut should pick youreout/out"
+Assert-NotContains "Normal out audio excludes batterout" $playOut "GROUP_BATTER_OUT" "PlayOut must not pick batterout"
+Assert-RegionFound "BaseballAudioManager.PlayStrikeout region exists" $playStrikeout "public static void PlayStrikeout"
+Assert-Contains "Strikeout audio uses batterout" $playStrikeout "GROUP_BATTER_OUT" "PlayStrikeout should pick batterout"
+
+Write-Host "`nBot batter swing realism" -ForegroundColor Cyan
+$startBotSwing = Get-Region $botAI "private static void StartBotSwing" "private static void UpdateBotSwing"
+$updateBotSwing = Get-Region $botAI "private static void UpdateBotSwing" "private static void ReleaseStickPhysics"
+Assert-RegionFound "StartBotSwing region exists" $startBotSwing "private static void StartBotSwing"
+Assert-RegionFound "UpdateBotSwing region exists" $updateBotSwing "private static void UpdateBotSwing"
+Assert-Contains "Bot batter drives stick input path" $botAI "StickRaycastOriginAngleInput\.ServerValue" "bot batter should use player stick input, not direct blade teleporting"
+Assert-Contains "Bot batter releases stick physics" $botAI "ReleaseStickPhysics\(stick\)" "bot batter should keep normal stick rigidbody physics active"
+Assert-NotContains "StartBotSwing does not kinematically move stick blade" $startBotSwing "DriveStickBladeKinematic\(" "bot batter setup must not MovePosition the stick blade"
+Assert-NotContains "UpdateBotSwing does not kinematically move stick blade" $updateBotSwing "DriveStickBladeKinematic\(" "bot batter swing must not MovePosition the stick blade"
+Assert-NotContains "StartBotSwing does not force stick kinematic" $startBotSwing "isKinematic\s*=\s*true" "bot batter setup should not set stick kinematic"
+Assert-NotContains "UpdateBotSwing does not force stick kinematic" $updateBotSwing "isKinematic\s*=\s*true" "bot batter swing should not set stick kinematic"
+Assert-Contains "Bot swing input clamps to Puck limits" $botAI "ClampStickAngle\(PlayerInput input" "bot stick input should stay inside player input limits"
+
+Write-Host "`nCatcher role and player locking" -ForegroundColor Cyan
+$teamRole = Get-Region $positionManager "public static PlayerRole GetRoleForPosition(BaseballPosition pos, PlayerTeam team)" "public static void ApplyCurrentRoleForHalf"
+Assert-RegionFound "team-aware catcher role region exists" $teamRole "GetRoleForPosition(BaseballPosition pos, PlayerTeam team)"
+Assert-Contains "Catcher is attacker during warmup" $teamRole "IsWarmupPhase\(\)[\s\S]*PlayerRole\.Attacker" "warmup catcher should not be goalie"
+Assert-Contains "Only defending catcher is goalie" $teamRole "team\s*==\s*InningManager\.FieldingTeam\s*\?\s*PlayerRole\.Goalie\s*:\s*PlayerRole\.Attacker" "batting-team catcher should be attacker"
+Assert-Contains "TransitionPlayerToPlay uses team-aware role" $positionManager "GetRoleForPosition\(desiredPos,\s*team\)" "real catcher role should be set by current half"
+Assert-Contains "Half-inning setup refreshes player roles" (Read-RepoText "src\Shared\BatterManager.cs") "RefreshAllPlayerRolesForCurrentHalf\(\)" "role changes should be applied on half-inning setup"
+Assert-Contains "Fielding teleports apply current roles" $spawnPointManager "TeleportFieldingTeamToSpawns[\s\S]*ApplyCurrentRoleForHalf\(player\)" "fielding catcher should respawn as goalie when needed"
+Assert-Contains "Human fielder sticks stay free while movement unlocks" $botAI "isFielder\s*&&\s*!DebugCommandHandler\.IsFakeClientId\(player\.OwnerClientId\)" "human fielders should not have sticks frozen during live play"
+
+Write-Host "`nBot lifecycle and cleanup" -ForegroundColor Cyan
+Assert-Contains "DebugCommandHandler listens for player removal" $debugCommands "Event_OnPlayerRemoved" "bots should clear when the last real player leaves"
+Assert-Contains "FaceOff autofill requires real players" $debugCommands "phase\s*==\s*GamePhase\.FaceOff[\s\S]*CountRealPlayers\(\)\s*==\s*0[\s\S]*return;" "bot autofill must not run with no real players"
+Assert-Contains "FillBots requires real players" $debugCommands "FillBots\(ulong sender\)[\s\S]*CountRealPlayers\(\)\s*==\s*0[\s\S]*not spawning bots" "manual/auto fill should not spawn bots into empty server"
+Assert-Contains "ClearBots scans active fake clients" $debugCommands "ClearBots\(\)[\s\S]*GetPlayers\(\)[\s\S]*IsFakeClientId\(player\.OwnerClientId\)" "ClearBots should remove orphan fake players, not only list members"
+Assert-Contains "ClearBots clears fielder movement" $debugCommands "ClearAllFielderMovement\(\)" "bot cleanup should stop fielder AI"
+Assert-Contains "ClearBots clears runner movement" $debugCommands "ClearAllRunnerMovement\(\)" "bot cleanup should stop runner AI"
+
+Write-Host "`nOut eligibility and state regressions" -ForegroundColor Cyan
+$forceOuts = Get-Region $baseRunner "private static void CheckForceOuts" "private static void CheckTagOuts"
+$tagOuts = Get-Region $baseRunner "private static void CheckTagOuts" "private static void RecordOut"
+Assert-Contains "Force outs require fielding-team touch" $forceOuts "PuckLastTouchedByTeam\s*!=\s*InningManager\.FieldingTeam[\s\S]*return;" "batting-team contact should not create force outs"
+Assert-Contains "Tag outs require fielding-team touch" $tagOuts "PuckLastTouchedByTeam\s*!=\s*InningManager\.FieldingTeam[\s\S]*return;" "batting-team contact should not create tag outs"
+Assert-Contains "Batter contact records batting-team last touch" $ballManager "RegisterBatterHit\(\)[\s\S]*SetPuckLastPlayedBy" "batter hit should explicitly record batting-team puck play"
+Assert-Contains "Ball respawn clears fielder AI movement" $ballManager "Server_RespawnBall\(\)[\s\S]*ClearAllFielderMovement\(\)" "fielders should reset between plays"
+Assert-Contains "Ball respawn returns fielders to spawns" $ballManager "Server_RespawnBall\(\)[\s\S]*TeleportFieldingTeamToSpawns\(\)" "fielders should reset between plays"
+
+Write-Host "`nUI and known-danger hooks" -ForegroundColor Cyan
+Assert-FileExists "Minimap hide patch file exists" "src\Client\MinimapHidePatch.cs"
+Assert-Contains "Minimap Show is suppressed" $minimapPatch "HarmonyPatch\(typeof\(UIMinimap\),\s*nameof\(UIMinimap\.Show\)\)[\s\S]*Hide\(ignoreAlwaysVisible:\s*true\)[\s\S]*return\s+false" "minimap should stay hidden until custom minimap exists"
+$allSource = Get-ChildItem -Path (Join-Path $Root "src") -Recurse -Filter *.cs | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw } | Out-String
+Assert-NotContains "Do not subscribe to blue position-set dependency event" $allSource "AddEventListener\(\s*`"Event_OnBluePlayerPositionsSet`"" "subscribing to this event causes dependency loops"
+Assert-NotContains "Do not subscribe to red position-set dependency event" $allSource "AddEventListener\(\s*`"Event_OnRedPlayerPositionsSet`"" "subscribing to this event causes dependency loops"
+Assert-Contains "Pitcher spawn height is bounded" $spawnPointManager "BaseballPosition\.Pitcher,\s*new Vector3\(-13\.020f,\s*0\.650f,\s*15\.610f\)" "pitcher spawn height should stay at the tuned non-floating value"
+
+Write-Host "`nRequired sound assets" -ForegroundColor Cyan
+Assert-AssetFamily "ball" "ball_*.wav"
+Assert-AssetFamily "ball four" "ball4_*.wav"
+Assert-AssetFamily "strike" "strike_*.wav"
+Assert-AssetFamily "batter out" "batterout_*.wav"
+Assert-AssetFamily "youre out" "youreout_*.wav"
+Assert-AssetFamily "normal out" "out_*.wav"
+Assert-AssetFamily "pitch intro" "pitch_intro.wav"
+Assert-AssetFamily "pitch outro" "pitch_outro.wav"
+Assert-AssetFamily "catcher catch" "catcher_catch.wav"
+Assert-AssetFamily "hit" "hit.wav"
+Assert-AssetFamily "tip" "tip.wav"
+Assert-AssetFamily "ball fly line" "ball_fly1.wav"
+Assert-AssetFamily "ball fly arc" "ball_fly2.wav"
+Assert-AssetFamily "slow swing" "slow_swing.wav"
+Assert-AssetFamily "fast swing" "fast_swing.wav"
+
+$unexpectedExecutables = Get-ChildItem -Path (Join-Path $Root "assets") -Recurse -Include *.exe,*.msi -ErrorAction SilentlyContinue
+if ($unexpectedExecutables -and $unexpectedExecutables.Count -gt 0) {
+    Warn "asset hygiene" ("installer/binary files found under assets: " + (($unexpectedExecutables | ForEach-Object { $_.FullName.Substring($Root.Length + 1) }) -join ", "))
+} else {
+    Pass "asset hygiene: no installers under assets"
+}
+
+if ($ScanLogs) {
+    Write-Host "`nRecent log scan" -ForegroundColor Cyan
+    Scan-Log "client" $ClientLog
+    Scan-Log "server" $ServerLog
+}
+
+if (!$SkipBuild) {
+    Write-Host "`nBuild gate" -ForegroundColor Cyan
+    Push-Location $Root
+    try {
+        if ($DeployBuild) {
+            & dotnet build puck-baseball.csproj --verbosity quiet
+        } else {
+            & dotnet msbuild puck-baseball.csproj /t:CoreCompile /p:Configuration=Debug /verbosity:quiet
+        }
+        if ($LASTEXITCODE -eq 0) {
+            if ($DeployBuild) {
+                Pass "dotnet build"
+            } else {
+                Pass "compile-only build"
+            }
+        } else {
+            if ($DeployBuild) {
+                Fail "dotnet build" "exit code $LASTEXITCODE"
+            } else {
+                Fail "compile-only build" "exit code $LASTEXITCODE"
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Warn "dotnet build" "skipped by -SkipBuild"
+}
+
+Write-Host "`nSummary" -ForegroundColor Cyan
+Write-Host "Passed: $Passes"
+Write-Host "Warnings: $($Warnings.Count)"
+Write-Host "Failures: $($Failures.Count)"
+
+if ($Warnings.Count -gt 0) {
+    Write-Host "`nWarnings:" -ForegroundColor Yellow
+    foreach ($warning in $Warnings) {
+        Write-Host "  - $warning" -ForegroundColor Yellow
+    }
+}
+
+if ($Failures.Count -gt 0) {
+    Write-Host "`nFailures:" -ForegroundColor Red
+    foreach ($failure in $Failures) {
+        Write-Host "  - $failure" -ForegroundColor Red
+    }
+    exit 1
+}
+
+exit 0

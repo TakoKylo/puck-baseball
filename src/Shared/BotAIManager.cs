@@ -39,20 +39,31 @@ namespace PuckBaseball
         private const float BOT_RUN_STOP_HOLD_SECONDS = 0.45f;
         private const float BOT_RUN_HOLD_REACQUIRE_DIST = 1.45f;
         private const float BOT_RUN_SPRINT_MIN_STAMINA = 0.28f;
-        private const float BOT_SWING_DURATION = 0.24f;
+        private const float BOT_SWING_DURATION = 0.38f;
         private const float BOT_SWING_CONTACT_FRACTION = 0.58f;
         private const float BOT_SWING_MIN_TIME_TO_CONTACT = -0.04f;
-        private const float BOT_SWING_MAX_BLADE_SPEED = 72f;
         private const float BOT_SWING_ANGULAR_SPEED = 36f;
         private const float BOT_SWING_CONTACT_RADIUS = 2.6f;
-        private const float BOT_SWING_START_BACKSTOP = 3.2f;
-        private const float BOT_SWING_FOLLOW_THROUGH = 6.5f;
-        private const float BOT_SWING_SIDE_LOAD = 0.75f;
-        private const float BOT_READY_MAX_STEP = 0.75f;
         private const float BOT_HIT_SPEED = 42f;
         private const float BOT_HIT_LOFT = 0.22f;
+        private const float BOT_SWING_READY_X = 37.5f;
+        private const float BOT_SWING_READY_Y = 90f;
+        private const float BOT_SWING_CONTACT_X = 28f;
+        private const float BOT_SWING_CONTACT_Y = 4f;
+        private const float BOT_SWING_FINISH_X = 40f;
+        private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
+        private const float PITCHER_HIT_PROTECT_SECONDS = 1.0f;
+        private const float BOT_FIELDER_RESELECT_SECONDS = 0.35f;
+        private const float BOT_FIELDER_BALL_LEAD_SECONDS = 0.35f;
+        private const float BOT_FIELDER_MAX_LEAD_DIST = 8f;
+        private const float BOT_FIELDER_ARRIVE_DIST = 2.3f;
+        private const float BOT_FIELDING_DURATION = 0.32f;
+        private const float BOT_FIELDING_CONTACT_RADIUS = 1.45f;
+        private const float BOT_FIELDING_STICK_SPEED = 28f;
+        private const float BOT_FIELDING_BACKUP_DIST = 1.0f;
+        private const float BOT_FIELDING_FOLLOW_THROUGH_DIST = 1.7f;
         private static readonly Vector3 BotSwingContactPlane = new Vector3(-0.474f, 1.2f, 0.540f);
         private static readonly Vector3 BotDefaultContactPoint = new Vector3(-0.474f, 1.15f, 0.540f);
         private static readonly Vector3 PitchToPlateDir =
@@ -61,8 +72,12 @@ namespace PuckBaseball
         // ── State ────────────────────────────────────────────────────────────
         private static bool  swingFired     = false;
         private static float prePitchTimer  = 0f;
+        private static float pitcherHitProtectUntil = -1f;
+        private static ulong activeBotFielderId = ulong.MaxValue;
+        private static float nextFielderSelectTime = 0f;
         private        float lockTimer      = 0f;
         private static BotSwingState activeBotSwing = null;
+        private static BotFieldingState activeBotFielding = null;
 
         // bot clientId → base position they're running toward
         private static readonly Dictionary<ulong, Vector3> runningBots
@@ -71,6 +86,8 @@ namespace PuckBaseball
             = new Dictionary<ulong, Vector3>();
         private static readonly Dictionary<ulong, float> stoppingBots
             = new Dictionary<ulong, float>();
+        private static readonly HashSet<ulong> fielderBotsWithInput
+            = new HashSet<ulong>();
 
         private sealed class BotSwingState
         {
@@ -78,10 +95,25 @@ namespace PuckBaseball
             public Stick Stick;
             public Puck Ball;
             public Vector3 ContactPoint;
-            public Vector3 StartBlade;
-            public Vector3 FinishBlade;
+            public Vector2 StartAngle;
+            public Vector2 ContactAngle;
+            public Vector2 FinishAngle;
+            public Vector3 LastBladePosition;
+            public Vector3 PeakBladeVelocity;
             public float Elapsed;
             public bool RegisteredHit;
+        }
+
+        private sealed class BotFieldingState
+        {
+            public Player Fielder;
+            public Stick Stick;
+            public Puck Ball;
+            public Vector3 StartBlade;
+            public Vector3 BallPoint;
+            public Vector3 FinishBlade;
+            public float Elapsed;
+            public bool RegisteredTouch;
         }
 
         private static BotAIManager instance;
@@ -116,6 +148,7 @@ namespace PuckBaseball
             catch { }
 
             ClearAllRunnerMovement();
+            ClearAllFielderMovement();
             swingFired = false;
             ClearActiveBotSwing(resetStick: true);
 
@@ -135,8 +168,10 @@ namespace PuckBaseball
             if (phase == GamePhase.FaceOff || phase == GamePhase.Warmup)
             {
                 ClearAllRunnerMovement();
+                ClearAllFielderMovement();
                 swingFired    = false;
                 prePitchTimer = 0f;
+                pitcherHitProtectUntil = -1f;
                 ClearActiveBotSwing(resetStick: true);
             }
         }
@@ -148,7 +183,24 @@ namespace PuckBaseball
         {
             swingFired    = false;
             prePitchTimer = 0f;
+            pitcherHitProtectUntil = -1f;
             ClearActiveBotSwing(resetStick: true);
+        }
+
+        public static void OnBattedBallHit()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            ulong? pitcherId = GetFieldingTeamPitcher();
+            if (!pitcherId.HasValue) return;
+            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+
+            pitcherHitProtectUntil = Time.time + PITCHER_HIT_PROTECT_SECONDS;
+            Player pitcher = GetPlayerByClientId(pitcherId.Value);
+            if (pitcher == null) return;
+
+            SetPlayerLocked(pitcher, true, keepStickFree: false);
+            ZeroPlayerMotion(pitcher);
         }
 
         // Called by AtBatManager after runner force state changes.
@@ -210,6 +262,17 @@ namespace PuckBaseball
 
         // ── Per-frame ─────────────────────────────────────────────────────────
 
+        public static void ClearAllFielderMovement()
+        {
+            ClearActiveBotFielding(resetStick: true);
+            foreach (ulong id in fielderBotsWithInput)
+                ClearRunnerInput(id, stop: false);
+
+            fielderBotsWithInput.Clear();
+            activeBotFielderId = ulong.MaxValue;
+            nextFielderSelectTime = 0f;
+        }
+
         private void Update()
         {
             if (!NetworkManager.Singleton.IsServer) return;
@@ -229,9 +292,11 @@ namespace PuckBaseball
         private void FixedUpdate()
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            UpdatePitcherHitProtection();
             if (activeBotSwing == null)
                 HoldBotBatterReadyPose(Time.fixedDeltaTime);
             UpdateBotSwing(Time.fixedDeltaTime);
+            UpdateBotFielders();
             UpdateBotRunners();
         }
 
@@ -270,6 +335,9 @@ namespace PuckBaseball
                 bool isFielder = player.Team.Value == InningManager.FieldingTeam;
                 bool isHumanPitcher = player.OwnerClientId == pitcherId
                                    && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
+                bool isProtectedPitcher = player.OwnerClientId == pitcherId
+                                       && DebugCommandHandler.IsFakeClientId(player.OwnerClientId)
+                                       && IsPitcherHitProtected();
                 bool isBench   = player.Team.Value == InningManager.BattingTeam
                                && !isBatter && !isRunner;
 
@@ -278,13 +346,18 @@ namespace PuckBaseball
                 else if (isBench)    shouldLock = true;                         // always frozen
                 else if (isBotBatter) shouldLock = true;                         // body locked, stick controlled by AI
                 else if (isBatter)   shouldLock = !StrikeZone.IsPitchActive && !FoulDetector.BallInPlay; // free during pitch or foul arc
+                else if (isProtectedPitcher) shouldLock = true;                  // absorb immediate batted-ball impulse
                 else if (isFielder)  shouldLock = !ballActive
                                                && !isHumanPitcher
                                                && !(PitchRecorder.IsRecording && player.OwnerClientId == PitchRecorder.RecordingPitcherClientId)
                                                && !(PitchRecorder.IsPlaying   && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId);
                 else                 shouldLock = true;
 
-                SetPlayerLocked(player, shouldLock, keepStickFree: isBatter);
+                bool keepStickFree = isBatter
+                                  || (isFielder && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+                SetPlayerLocked(player, shouldLock, keepStickFree);
+                if (isProtectedPitcher)
+                    ZeroPlayerMotion(player);
             }
         }
 
@@ -323,6 +396,43 @@ namespace PuckBaseball
             }
         }
 
+        private static bool IsPitcherHitProtected()
+        {
+            return Time.time < pitcherHitProtectUntil;
+        }
+
+        private static void UpdatePitcherHitProtection()
+        {
+            if (!IsPitcherHitProtected()) return;
+
+            ulong? pitcherId = GetFieldingTeamPitcher();
+            if (!pitcherId.HasValue) return;
+            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+
+            Player pitcher = GetPlayerByClientId(pitcherId.Value);
+            if (pitcher == null) return;
+
+            SetPlayerLocked(pitcher, true, keepStickFree: false);
+            ZeroPlayerMotion(pitcher);
+        }
+
+        private static void ZeroPlayerMotion(Player player)
+        {
+            Rigidbody bodyRb = player?.PlayerBody?.Rigidbody;
+            if (bodyRb != null)
+            {
+                bodyRb.linearVelocity = Vector3.zero;
+                bodyRb.angularVelocity = Vector3.zero;
+            }
+
+            Rigidbody stickRb = player?.Stick?.Rigidbody;
+            if (stickRb != null)
+            {
+                stickRb.linearVelocity = Vector3.zero;
+                stickRb.angularVelocity = Vector3.zero;
+            }
+        }
+
         private static void CheckAutoPitch()
         {
             if (GameStateManager.CurrentState != BaseballState.PrePitch)
@@ -342,6 +452,214 @@ namespace PuckBaseball
                 Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: pitcher bot auto-pitching");
                 if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
                     BallManager.Server_Pitch();
+            }
+        }
+
+        private static void UpdateBotFielders()
+        {
+            bool ballActive = FoulDetector.BallInPlay
+                           || GameStateManager.CurrentState == BaseballState.InPlay;
+            Puck ball = BallManager.CurrentBall;
+            if (!ballActive || ball == null)
+            {
+                ClearAllFielderMovement();
+                return;
+            }
+
+            if (activeBotFielding != null)
+            {
+                UpdateBotFielding(Time.fixedDeltaTime);
+                return;
+            }
+
+            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            if (pm == null) return;
+
+            Vector3 target = PredictFielderBallTarget(ball);
+            if (Time.time >= nextFielderSelectTime || !IsEligibleBotFielder(pm.GetPlayerByClientId(activeBotFielderId)))
+            {
+                ulong previous = activeBotFielderId;
+                activeBotFielderId = SelectNearestBotFielder(pm, target);
+                nextFielderSelectTime = Time.time + BOT_FIELDER_RESELECT_SECONDS;
+
+                if (previous != activeBotFielderId && previous != ulong.MaxValue)
+                {
+                    ClearRunnerInput(previous, stop: false);
+                    fielderBotsWithInput.Remove(previous);
+                }
+            }
+
+            if (activeBotFielderId == ulong.MaxValue)
+            {
+                ClearAllFielderMovement();
+                return;
+            }
+
+            Player fielder = pm.GetPlayerByClientId(activeBotFielderId);
+            if (!IsEligibleBotFielder(fielder))
+            {
+                ClearAllFielderMovement();
+                return;
+            }
+
+            target.y = fielder.PlayerBody.transform.position.y;
+            float dist = Vector3.Distance(fielder.PlayerBody.transform.position, target);
+            fielderBotsWithInput.Add(fielder.OwnerClientId);
+
+            if (dist <= BOT_FIELDER_ARRIVE_DIST)
+            {
+                ClearRunnerInput(fielder, stop: true);
+                StartBotFielding(fielder, ball);
+                return;
+            }
+
+            ApplyRunnerInput(fielder, target, dist);
+        }
+
+        private static Vector3 PredictFielderBallTarget(Puck ball)
+        {
+            Vector3 pos = ball.transform.position;
+            Vector3 lead = Vector3.zero;
+            if (ball.Rigidbody != null)
+            {
+                lead = ball.Rigidbody.linearVelocity * BOT_FIELDER_BALL_LEAD_SECONDS;
+                lead.y = 0f;
+                if (lead.magnitude > BOT_FIELDER_MAX_LEAD_DIST)
+                    lead = lead.normalized * BOT_FIELDER_MAX_LEAD_DIST;
+            }
+
+            return pos + lead;
+        }
+
+        private static ulong SelectNearestBotFielder(PlayerManager pm, Vector3 target)
+        {
+            ulong bestId = ulong.MaxValue;
+            float bestDistSq = float.MaxValue;
+
+            foreach (var player in pm.GetPlayers())
+            {
+                if (!IsEligibleBotFielder(player)) continue;
+
+                Vector3 delta = player.PlayerBody.transform.position - target;
+                delta.y = 0f;
+                float distSq = delta.sqrMagnitude;
+                if (distSq >= bestDistSq) continue;
+
+                bestDistSq = distSq;
+                bestId = player.OwnerClientId;
+            }
+
+            return bestId;
+        }
+
+        private static bool IsEligibleBotFielder(Player player)
+        {
+            if (player?.PlayerBody == null || player.PlayerInput == null) return false;
+            if (!DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) return false;
+            if (player.Team.Value != InningManager.FieldingTeam) return false;
+            if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
+            if (BatterManager.CurrentBatterClientId == player.OwnerClientId) return false;
+            if (PitchRecorder.IsPlaying && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId) return false;
+            if (PitchRecorder.IsRecording && player.OwnerClientId == PitchRecorder.RecordingPitcherClientId) return false;
+            if (PositionManager.GetPositionForPlayer(player) == BaseballPosition.Catcher) return false;
+
+            ulong pitcherId = GetFieldingTeamPitcher() ?? ulong.MaxValue;
+            if (player.OwnerClientId == pitcherId && IsPitcherHitProtected())
+                return false;
+
+            Rigidbody rb = player.PlayerBody.Rigidbody;
+            return rb != null && !rb.isKinematic;
+        }
+
+        private static void StartBotFielding(Player fielder, Puck ball)
+        {
+            if (fielder?.Stick?.Rigidbody == null || ball == null) return;
+
+            Stick stick = fielder.Stick;
+            Vector3 ballPoint = ball.transform.position;
+            Vector3 pushDir = new Vector3(
+                ballPoint.x - fielder.PlayerBody.transform.position.x,
+                0f,
+                ballPoint.z - fielder.PlayerBody.transform.position.z);
+            if (pushDir.sqrMagnitude < 0.001f)
+                pushDir = new Vector3(fielder.PlayerBody.transform.forward.x, 0f, fielder.PlayerBody.transform.forward.z);
+            if (pushDir.sqrMagnitude < 0.001f)
+                pushDir = Vector3.forward;
+            pushDir.Normalize();
+
+            activeBotFielding = new BotFieldingState
+            {
+                Fielder = fielder,
+                Stick = stick,
+                Ball = ball,
+                StartBlade = ballPoint - pushDir * BOT_FIELDING_BACKUP_DIST,
+                BallPoint = ballPoint,
+                FinishBlade = ballPoint + pushDir * BOT_FIELDING_FOLLOW_THROUGH_DIST,
+                Elapsed = 0f,
+                RegisteredTouch = false
+            };
+
+            ClearRunnerInput(fielder, stop: true);
+            stick.Rigidbody.isKinematic = true;
+            stick.Rigidbody.constraints = RigidbodyConstraints.None;
+            Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {fielder.Username.Value} fielding puck");
+        }
+
+        private static void UpdateBotFielding(float dt)
+        {
+            BotFieldingState state = activeBotFielding;
+            if (state == null) return;
+
+            if (!IsEligibleBotFielder(state.Fielder)
+                || state.Stick?.Rigidbody == null
+                || state.Ball == null)
+            {
+                ClearActiveBotFielding(resetStick: true);
+                return;
+            }
+
+            ClearRunnerInput(state.Fielder, stop: true);
+
+            state.Elapsed += dt;
+            float t = Mathf.Clamp01(state.Elapsed / BOT_FIELDING_DURATION);
+            Vector3 currentBallPoint = state.Ball.transform.position;
+            Vector3 pushDir = new Vector3(
+                currentBallPoint.x - state.Fielder.PlayerBody.transform.position.x,
+                0f,
+                currentBallPoint.z - state.Fielder.PlayerBody.transform.position.z);
+            if (pushDir.sqrMagnitude < 0.001f)
+                pushDir = state.FinishBlade - state.StartBlade;
+            pushDir.y = 0f;
+            if (pushDir.sqrMagnitude < 0.001f)
+                pushDir = Vector3.forward;
+            pushDir.Normalize();
+
+            Vector3 startBlade = currentBallPoint - pushDir * BOT_FIELDING_BACKUP_DIST;
+            Vector3 finishBlade = currentBallPoint + pushDir * BOT_FIELDING_FOLLOW_THROUGH_DIST;
+            Vector3 targetBlade = t < 0.45f
+                ? Vector3.Lerp(startBlade, currentBallPoint, t / 0.45f)
+                : Vector3.Lerp(currentBallPoint, finishBlade, (t - 0.45f) / 0.55f);
+
+            Quaternion rotation = Quaternion.LookRotation(pushDir, Vector3.up);
+
+            DriveStickBladeKinematic(
+                state.Stick,
+                targetBlade,
+                rotation,
+                BOT_FIELDING_STICK_SPEED * dt);
+
+            if (!state.RegisteredTouch
+                && Vector3.Distance(state.Stick.BladeHandlePosition, state.Ball.transform.position) <= BOT_FIELDING_CONTACT_RADIUS)
+            {
+                state.RegisteredTouch = true;
+                BallManager.RegisterStickControl(state.Stick, "bot-field");
+                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {state.Fielder.Username.Value} fielded puck");
+            }
+
+            if (state.Elapsed >= BOT_FIELDING_DURATION)
+            {
+                ClearActiveBotFielding(resetStick: true);
+                nextFielderSelectTime = 0f;
             }
         }
 
@@ -407,7 +725,8 @@ namespace PuckBaseball
             }
 
             SetPlayerLocked(batter, true, keepStickFree: true);
-            DriveStickBladeKinematic(stick, BuildLoadedBladePoint(contactPoint), BotSwingRotation(), BOT_READY_MAX_STEP);
+            ReleaseStickPhysics(stick);
+            ApplyBotBatterStickInput(batter, BuildBotSwingAngle(batter, 0f));
         }
 
         private static Player GetPlayerByClientId(ulong clientId)
@@ -425,13 +744,32 @@ namespace PuckBaseball
                 rb.linearVelocity = Vector3.zero;
                 rb.angularVelocity = Vector3.zero;
             }
+            if (resetStick && activeBotSwing?.Batter != null)
+                ClearBotBatterStickInput(activeBotSwing.Batter);
 
             activeBotSwing = null;
+        }
+
+        private static void ClearActiveBotFielding(bool resetStick)
+        {
+            if (resetStick && activeBotFielding?.Stick?.Rigidbody != null)
+            {
+                Rigidbody rb = activeBotFielding.Stick.Rigidbody;
+                rb.isKinematic = false;
+                rb.constraints = RigidbodyConstraints.None;
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
+
+            activeBotFielding = null;
         }
 
         private static void StartBotSwing(Player batter, Puck ball, Vector3 contactPoint, float timeToContact)
         {
             Stick stick = batter.Stick;
+            Vector2 startAngle = BuildBotSwingAngle(batter, 0f);
+            Vector2 contactAngle = BuildBotSwingAngle(batter, BOT_SWING_CONTACT_FRACTION);
+            Vector2 finishAngle = BuildBotSwingAngle(batter, 1f);
 
             activeBotSwing = new BotSwingState
             {
@@ -439,8 +777,11 @@ namespace PuckBaseball
                 Stick = stick,
                 Ball = ball,
                 ContactPoint = contactPoint,
-                StartBlade = BuildLoadedBladePoint(contactPoint),
-                FinishBlade = BuildFollowThroughPoint(contactPoint),
+                StartAngle = startAngle,
+                ContactAngle = contactAngle,
+                FinishAngle = finishAngle,
+                LastBladePosition = stick.BladeHandlePosition,
+                PeakBladeVelocity = Vector3.zero,
                 Elapsed = 0f,
                 RegisteredHit = false
             };
@@ -451,9 +792,8 @@ namespace PuckBaseball
                 batter.PlayerBody.Rigidbody.linearVelocity = Vector3.zero;
                 batter.PlayerBody.Rigidbody.angularVelocity = Vector3.zero;
             }
-            DriveStickBladeKinematic(stick, activeBotSwing.StartBlade, BotSwingRotation(), maxStep: 0f);
-            stick.Rigidbody.isKinematic = true;
-            stick.Rigidbody.constraints = RigidbodyConstraints.None;
+            ReleaseStickPhysics(stick);
+            ApplyBotBatterStickInput(batter, startAngle);
             Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {batter.Username.Value} starts physical swing at {contactPoint} ttc={timeToContact:F2}");
         }
 
@@ -476,12 +816,11 @@ namespace PuckBaseball
 
             swing.Elapsed += dt;
             float t = Mathf.Clamp01(swing.Elapsed / BOT_SWING_DURATION);
-            Vector3 targetBlade = SwingPath(swing, t);
 
             Rigidbody rb = swing.Stick.Rigidbody;
-            rb.isKinematic = true;
-            rb.constraints = RigidbodyConstraints.None;
-            DriveStickBladeKinematic(swing.Stick, targetBlade, BotSwingRotation(), BOT_SWING_MAX_BLADE_SPEED * dt);
+            ReleaseStickPhysics(swing.Stick);
+            ApplyBotBatterStickInput(swing.Batter, BotSwingInputPath(swing, t));
+            TrackBotSwingBladeVelocity(swing, dt);
 
             if (!swing.RegisteredHit && ShouldBotSwingHit(swing))
             {
@@ -502,27 +841,98 @@ namespace PuckBaseball
             }
         }
 
-        private static Vector3 BuildLoadedBladePoint(Vector3 contactPoint)
+        private static void ReleaseStickPhysics(Stick stick)
         {
-            Vector3 sideDir = Vector3.Cross(Vector3.up, CenterFieldDir).normalized;
-            return contactPoint
-                 + PitchToPlateDir * BOT_SWING_START_BACKSTOP
-                 + sideDir * BOT_SWING_SIDE_LOAD
-                 + Vector3.up * 0.25f;
+            if (stick?.Rigidbody == null) return;
+            stick.Rigidbody.isKinematic = false;
+            stick.Rigidbody.constraints = RigidbodyConstraints.None;
+            stick.Server_Unfreeze();
         }
 
-        private static Vector3 BuildFollowThroughPoint(Vector3 contactPoint)
+        private static Vector2 BuildBotSwingAngle(Player batter, float t)
         {
-            Vector3 sideDir = Vector3.Cross(Vector3.up, CenterFieldDir).normalized;
-            return contactPoint
-                 + CenterFieldDir * BOT_SWING_FOLLOW_THROUGH
-                 - sideDir * (BOT_SWING_SIDE_LOAD * 0.35f)
-                 + Vector3.up * 0.15f;
+            float hand = batter?.Handedness.Value == PlayerHandedness.Left ? -1f : 1f;
+            Vector2 ready = new Vector2(BOT_SWING_READY_X, BOT_SWING_READY_Y * hand);
+            Vector2 contact = new Vector2(BOT_SWING_CONTACT_X, BOT_SWING_CONTACT_Y * hand);
+            Vector2 finish = new Vector2(BOT_SWING_FINISH_X, BOT_SWING_FINISH_Y * hand);
+
+            Vector2 angle;
+            if (t <= BOT_SWING_CONTACT_FRACTION)
+            {
+                float u = Smooth01(Mathf.Clamp01(t / BOT_SWING_CONTACT_FRACTION));
+                angle = Vector2.Lerp(ready, contact, u);
+            }
+            else
+            {
+                float u = Smooth01(Mathf.Clamp01((t - BOT_SWING_CONTACT_FRACTION) / (1f - BOT_SWING_CONTACT_FRACTION)));
+                angle = Vector2.Lerp(contact, finish, u);
+            }
+
+            if (batter?.PlayerInput != null)
+                angle = ClampStickAngle(batter.PlayerInput, angle);
+            return angle;
         }
 
-        private static Quaternion BotSwingRotation()
+        private static Vector2 BotSwingInputPath(BotSwingState swing, float t)
         {
-            return Quaternion.LookRotation(CenterFieldDir, Vector3.up);
+            if (swing == null) return Vector2.zero;
+
+            if (t <= BOT_SWING_CONTACT_FRACTION)
+            {
+                float u = Smooth01(Mathf.Clamp01(t / BOT_SWING_CONTACT_FRACTION));
+                return Vector2.Lerp(swing.StartAngle, swing.ContactAngle, u);
+            }
+
+            float followThroughT = Smooth01(Mathf.Clamp01((t - BOT_SWING_CONTACT_FRACTION) / (1f - BOT_SWING_CONTACT_FRACTION)));
+            return Vector2.Lerp(swing.ContactAngle, swing.FinishAngle, followThroughT);
+        }
+
+        private static float Smooth01(float t)
+        {
+            return t * t * (3f - 2f * t);
+        }
+
+        private static Vector2 ClampStickAngle(PlayerInput input, Vector2 angle)
+        {
+            return new Vector2(
+                Mathf.Clamp(angle.x, input.MinimumStickRaycastOriginAngle.x, input.MaximumStickRaycastOriginAngle.x),
+                Mathf.Clamp(angle.y, input.MinimumStickRaycastOriginAngle.y, input.MaximumStickRaycastOriginAngle.y));
+        }
+
+        private static void ApplyBotBatterStickInput(Player batter, Vector2 angle)
+        {
+            var input = batter?.PlayerInput;
+            if (input == null) return;
+
+            input.StickRaycastOriginAngleInput.ServerValue = ClampStickAngle(input, angle);
+            input.BladeAngleInput.ServerValue = 0;
+            input.LookInput.ServerValue = false;
+            input.TrackInput.ServerValue = false;
+            input.ExtendLeftInput.ServerValue = false;
+            input.ExtendRightInput.ServerValue = false;
+        }
+
+        private static void ClearBotBatterStickInput(Player batter)
+        {
+            var input = batter?.PlayerInput;
+            if (input == null) return;
+
+            input.BladeAngleInput.ServerValue = 0;
+            input.LookInput.ServerValue = false;
+            input.TrackInput.ServerValue = false;
+            input.ExtendLeftInput.ServerValue = false;
+            input.ExtendRightInput.ServerValue = false;
+        }
+
+        private static void TrackBotSwingBladeVelocity(BotSwingState swing, float dt)
+        {
+            if (swing?.Stick == null || dt <= 0f) return;
+
+            Vector3 blade = swing.Stick.BladeHandlePosition;
+            Vector3 velocity = (blade - swing.LastBladePosition) / dt;
+            if (velocity.sqrMagnitude > swing.PeakBladeVelocity.sqrMagnitude)
+                swing.PeakBladeVelocity = velocity;
+            swing.LastBladePosition = blade;
         }
 
         private static void DriveStickBladeKinematic(Stick stick, Vector3 targetBlade, Quaternion targetRotation, float maxStep)
@@ -558,18 +968,23 @@ namespace PuckBaseball
         {
             if (swing?.Ball?.Rigidbody == null) return;
 
-            Vector3 swingDir = (swing.FinishBlade - swing.StartBlade).normalized;
+            Vector3 swingVelocity = swing.PeakBladeVelocity;
+            Vector3 horizontal = new Vector3(swingVelocity.x, 0f, swingVelocity.z);
+            Vector3 swingDir = horizontal.sqrMagnitude > 0.01f ? horizontal.normalized : CenterFieldDir;
+            if (Vector3.Dot(swingDir, CenterFieldDir) < 0.15f)
+                swingDir = CenterFieldDir;
             Vector3 hitDir = (swingDir + Vector3.up * BOT_HIT_LOFT).normalized;
+            float exitSpeed = Mathf.Max(BOT_HIT_SPEED, swingVelocity.magnitude * 0.85f);
 
             Rigidbody ballRb = swing.Ball.Rigidbody;
             ballRb.isKinematic = false;
             ballRb.constraints = RigidbodyConstraints.None;
-            ballRb.linearVelocity = hitDir * BOT_HIT_SPEED;
+            ballRb.linearVelocity = hitDir * exitSpeed;
             ballRb.angularVelocity = Vector3.Cross(Vector3.up, hitDir).normalized * BOT_SWING_ANGULAR_SPEED;
 
             StrikeZone.OnHitWithExitVelocity(
                 swing.Batter.Username.Value.ToString(),
-                BOT_HIT_SPEED,
+                exitSpeed,
                 ballRb.linearVelocity);
         }
 
@@ -596,18 +1011,6 @@ namespace PuckBaseball
             predicted.y = Mathf.Clamp(predicted.y, 0.55f, 2.4f);
             contactPoint = predicted;
             return true;
-        }
-
-        private static Vector3 SwingPath(BotSwingState swing, float t)
-        {
-            if (t <= BOT_SWING_CONTACT_FRACTION)
-            {
-                float u = Mathf.Clamp01(t / BOT_SWING_CONTACT_FRACTION);
-                return Vector3.Lerp(swing.StartBlade, swing.ContactPoint, u * u);
-            }
-
-            float followThroughT = Mathf.Clamp01((t - BOT_SWING_CONTACT_FRACTION) / (1f - BOT_SWING_CONTACT_FRACTION));
-            return Vector3.Lerp(swing.ContactPoint, swing.FinishBlade, followThroughT);
         }
 
         private static void UpdateBotRunners()

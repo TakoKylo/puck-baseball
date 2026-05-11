@@ -1,5 +1,39 @@
 # Testing Backlog
 
+## Automated Regression Checks
+
+Run the fast regression harness before handing off small logic/audio/state changes:
+
+```powershell
+.\tools\regression_check.ps1
+```
+
+or from `cmd.exe`:
+
+```bat
+tools\regression_check.cmd
+```
+
+Useful options:
+
+```powershell
+.\tools\regression_check.ps1 -SkipBuild
+.\tools\regression_check.ps1 -ScanLogs
+.\tools\regression_check.ps1 -DeployBuild
+```
+
+The harness currently checks source-level regressions that do not require launching
+Puck: warmup pitch guards, strikeout vs normal-out audio routing, bot batter swing
+anti-patterns, catcher role policy, bot cleanup, force/tag out eligibility, minimap
+hiding, required sound assets, and a compile-only MSBuild gate. Use `-DeployBuild`
+when you explicitly want the normal project build that also copies files into the
+client/server plugin folders.
+
+This does not replace in-game testing for physics feel, collision behavior, or visual
+animation. It should catch the boring regressions before a server/client launch.
+
+---
+
 All tests are designed for **solo testing on a dedicated server** unless noted.  
 General setup for every test: start the dedicated server, launch the client, connect with password `Hamster$`.
 

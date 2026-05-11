@@ -1,0 +1,287 @@
+using System.Collections;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    // Server-side airborne catches. A batted ball remains fly-out catchable until
+    // it touches the field/stadium, and defensive airborne passes can be received
+    // with the same short stick hold without creating an out.
+    public class BallAirCatchWatcher : MonoBehaviour
+    {
+        private const float AIRBORNE_MIN_Y = 0.8f;
+        private const float MIN_CATCH_SPEED = 3f;
+        private const float HOLD_SECONDS = 1f;
+        private const float DROP_BEFORE_OUT_SECONDS = 0.25f;
+
+        private static bool battedAirCatchable;
+        private static string currentBatterName = "";
+
+        private Puck puck;
+        private bool holding;
+        private Coroutine holdCoroutine;
+        private Collider[] heldColliders;
+        private bool[] heldColliderStates;
+
+        public static void Attach(Puck puck)
+        {
+            if (puck == null) return;
+
+            var watcher = puck.GetComponent<BallAirCatchWatcher>();
+            if (watcher == null)
+                watcher = puck.gameObject.AddComponent<BallAirCatchWatcher>();
+            watcher.puck = puck;
+        }
+
+        public static void BeginBattedBall(Puck puck, string batterName)
+        {
+            if (puck == null) return;
+
+            Attach(puck);
+            battedAirCatchable = true;
+            currentBatterName = batterName;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: batted air catch armed");
+        }
+
+        public static void ClearBattedBall()
+        {
+            battedAirCatchable = false;
+            currentBatterName = "";
+        }
+
+        private void Awake()
+        {
+            puck = GetComponent<Puck>();
+        }
+
+        private void OnDestroy()
+        {
+            if (holdCoroutine != null)
+                StopCoroutine(holdCoroutine);
+            RestorePuckColliders();
+            holding = false;
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            if (holding || puck == null || puck != BallManager.CurrentBall) return;
+
+            Stick stick = GetOtherStick(collision);
+            if (stick != null)
+            {
+                TryCatchWithStick(stick, collision);
+                return;
+            }
+
+            if (battedAirCatchable && IsEnvironmentCollision(collision))
+            {
+                battedAirCatchable = false;
+                Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: batted air catch cleared by environment contact");
+            }
+        }
+
+        private void TryCatchWithStick(Stick stick, Collision collision)
+        {
+            if (stick?.Player == null) return;
+            if (stick.Player.Team.Value != InningManager.FieldingTeam) return;
+            if (!IsAirborne()) return;
+            if (!IsPuckComingIntoStick(collision)) return;
+
+            bool flyOutCatch = battedAirCatchable;
+            bool passCatch = !flyOutCatch
+                && GameStateManager.CurrentState == BaseballState.InPlay
+                && BallManager.PuckLastTouchedByTeam == InningManager.FieldingTeam;
+            if (!flyOutCatch && !passCatch) return;
+
+            Vector3 holdPosition = GetStickyHoldPosition(collision);
+            string batterName = currentBatterName;
+            battedAirCatchable = false;
+            BallManager.RegisterStickControl(stick, flyOutCatch ? "fly-catch" : "pass-catch");
+
+            if (flyOutCatch)
+            {
+                FoulDetector.ClearBallInPlay();
+                GameStateManager.TransitionTo(BaseballState.PlayDead);
+            }
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: {(flyOutCatch ? "fly out" : "pass catch")} by {stick.Player.Username.Value}");
+            holdCoroutine = StartCoroutine(HoldAtStickThenDrop(
+                stick,
+                holdPosition,
+                flyOutCatch,
+                batterName,
+                stick.Player.Username.Value.ToString()));
+        }
+
+        private IEnumerator HoldAtStickThenDrop(Stick stick, Vector3 holdPosition, bool flyOutCatch, string batterName, string fielderName)
+        {
+            holding = true;
+
+            Rigidbody rb = puck?.Rigidbody;
+            if (rb == null)
+            {
+                holding = false;
+                yield break;
+            }
+
+            Vector3 localHoldPosition = stick.transform.InverseTransformPoint(holdPosition);
+            Quaternion heldRotation = puck.transform.rotation;
+
+            DisablePuckCollidersForHold();
+            rb.isKinematic = true;
+            rb.constraints = RigidbodyConstraints.None;
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+
+            float timer = 0f;
+            while (timer < HOLD_SECONDS)
+            {
+                if (puck == null || puck != BallManager.CurrentBall || stick == null)
+                {
+                    RestorePuckColliders();
+                    rb.isKinematic = false;
+                    rb.constraints = RigidbodyConstraints.None;
+                    holding = false;
+                    holdCoroutine = null;
+                    yield break;
+                }
+
+                Vector3 heldPosition = stick.transform.TransformPoint(localHoldPosition);
+                rb.MovePosition(heldPosition);
+                rb.MoveRotation(heldRotation);
+
+                timer += Time.fixedDeltaTime;
+                yield return new WaitForFixedUpdate();
+            }
+
+            Vector3 releasePosition = stick != null
+                ? stick.transform.TransformPoint(localHoldPosition) + Vector3.down * 0.25f
+                : rb.position + Vector3.down * 0.25f;
+            rb.position = releasePosition;
+            RestorePuckColliders();
+            rb.isKinematic = false;
+            rb.constraints = RigidbodyConstraints.None;
+            rb.linearVelocity = Vector3.down * 0.5f;
+            rb.angularVelocity = Vector3.zero;
+            holding = false;
+            holdCoroutine = null;
+
+            if (!flyOutCatch) yield break;
+
+            yield return new WaitForSeconds(DROP_BEFORE_OUT_SECONDS);
+            if (puck == null || puck != BallManager.CurrentBall) yield break;
+            AtBatManager.OnFlyOut(batterName, fielderName);
+        }
+
+        private void DisablePuckCollidersForHold()
+        {
+            RestorePuckColliders();
+            if (puck == null) return;
+
+            heldColliders = puck.GetComponentsInChildren<Collider>();
+            heldColliderStates = new bool[heldColliders.Length];
+            for (int i = 0; i < heldColliders.Length; i++)
+            {
+                Collider col = heldColliders[i];
+                if (col == null) continue;
+
+                heldColliderStates[i] = col.enabled;
+                col.enabled = false;
+            }
+        }
+
+        private void RestorePuckColliders()
+        {
+            if (heldColliders == null || heldColliderStates == null)
+                return;
+
+            for (int i = 0; i < heldColliders.Length && i < heldColliderStates.Length; i++)
+            {
+                Collider col = heldColliders[i];
+                if (col != null)
+                    col.enabled = heldColliderStates[i];
+            }
+
+            heldColliders = null;
+            heldColliderStates = null;
+        }
+
+        private bool IsAirborne()
+        {
+            if (puck == null) return false;
+            return puck.transform.position.y > AIRBORNE_MIN_Y;
+        }
+
+        private bool IsPuckComingIntoStick(Collision collision)
+        {
+            Rigidbody rb = puck?.Rigidbody;
+            if (rb == null) return false;
+
+            Vector3 velocity = rb.linearVelocity;
+            if (velocity.magnitude >= MIN_CATCH_SPEED)
+            {
+                Vector3 toContact = GetContactPoint(collision) - puck.transform.position;
+                if (toContact.sqrMagnitude < 0.01f)
+                    return true;
+                if (Vector3.Dot(velocity.normalized, toContact.normalized) > 0.2f)
+                    return true;
+            }
+
+            return collision.relativeVelocity.magnitude >= MIN_CATCH_SPEED;
+        }
+
+        private static Vector3 GetContactPoint(Collision collision)
+        {
+            return collision.contactCount > 0
+                ? collision.GetContact(0).point
+                : collision.transform.position;
+        }
+
+        private Vector3 GetStickyHoldPosition(Collision collision)
+        {
+            Vector3 contactPoint = GetContactPoint(collision);
+            Vector3 fromContact = puck.transform.position - contactPoint;
+            float separatedDistance = fromContact.magnitude;
+
+            if (separatedDistance < 0.01f)
+            {
+                Vector3 velocity = puck.Rigidbody != null ? -puck.Rigidbody.linearVelocity : Vector3.up;
+                fromContact = velocity.sqrMagnitude > 0.01f ? velocity.normalized : Vector3.up;
+                separatedDistance = GetApproxPuckRadius();
+            }
+
+            float targetDistance = Mathf.Min(separatedDistance, GetApproxPuckRadius() * 0.45f);
+            targetDistance = Mathf.Max(0.03f, targetDistance);
+            return contactPoint + fromContact.normalized * targetDistance;
+        }
+
+        private float GetApproxPuckRadius()
+        {
+            Collider col = puck?.StickCollider ?? puck?.IceCollider;
+            if (col == null) return 0.25f;
+
+            Vector3 e = col.bounds.extents;
+            return Mathf.Max(0.05f, Mathf.Max(e.x, e.z));
+        }
+
+        private static Stick GetOtherStick(Collision collision)
+        {
+            return collision.collider?.GetComponentInParent<Stick>()
+                ?? collision.gameObject?.GetComponentInParent<Stick>();
+        }
+
+        private static Player GetOtherPlayer(Collision collision)
+        {
+            var body = collision.collider?.GetComponentInParent<PlayerBodyV2>()
+                ?? collision.gameObject?.GetComponentInParent<PlayerBodyV2>();
+            return body?.Player;
+        }
+
+        private static bool IsEnvironmentCollision(Collision collision)
+        {
+            if (GetOtherPlayer(collision) != null) return false;
+            return true;
+        }
+    }
+}

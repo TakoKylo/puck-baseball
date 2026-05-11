@@ -51,6 +51,7 @@ namespace PuckBaseball
             BatterManager.Initialize();
             SwingDetector.Initialize();
             BaseRunnerTracker.Initialize();
+            DiveManager.Initialize();
             BotAIManager.Initialize();
             PitchRecorder.Initialize();
 
@@ -73,6 +74,7 @@ namespace PuckBaseball
 #endif
             PitchRecorder.Shutdown();
             BotAIManager.Shutdown();
+            DiveManager.Shutdown();
             BaseRunnerTracker.Shutdown();
             SwingDetector.Shutdown();
             BatterManager.Shutdown();

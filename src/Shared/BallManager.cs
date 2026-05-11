@@ -96,6 +96,9 @@ namespace PuckBaseball
             }
             else if (newPhase == GamePhase.Warmup)
             {
+                StrikeZone.Reset();
+                FoulDetector.ClearBallInPlay();
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
                 DespawnBall();
                 instance?.StartCoroutine(SpawnAfterDelay(2f));
             }
@@ -107,11 +110,14 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
 
-            StrikeZone.Tick(Time.deltaTime);
-            FoulDetector.Tick(Time.deltaTime);
-            ZoneDetector.Tick(Time.deltaTime);
-            UpdateLastTouch();
-            CheckManualPitchFired();
+            if (!IsWarmupPhase())
+            {
+                StrikeZone.Tick(Time.deltaTime);
+                FoulDetector.Tick(Time.deltaTime);
+                ZoneDetector.Tick(Time.deltaTime);
+                UpdateLastIntentionalStickPlay();
+                CheckManualPitchFired();
+            }
 
             checkTimer += Time.deltaTime;
             if (checkTimer < CHECK_INTERVAL) return;
@@ -120,7 +126,13 @@ namespace PuckBaseball
             CheckBallInPlay();
         }
 
-        private static void UpdateLastTouch()
+        public static bool IsWarmupPhase()
+        {
+            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            return gm != null && gm.GameState.Value.Phase == GamePhase.Warmup;
+        }
+
+        private static void UpdateLastIntentionalStickPlay()
         {
             if (currentBall == null) return;
             Vector3 ballPos = currentBall.transform.position;
@@ -129,10 +141,7 @@ namespace PuckBaseball
             {
                 if (stick == null || stick.Player == null) continue;
                 if (Vector3.Distance(stick.BladeHandlePosition, ballPos) <= LAST_TOUCH_RADIUS)
-                {
-                    PuckLastTouchedByClientId = stick.Player.OwnerClientId;
-                    PuckLastTouchedByTeam = stick.Player.Team.Value;
-                }
+                    TryRegisterStickPlay(stick, "near-puck");
             }
         }
 
@@ -208,18 +217,104 @@ namespace PuckBaseball
 
         // ── Ball spawning ────────────────────────────────────────────────────
 
-        // Last-touch tracking — updated every frame; used for force/tag out detection
+        // Force/tag outs only become eligible after the fielding team actively plays the puck.
         public static ulong PuckLastTouchedByClientId { get; private set; } = ulong.MaxValue;
         public static PlayerTeam PuckLastTouchedByTeam { get; private set; } = PlayerTeam.None;
-        private const float LAST_TOUCH_RADIUS = 3f;
+        private const float LAST_TOUCH_RADIUS = 1.75f;
+        private const float INTENTIONAL_STICK_ANGULAR_SPEED = 5.5f;
+        private const float INTENTIONAL_BLADE_TARGET_SPEED = 6f;
+        private const float INTENTIONAL_STICK_ONLY_SPEED = 4f;
 
         public static float PitchSpeed  = 25f;
         public static float PitchAimY   = 3.5f;
+
+        public static void RegisterBatterHit()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
+            Player player = null;
+            try
+            {
+                player = batterId != ulong.MaxValue
+                    ? NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(batterId)
+                    : null;
+            }
+            catch { }
+
+            PlayerTeam team = player?.Team.Value ?? InningManager.BattingTeam;
+            string playerName = player?.Username.Value.ToString() ?? "batter";
+            SetPuckLastPlayedBy(batterId, team, playerName, "batter-hit", forceLog: true);
+        }
+
+        public static bool TryRegisterStickPlay(Stick stick, string reason = "stick")
+        {
+            if (!NetworkManager.Singleton.IsServer) return false;
+            if (stick?.Player == null || stick.Rigidbody == null) return false;
+            if (!IsIntentionalStickPlay(stick)) return false;
+
+            SetPuckLastPlayedBy(
+                stick.Player.OwnerClientId,
+                stick.Player.Team.Value,
+                stick.Player.Username.Value.ToString(),
+                reason);
+            return true;
+        }
+
+        public static void RegisterStickControl(Stick stick, string reason = "stick-control")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (stick?.Player == null) return;
+
+            SetPuckLastPlayedBy(
+                stick.Player.OwnerClientId,
+                stick.Player.Team.Value,
+                stick.Player.Username.Value.ToString(),
+                reason,
+                forceLog: true);
+        }
+
+        private static bool IsIntentionalStickPlay(Stick stick)
+        {
+            float angularSpeed = stick.Rigidbody.angularVelocity.magnitude;
+            if (angularSpeed >= INTENTIONAL_STICK_ANGULAR_SPEED)
+                return true;
+
+            float targetSpeed = stick.StickPositioner != null
+                ? stick.StickPositioner.BladeTargetVelocity.magnitude
+                : 0f;
+            if (targetSpeed >= INTENTIONAL_BLADE_TARGET_SPEED)
+                return true;
+
+            float bladePointSpeed = stick.Rigidbody.GetPointVelocity(stick.BladeHandlePosition).magnitude;
+            float bodyPointSpeed = stick.PlayerBody?.Rigidbody != null
+                ? stick.PlayerBody.Rigidbody.GetPointVelocity(stick.BladeHandlePosition).magnitude
+                : 0f;
+            return Mathf.Max(0f, bladePointSpeed - bodyPointSpeed) >= INTENTIONAL_STICK_ONLY_SPEED;
+        }
+
+        private static void SetPuckLastPlayedBy(ulong clientId, PlayerTeam team, string playerName, string reason, bool forceLog = false)
+        {
+            if (team == PlayerTeam.None) return;
+
+            bool changed = PuckLastTouchedByClientId != clientId || PuckLastTouchedByTeam != team;
+            PuckLastTouchedByClientId = clientId;
+            PuckLastTouchedByTeam = team;
+
+            if (reason == "near-puck") return;
+            if (!forceLog && !changed) return;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager: puck last played by {playerName} ({team}) via {reason}");
+        }
 
         public static void Server_Pitch()
         {
             if (!NetworkManager.Singleton.IsServer) return;
             if (instance == null) return;
+            if (IsWarmupPhase())
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ignoring pitch request during warmup");
+                return;
+            }
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
@@ -237,6 +332,7 @@ namespace PuckBaseball
             {
                 // Ball is already sitting at the mound — launch it directly.
                 // No despawn/respawn needed, eliminates the double-spawn visual.
+                BallAirCatchWatcher.Attach(currentBall);
                 currentBall.Rigidbody.isKinematic = false;
                 currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
                 currentBall.Rigidbody.position = ballStart;
@@ -261,6 +357,7 @@ namespace PuckBaseball
                 if (currentBall != null)
                 {
                     BallAudioCollisionWatcher.Attach(currentBall);
+                    BallAirCatchWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={PitchSpeed} aimY={PitchAimY}");
                     StrikeZone.OnPitchFired();
                 }
@@ -279,6 +376,8 @@ namespace PuckBaseball
             FoulDetector.ClearBallInPlay();
             PuckLastTouchedByClientId = ulong.MaxValue;
             PuckLastTouchedByTeam = PlayerTeam.None;
+            BotAIManager.ClearAllFielderMovement();
+            SpawnPointManager.TeleportFieldingTeamToSpawns();
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
@@ -308,6 +407,10 @@ namespace PuckBaseball
         {
             try
             {
+                BallAirCatchWatcher.ClearBattedBall();
+                PuckLastTouchedByClientId = ulong.MaxValue;
+                PuckLastTouchedByTeam = PlayerTeam.None;
+
                 var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
                 if (pm == null)
                 {
@@ -320,6 +423,7 @@ namespace PuckBaseball
                 if (currentBall != null)
                 {
                     BallAudioCollisionWatcher.Attach(currentBall);
+                    BallAirCatchWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
                 }
                 else
@@ -348,6 +452,10 @@ namespace PuckBaseball
         public static void Server_ResetBallToMound()
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            BallAirCatchWatcher.ClearBattedBall();
+            PuckLastTouchedByClientId = ulong.MaxValue;
+            PuckLastTouchedByTeam = PlayerTeam.None;
+
             if (currentBall != null)
             {
                 currentBall.Rigidbody.isKinematic = false;
@@ -356,6 +464,7 @@ namespace PuckBaseball
                 currentBall.Rigidbody.linearVelocity = Vector3.zero;
                 currentBall.Rigidbody.angularVelocity = Vector3.zero;
                 BallAudioCollisionWatcher.Attach(currentBall);
+                BallAirCatchWatcher.Attach(currentBall);
             }
             else
             {

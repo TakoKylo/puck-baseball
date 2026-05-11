@@ -73,7 +73,7 @@ namespace PuckBaseball
             {
                 bool endsHalfInning = InningManager.Outs + 1 >= 3;
                 GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
-                BaseballAudioManager.PlayBatterOut(BatterManager.CurrentBatterClientId);
+                BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
                 InningManager.Server_AddOut();
                 if (!endsHalfInning)
                     BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
@@ -123,7 +123,34 @@ namespace PuckBaseball
         public static void OnHit(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            BatterManager.BeginStickTossWatch();
+            BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
             FoulDetector.StartBallInPlay(playerName);
+        }
+
+        public static void OnFlyOut(string batterName = "", string fielderName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            string who = string.IsNullOrEmpty(batterName)
+                ? (BatterManager.GetCurrentBatter()?.Username.Value.ToString() ?? "Batter")
+                : batterName;
+            string caughtBy = string.IsNullOrEmpty(fielderName) ? "" : $" caught by {fielderName}";
+            bool endsHalfInning = InningManager.Outs + 1 >= 3;
+
+            FoulDetector.ClearBallInPlay();
+            BatterManager.CancelStickTossWatch(restoreStick: true);
+            GameChat.Send($"[OUT] {who} flies out{caughtBy}!");
+            BaseballAudioManager.PlayOut();
+            InningManager.Server_AddOut();
+            Reset();
+
+            if (!endsHalfInning)
+            {
+                BatterManager.QueueBatterAdvance(retire: true);
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BallManager.Server_RespawnBall();
+            }
         }
 
         // Called by FoulDetector when ball lands in fair territory.
@@ -147,6 +174,7 @@ namespace PuckBaseball
         public static void OnFoulBall(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            BatterManager.CancelStickTossWatch(restoreStick: true);
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             if (Strikes < 2)
             {

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -12,6 +13,7 @@ namespace PuckBaseball
     {
         private static BatterManager instance;
         private static bool initialized = false;
+        private const string MSG_STICK_TOSS = "baseball:StickToss";
 
         // Ordered client IDs per team (real players only, sorted by Number)
         private static List<ulong> lineupBlue = new List<ulong>();
@@ -28,12 +30,54 @@ namespace PuckBaseball
         // Deferred batter advance — fires on next Update when state returns to PrePitch
         private static bool pendingAdvance = false;
         private static bool pendingRetire  = false;
+        private static bool stickTossWatchActive = false;
+        private static ulong stickTossWatchClientId = ulong.MaxValue;
+        private static readonly HashSet<ulong> sticklessRunners = new HashSet<ulong>();
+        private static readonly Dictionary<ulong, TossedStickState> tossedStickStates = new Dictionary<ulong, TossedStickState>();
+        private static readonly Dictionary<ulong, TossedStickState> clientTossedStickStates = new Dictionary<ulong, TossedStickState>();
         private static int configuredInning = -1;
         private static int configuredHalf = -1;
         private static int observedInning = -1;
         private static int observedHalf = -1;
 
         public static ulong? CurrentBatterClientId { get; private set; } = null;
+
+        public static bool IsSticklessRunner(ulong clientId)
+            => sticklessRunners.Contains(clientId);
+
+        public static bool IsBenchPlayer(Player player)
+        {
+            if (player == null) return false;
+            if (IsWarmupPhase()) return false;
+            if (player.Team.Value != InningManager.BattingTeam) return false;
+            if (CurrentBatterClientId.HasValue && player.OwnerClientId == CurrentBatterClientId.Value)
+                return false;
+            if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
+            return true;
+        }
+
+        private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0.150f, 0.253f);
+        private static readonly Vector3 FirstBase = new Vector3(-0.665f, 0.150f, 26.530f);
+        private static readonly Vector3 FirstBaseLineDir =
+            new Vector3(FirstBase.x - HomePlate.x, 0f, FirstBase.z - HomePlate.z).normalized;
+        private const float STICK_TOSS_DISTANCE_TO_FIRST = 5.5f;
+        private const float STICK_TOSS_MAX_LINE_DRIFT = 8f;
+        private static readonly Vector3 HiddenStickPosition = new Vector3(0f, -500f, 0f);
+
+        private sealed class TossedStickState
+        {
+            public Stick Stick;
+            public bool WasKinematic;
+            public RigidbodyConstraints Constraints;
+            public Collider[] Colliders;
+            public bool[] ColliderStates;
+            public Renderer[] Renderers;
+            public bool[] RendererStates;
+            public StickPositioner Positioner;
+            public bool PositionerWasEnabled;
+            public AudioSource[] PositionerAudioSources;
+            public float[] PositionerAudioVolumes;
+        }
 
         // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -47,6 +91,8 @@ namespace PuckBaseball
 
             MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
                 "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
+                "Event_OnLevelStarted", OnLevelStarted);
 
             InningManager.OnStateChanged += OnInningStateChanged;
 
@@ -62,6 +108,10 @@ namespace PuckBaseball
             {
                 MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
                     "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
+                    "Event_OnLevelStarted", OnLevelStarted);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_STICK_TOSS);
                 InningManager.OnStateChanged -= OnInningStateChanged;
             }
             catch { }
@@ -80,6 +130,43 @@ namespace PuckBaseball
 
         // ── Event hooks ──────────────────────────────────────────────────────
 
+        private static void OnLevelStarted(Dictionary<string, object> _)
+        {
+            var messaging = NetworkManager.Singleton?.CustomMessagingManager;
+            if (messaging == null) return;
+
+            if (!NetworkManager.Singleton.IsServer)
+                messaging.RegisterNamedMessageHandler(MSG_STICK_TOSS, OnStickTossMessageReceived);
+        }
+
+        private static void OnStickTossMessageReceived(ulong senderClientId, FastBufferReader reader)
+        {
+            try
+            {
+                reader.ReadValueSafe(out ulong clientId);
+                reader.ReadByte(out byte tossedByte);
+                reader.ReadValueSafe(out float px);
+                reader.ReadValueSafe(out float py);
+                reader.ReadValueSafe(out float pz);
+                reader.ReadValueSafe(out float rx);
+                reader.ReadValueSafe(out float ry);
+                reader.ReadValueSafe(out float rz);
+                reader.ReadValueSafe(out float rw);
+                reader.ReadByte(out byte teamByte);
+
+                ApplyClientStickTossState(
+                    clientId,
+                    tossedByte != 0,
+                    new Vector3(px, py, pz),
+                    new Quaternion(rx, ry, rz, rw),
+                    (PlayerTeam)teamByte);
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] BatterManager: failed to read stick toss message: {ex.Message}");
+            }
+        }
+
         private static void OnGamePhaseChanged(System.Collections.Generic.Dictionary<string, object> msg)
         {
             if (!NetworkManager.Singleton.IsServer) return;
@@ -89,7 +176,10 @@ namespace PuckBaseball
             if (phase == GamePhase.FaceOff)
                 SetupHalfInningIfNeeded();
             else if (phase == GamePhase.Warmup)
+            {
+                RestoreAllTossedSticks();
                 Reset();
+            }
         }
 
         private static void OnInningStateChanged()
@@ -115,6 +205,7 @@ namespace PuckBaseball
             var battingTeam = InningManager.BattingTeam;
             BuildLineup(battingTeam);
             BuildBotQueue(battingTeam);
+            PositionManager.RefreshAllPlayerRolesForCurrentHalf();
             PositionBattingTeam(battingTeam);
         }
 
@@ -291,6 +382,66 @@ namespace PuckBaseball
             return null;
         }
 
+        public static void BeginStickTossWatch()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (!CurrentBatterClientId.HasValue) return;
+
+            stickTossWatchActive = true;
+            stickTossWatchClientId = CurrentBatterClientId.Value;
+        }
+
+        public static void CancelStickTossWatch(bool restoreStick)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            ulong watchedId = stickTossWatchClientId;
+            stickTossWatchActive = false;
+            stickTossWatchClientId = ulong.MaxValue;
+
+            if (restoreStick && watchedId != ulong.MaxValue)
+                RestoreStickForPlayerId(watchedId);
+        }
+
+        public static void RestoreStickForPlayerId(ulong clientId)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            bool wasStickless = sticklessRunners.Contains(clientId) || tossedStickStates.ContainsKey(clientId);
+            var player = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(clientId);
+            if (player == null) return;
+            RestoreTossedStick(player);
+            EnsureStickSpawned(player);
+            sticklessRunners.Remove(clientId);
+            if (wasStickless)
+                BroadcastStickTossState(clientId, false, Vector3.zero, Quaternion.identity, player.Team.Value);
+        }
+
+        public static void KeepPlayerSticklessOnBench(ulong clientId)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            var player = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(clientId);
+            if (player == null) return;
+
+            DespawnRunnerStick(player);
+            tossedStickStates.Remove(clientId);
+            sticklessRunners.Add(clientId);
+            BroadcastStickTossState(clientId, true, Vector3.zero, Quaternion.identity, player.Team.Value);
+        }
+
+        public static void RestoreAllTossedSticks()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+
+            foreach (ulong id in sticklessRunners.ToArray())
+                RestoreStickForPlayerId(id);
+            sticklessRunners.Clear();
+            tossedStickStates.Clear();
+            stickTossWatchActive = false;
+            stickTossWatchClientId = ulong.MaxValue;
+        }
+
         public static bool TryGetBattingSpawnForPlayer(Player player, out Vector3 spawn)
         {
             spawn = Vector3.zero;
@@ -422,11 +573,17 @@ namespace PuckBaseball
         {
             Vector3    pos = SpawnPointManager.BatterSpawn;
             Quaternion rot = BatterBoxRotation();
+            PositionManager.ApplyCurrentRoleForHalf(player);
+            sticklessRunners.Remove(player.OwnerClientId);
+            tossedStickStates.Remove(player.OwnerClientId);
+            EnsureStickSpawned(player);
+            RestoreStickForAtBat(player);
 
             if (player.PlayerBody != null)
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(pos, rot);
+                BroadcastStickTossState(player.OwnerClientId, false, pos, rot, player.Team.Value);
                 LockPlayerBody(player.PlayerBody, keepStickFree: true); // body locked until pitch fires, stick stays playable
             }
             else
@@ -457,8 +614,11 @@ namespace PuckBaseball
             var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody == null) return;
+            EnsureStickSpawned(batter);
+            RestoreStickForAtBat(batter);
             PreparePlayerBodyForTeleport(batter.PlayerBody);
             batter.PlayerBody.Server_Teleport(SpawnPointManager.BatterSpawn, BatterBoxRotation());
+            BroadcastStickTossState(batter.OwnerClientId, false, SpawnPointManager.BatterSpawn, BatterBoxRotation(), batter.Team.Value);
             LockPlayerBody(batter.PlayerBody, keepStickFree: true);
         }
 
@@ -472,6 +632,8 @@ namespace PuckBaseball
         private void Update()
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            UpdateStickTossWatch();
+
             if (!pendingAdvance) return;
             if (GameStateManager.CurrentState != BaseballState.PrePitch) return;
 
@@ -479,6 +641,373 @@ namespace PuckBaseball
             bool retire    = pendingRetire;
             pendingRetire  = false;
             AdvanceBatter(retire);
+        }
+
+        private static void UpdateStickTossWatch()
+        {
+            if (!stickTossWatchActive || stickTossWatchClientId == ulong.MaxValue) return;
+            if (sticklessRunners.Contains(stickTossWatchClientId)) return;
+
+            var player = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(stickTossWatchClientId);
+            if (player?.PlayerBody == null)
+            {
+                stickTossWatchActive = false;
+                stickTossWatchClientId = ulong.MaxValue;
+                return;
+            }
+
+            Vector3 pos = player.PlayerBody.transform.position;
+            Vector3 flatDelta = new Vector3(pos.x - HomePlate.x, 0f, pos.z - HomePlate.z);
+            float distanceDownLine = Vector3.Dot(flatDelta, FirstBaseLineDir);
+            if (distanceDownLine < STICK_TOSS_DISTANCE_TO_FIRST) return;
+
+            Vector3 closestOnLine = new Vector3(HomePlate.x, 0f, HomePlate.z) + FirstBaseLineDir * distanceDownLine;
+            Vector3 flatPos = new Vector3(pos.x, 0f, pos.z);
+            if (Vector3.Distance(flatPos, closestOnLine) > STICK_TOSS_MAX_LINE_DRIFT) return;
+
+            TossStickForRunner(player);
+            stickTossWatchActive = false;
+            stickTossWatchClientId = ulong.MaxValue;
+        }
+
+        private static void TossStickForRunner(Player player)
+        {
+            if (player == null) return;
+            ulong id = player.OwnerClientId;
+            if (sticklessRunners.Contains(id)) return;
+            Stick stick = player.Stick;
+
+            try
+            {
+                if (stick != null)
+                    tossedStickStates[id] = CaptureTossedStickState(stick);
+
+                DespawnRunnerStick(player);
+
+                sticklessRunners.Add(id);
+                BroadcastStickTossState(id, true, Vector3.zero, Quaternion.identity, player.Team.Value);
+                Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username.Value} tossed stick on way to first");
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] BatterManager: failed to toss stick for {player.Username.Value}: {ex.Message}");
+            }
+        }
+
+        private static void DespawnRunnerStick(Player player)
+        {
+            Stick stick = player?.Stick;
+            if (stick == null) return;
+
+            if (stick.Rigidbody != null)
+            {
+                stick.Rigidbody.isKinematic = false;
+                stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                stick.Rigidbody.linearVelocity = Vector3.zero;
+                stick.Rigidbody.angularVelocity = Vector3.zero;
+            }
+
+            if (stick.NetworkObject != null && stick.NetworkObject.IsSpawned)
+                stick.NetworkObject.Despawn(true);
+
+            if (player != null && player.Stick == stick)
+                player.Stick = null;
+        }
+
+        private static void BroadcastStickTossState(
+            ulong clientId,
+            bool tossed,
+            Vector3 propPosition,
+            Quaternion propRotation,
+            PlayerTeam team)
+        {
+            var nm = NetworkManager.Singleton;
+            var messaging = nm?.CustomMessagingManager;
+            if (nm == null || messaging == null) return;
+
+            if (nm.IsClient)
+                ApplyClientStickTossState(clientId, tossed, propPosition, propRotation, team);
+
+            foreach (ulong targetId in nm.ConnectedClientsIds)
+            {
+                using var writer = new FastBufferWriter(64, Allocator.Temp);
+                writer.WriteValueSafe(clientId);
+                writer.WriteByte(tossed ? (byte)1 : (byte)0);
+                writer.WriteValueSafe(propPosition.x);
+                writer.WriteValueSafe(propPosition.y);
+                writer.WriteValueSafe(propPosition.z);
+                writer.WriteValueSafe(propRotation.x);
+                writer.WriteValueSafe(propRotation.y);
+                writer.WriteValueSafe(propRotation.z);
+                writer.WriteValueSafe(propRotation.w);
+                writer.WriteByte((byte)team);
+                messaging.SendNamedMessage(MSG_STICK_TOSS, targetId, writer);
+            }
+        }
+
+        private static void ApplyClientStickTossState(
+            ulong clientId,
+            bool tossed,
+            Vector3 propPosition,
+            Quaternion propRotation,
+            PlayerTeam team)
+        {
+            var player = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(clientId);
+            Stick stick = player?.Stick;
+
+            if (tossed)
+                sticklessRunners.Add(clientId);
+            else
+                sticklessRunners.Remove(clientId);
+
+            if (stick == null)
+            {
+                clientTossedStickStates.Remove(clientId);
+                return;
+            }
+
+            if (tossed)
+            {
+                clientTossedStickStates.Remove(clientId);
+                if (player != null && player.Stick == stick)
+                    player.Stick = null;
+            }
+            else
+            {
+                if (clientTossedStickStates.TryGetValue(clientId, out var state))
+                {
+                    RestoreEnabled(state.Colliders, state.ColliderStates);
+                    RestoreEnabled(state.Renderers, state.RendererStates);
+                    SetStickSystemSuppressed(state, false);
+                    clientTossedStickStates.Remove(clientId);
+                }
+                else
+                {
+                    SetEnabled(stick.GetComponentsInChildren<Collider>(true), true);
+                    SetEnabled(stick.GetComponentsInChildren<Renderer>(true), true);
+                }
+
+                if (stick.Rigidbody != null)
+                {
+                    bool hasExplicitPosition = propPosition != Vector3.zero;
+                    Vector3 stickPos = hasExplicitPosition
+                        ? propPosition
+                        : player.StickPositioner != null
+                        ? player.StickPositioner.RaycastOriginPosition
+                        : (player.PlayerBody != null ? player.PlayerBody.transform.position : stick.transform.position);
+                    Quaternion stickRot = hasExplicitPosition
+                        ? propRotation
+                        : stick.transform.rotation;
+
+                    stick.Rigidbody.isKinematic = false;
+                    stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                    stick.Rigidbody.linearVelocity = Vector3.zero;
+                    stick.Rigidbody.angularVelocity = Vector3.zero;
+                    stick.transform.position = stickPos;
+                    stick.transform.rotation = stickRot;
+                    stick.Rigidbody.position = stickPos;
+                    stick.Rigidbody.rotation = stickRot;
+                }
+            }
+        }
+
+        private static void SetStickSystemSuppressed(TossedStickState state, bool suppressed)
+        {
+            if (state == null) return;
+
+            StickPositioner positioner = state.Positioner;
+            if (state.PositionerAudioSources != null)
+            {
+                for (int i = 0; i < state.PositionerAudioSources.Length; i++)
+                {
+                    var source = state.PositionerAudioSources[i];
+                    if (source == null) continue;
+
+                    if (suppressed)
+                    {
+                        source.Stop();
+                        source.volume = 0f;
+                    }
+                    else if (state.PositionerAudioVolumes != null && i < state.PositionerAudioVolumes.Length)
+                    {
+                        source.volume = state.PositionerAudioVolumes[i];
+                    }
+                }
+            }
+
+            if (positioner == null) return;
+            var syncedAudios = positioner.GetComponentsInChildren<SynchronizedAudio>(true);
+            for (int i = 0; i < syncedAudios.Length; i++)
+            {
+                if (syncedAudios[i] != null && suppressed)
+                    syncedAudios[i].Server_SetVolume(0f);
+            }
+        }
+
+        private static TossedStickState CaptureVisualStickState(Stick stick)
+        {
+            var state = new TossedStickState
+            {
+                Stick = stick,
+                WasKinematic = stick.Rigidbody != null && stick.Rigidbody.isKinematic,
+                Constraints = stick.Rigidbody != null ? stick.Rigidbody.constraints : RigidbodyConstraints.None,
+                Colliders = stick.GetComponentsInChildren<Collider>(true),
+                Renderers = stick.GetComponentsInChildren<Renderer>(true),
+                Positioner = stick.Player != null ? stick.Player.StickPositioner : null
+            };
+            state.PositionerWasEnabled = state.Positioner == null || state.Positioner.enabled;
+            CapturePositionerAudioState(state);
+
+            state.ColliderStates = new bool[state.Colliders.Length];
+            for (int i = 0; i < state.Colliders.Length; i++)
+                state.ColliderStates[i] = state.Colliders[i] != null && state.Colliders[i].enabled;
+
+            state.RendererStates = new bool[state.Renderers.Length];
+            for (int i = 0; i < state.Renderers.Length; i++)
+                state.RendererStates[i] = state.Renderers[i] != null && state.Renderers[i].enabled;
+
+            return state;
+        }
+
+        private static TossedStickState CaptureTossedStickState(Stick stick)
+        {
+            var state = new TossedStickState
+            {
+                Stick = stick,
+                WasKinematic = stick.Rigidbody.isKinematic,
+                Constraints = stick.Rigidbody.constraints,
+                Colliders = stick.GetComponentsInChildren<Collider>(true),
+                Renderers = stick.GetComponentsInChildren<Renderer>(true),
+                Positioner = stick.Player != null ? stick.Player.StickPositioner : null
+            };
+            state.PositionerWasEnabled = state.Positioner == null || state.Positioner.enabled;
+            CapturePositionerAudioState(state);
+
+            state.ColliderStates = new bool[state.Colliders.Length];
+            for (int i = 0; i < state.Colliders.Length; i++)
+                state.ColliderStates[i] = state.Colliders[i] != null && state.Colliders[i].enabled;
+
+            state.RendererStates = new bool[state.Renderers.Length];
+            for (int i = 0; i < state.Renderers.Length; i++)
+                state.RendererStates[i] = state.Renderers[i] != null && state.Renderers[i].enabled;
+
+            return state;
+        }
+
+        private static void RestoreTossedStick(Player player)
+        {
+            if (player == null) return;
+            ulong id = player.OwnerClientId;
+            if (!tossedStickStates.TryGetValue(id, out var state))
+                return;
+
+            Stick stick = state.Stick != null ? state.Stick : player.Stick;
+            if (stick?.Rigidbody == null)
+            {
+                tossedStickStates.Remove(id);
+                sticklessRunners.Remove(id);
+                return;
+            }
+
+            RestoreEnabled(state.Colliders, state.ColliderStates);
+            RestoreEnabled(state.Renderers, state.RendererStates);
+            SetStickSystemSuppressed(state, false);
+
+            Vector3 stickPos = player.StickPositioner != null
+                ? player.StickPositioner.RaycastOriginPosition
+                : (player.PlayerBody != null ? player.PlayerBody.transform.position : stick.transform.position);
+            Quaternion stickRot = player.PlayerBody != null
+                ? Quaternion.LookRotation(player.PlayerBody.transform.right, Vector3.up)
+                : stick.transform.rotation;
+
+            stick.Rigidbody.isKinematic = false;
+            stick.Rigidbody.constraints = RigidbodyConstraints.None;
+            stick.Teleport(stickPos, stickRot);
+            stick.Rigidbody.isKinematic = state.WasKinematic;
+            stick.Rigidbody.constraints = state.Constraints;
+            stick.Server_Unfreeze();
+
+            tossedStickStates.Remove(id);
+            sticklessRunners.Remove(id);
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: restored tossed stick for {player.Username.Value}");
+        }
+
+        private static void RestoreStickForAtBat(Player player)
+        {
+            if (player == null) return;
+
+            if (player.Stick == null || player.Stick.NetworkObject == null || !player.Stick.NetworkObject.IsSpawned)
+                EnsureStickSpawned(player);
+            else
+                RestoreTossedStick(player);
+
+            sticklessRunners.Remove(player.OwnerClientId);
+            tossedStickStates.Remove(player.OwnerClientId);
+
+            Stick stick = player.Stick;
+            if (stick?.Rigidbody != null)
+            {
+                SetEnabled(stick.GetComponentsInChildren<Collider>(true), true);
+                SetEnabled(stick.GetComponentsInChildren<Renderer>(true), true);
+                stick.Rigidbody.isKinematic = false;
+                stick.Rigidbody.constraints = RigidbodyConstraints.None;
+                stick.Rigidbody.linearVelocity = Vector3.zero;
+                stick.Rigidbody.angularVelocity = Vector3.zero;
+                stick.Server_Unfreeze();
+            }
+
+            if (player.PlayerBody != null)
+            {
+                player.PlayerBody.IsSliding.Value = false;
+                player.PlayerBody.IsExtendedLeft.Value = false;
+                player.PlayerBody.IsExtendedRight.Value = false;
+            }
+
+            BroadcastStickTossState(player.OwnerClientId, false, Vector3.zero, Quaternion.identity, player.Team.Value);
+        }
+
+        private static void CapturePositionerAudioState(TossedStickState state)
+        {
+            if (state?.Positioner == null) return;
+
+            state.PositionerAudioSources = state.Positioner.GetComponentsInChildren<AudioSource>(true);
+            state.PositionerAudioVolumes = new float[state.PositionerAudioSources.Length];
+            for (int i = 0; i < state.PositionerAudioSources.Length; i++)
+                state.PositionerAudioVolumes[i] = state.PositionerAudioSources[i] != null
+                    ? state.PositionerAudioSources[i].volume
+                    : 0f;
+        }
+
+        private static void SetEnabled(Collider[] colliders, bool enabled)
+        {
+            if (colliders == null) return;
+            for (int i = 0; i < colliders.Length; i++)
+                if (colliders[i] != null)
+                    colliders[i].enabled = enabled;
+        }
+
+        private static void SetEnabled(Renderer[] renderers, bool enabled)
+        {
+            if (renderers == null) return;
+            for (int i = 0; i < renderers.Length; i++)
+                if (renderers[i] != null)
+                    renderers[i].enabled = enabled;
+        }
+
+        private static void RestoreEnabled(Collider[] colliders, bool[] states)
+        {
+            if (colliders == null || states == null) return;
+            for (int i = 0; i < colliders.Length && i < states.Length; i++)
+                if (colliders[i] != null)
+                    colliders[i].enabled = states[i];
+        }
+
+        private static void RestoreEnabled(Renderer[] renderers, bool[] states)
+        {
+            if (renderers == null || states == null) return;
+            for (int i = 0; i < renderers.Length && i < states.Length; i++)
+                if (renderers[i] != null)
+                    renderers[i].enabled = states[i];
         }
 
         public static void SendPlayerToBench(Player player, Vector3 bench)
@@ -489,6 +1018,8 @@ namespace PuckBaseball
         private static void TeleportToBench(Player player, Vector3 bench)
         {
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
+            PositionManager.ApplyCurrentRoleForHalf(player);
+            EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
@@ -503,6 +1034,7 @@ namespace PuckBaseball
 
         private static void Teleport(Player player, Vector3 pos)
         {
+            EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
@@ -510,6 +1042,19 @@ namespace PuckBaseball
             }
             else
                 player.Server_RespawnCharacter(pos, Quaternion.identity, player.Role.Value);
+        }
+
+        private static void EnsureStickSpawned(Player player)
+        {
+            if (player?.PlayerBody == null) return;
+            if (player.Stick != null && player.Stick.NetworkObject != null && player.Stick.NetworkObject.IsSpawned)
+                return;
+            if (player.StickPositioner == null) return;
+
+            Vector3 stickPos = player.StickPositioner.RaycastOriginPosition;
+            Quaternion stickRot = Quaternion.LookRotation(player.PlayerBody.transform.right, Vector3.up);
+            player.Server_SpawnStick(stickPos, stickRot, player.Role.Value);
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: restored stick for {player.Username.Value}");
         }
 
         private static void PreparePlayerBodyForTeleport(PlayerBodyV2 body)
@@ -581,6 +1126,11 @@ namespace PuckBaseball
             botBatterIndex  = 0;
             pendingAdvance  = false;
             pendingRetire   = false;
+            stickTossWatchActive = false;
+            stickTossWatchClientId = ulong.MaxValue;
+            sticklessRunners.Clear();
+            tossedStickStates.Clear();
+            clientTossedStickStates.Clear();
         }
     }
 }
