@@ -1,3 +1,4 @@
+using Unity.Netcode;
 using UnityEngine;
 
 namespace PuckBaseball
@@ -10,9 +11,9 @@ namespace PuckBaseball
         {
             try
             {
-                var uiChat = Object.FindObjectOfType<UIChat>();
-                if (uiChat != null)
-                    uiChat.Server_SendSystemChatMessage(message);
+                var chatManager = NetworkBehaviourSingleton<ChatManager>.Instance;
+                if (chatManager != null)
+                    chatManager.Server_BroadcastChatMessage(message);
                 else
                     Debug.Log($"[{Plugin.MOD_NAME}] [chat] {message}");
             }

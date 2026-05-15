@@ -175,7 +175,7 @@ namespace PuckBaseball
         private static DiagnosticResult CheckCatcherRoles()
         {
             var ctx = new DiagnosticContext("catcher_roles");
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null)
             {
                 ctx.Require(false, "PlayerManager missing");
@@ -187,13 +187,13 @@ namespace PuckBaseball
             foreach (var player in pm.GetPlayers())
             {
                 if (player == null) continue;
-                if (player.Team.Value != PlayerTeam.Blue && player.Team.Value != PlayerTeam.Red) continue;
+                if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) continue;
                 if (PositionManager.GetPositionForPlayer(player) != BaseballPosition.Catcher) continue;
 
                 catchers++;
-                PlayerRole expected = PositionManager.GetRoleForPosition(BaseballPosition.Catcher, player.Team.Value);
-                ctx.Require(player.Role.Value == expected,
-                    $"{player.Username.Value} catcher role={player.Role.Value}, expected {expected} (phase={phase}, team={player.Team.Value}, fielding={InningManager.FieldingTeam})");
+                PlayerRole expected = PositionManager.GetRoleForPosition(BaseballPosition.Catcher, player.Team);
+                ctx.Require(player.Role == expected,
+                    $"{player.Username.Value} catcher role={player.Role}, expected {expected} (phase={phase}, team={player.Team}, fielding={InningManager.FieldingTeam})");
             }
 
             ctx.Note($"catchers={catchers}");
@@ -226,7 +226,7 @@ namespace PuckBaseball
                 return ctx.ToResult();
             }
 
-            Player batter = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(batterId);
+            Player batter = PlayerManager.Instance?.GetPlayerByClientId(batterId);
             if (batter == null)
             {
                 ctx.Require(false, $"bot batter {batterId} not found");
@@ -369,16 +369,16 @@ namespace PuckBaseball
 
         private static int CountRealPlayers()
         {
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return 0;
             return pm.GetPlayers().Count(p => p != null
                                            && !DebugCommandHandler.IsFakeClientId(p.OwnerClientId)
-                                           && (p.Team.Value == PlayerTeam.Blue || p.Team.Value == PlayerTeam.Red));
+                                           && (p.Team == PlayerTeam.Blue || p.Team == PlayerTeam.Red));
         }
 
         private static int CountFakePlayers()
         {
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return 0;
             return pm.GetPlayers().Count(p => p != null && DebugCommandHandler.IsFakeClientId(p.OwnerClientId));
         }

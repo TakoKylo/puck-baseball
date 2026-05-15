@@ -252,8 +252,8 @@ namespace PuckBaseball
         {
             if (stick?.Player != null) return stick.Player;
 
-            var body = collision.collider?.GetComponentInParent<PlayerBodyV2>()
-                ?? collision.gameObject?.GetComponentInParent<PlayerBodyV2>();
+            var body = collision.collider?.GetComponentInParent<PlayerBody>()
+                ?? collision.gameObject?.GetComponentInParent<PlayerBody>();
             return body?.Player;
         }
 
@@ -268,12 +268,12 @@ namespace PuckBaseball
         {
             Player player = GetOtherPlayer(collision, stick);
             if (player == null) return false;
-            if (player.Team.Value != InningManager.FieldingTeam) return false;
+            if (player.Team != InningManager.FieldingTeam) return false;
 
             if (PositionManager.GetPositionForPlayer(player) == BaseballPosition.Catcher)
                 return true;
 
-            if (player.Role.Value == PlayerRole.Goalie)
+            if (player.Role == PlayerRole.Goalie)
                 return true;
 
             string username = player.Username.Value.ToString();

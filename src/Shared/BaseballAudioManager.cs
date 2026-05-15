@@ -96,12 +96,12 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
-                MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                    "Event_Server_OnSynchronizeComplete", OnServerSynchronizeComplete);
-                MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                    "Event_Client_OnClientStarted", OnClientStarted);
+                EventManager.AddEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                EventManager.AddEventListener(
+                    "Event_Server_OnClientSceneSynchronizeComplete", OnServerSynchronizeComplete);
+                EventManager.AddEventListener(
+                    "Event_OnClientStarted", OnClientStarted);
             }
             catch (Exception ex)
             {
@@ -118,12 +118,12 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_Server_OnSynchronizeComplete", OnServerSynchronizeComplete);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_Client_OnClientStarted", OnClientStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Server_OnClientSceneSynchronizeComplete", OnServerSynchronizeComplete);
+                EventManager.RemoveEventListener(
+                    "Event_OnClientStarted", OnClientStarted);
             }
             catch { }
 
@@ -274,8 +274,7 @@ namespace PuckBaseball
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
-            if (!message.TryGetValue("newGamePhase", out var newPhaseObj)) return;
-            if (!(newPhaseObj is GamePhase newPhase)) return;
+            if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
 
             if (newPhase == GamePhase.Warmup)
             {

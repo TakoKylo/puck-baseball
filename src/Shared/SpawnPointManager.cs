@@ -118,9 +118,9 @@ namespace PuckBaseball
             UnityEngine.Object.DontDestroyOnLoad(go);
             driver = go.AddComponent<SpawnPointDriver>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener("Event_OnLevelStarted", OnLevelStarted);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener("Event_OnLevelSpawned", OnLevelSpawned);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener("Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            EventManager.AddEventListener("Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            EventManager.AddEventListener("Event_Everyone_OnLevelSpawned", OnLevelSpawned);
+            EventManager.AddEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager initialized");
@@ -132,9 +132,9 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener("Event_OnLevelStarted", OnLevelStarted);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener("Event_OnLevelSpawned", OnLevelSpawned);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener("Event_OnGamePhaseChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener("Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                EventManager.RemoveEventListener("Event_Everyone_OnLevelSpawned", OnLevelSpawned);
+                EventManager.RemoveEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
             }
             catch { }
 
@@ -165,21 +165,13 @@ namespace PuckBaseball
         // so no events fire and Puck's EventDependencyTrigger is not disturbed.
         private static void ExpandPositionSlotsToNine()
         {
-            // Dedicated server: no UI to show circles on, and any NetworkBehaviour creation
-            // triggers ScenePlacedObjects hash conflicts that break NGO. Skip entirely.
-            if (NetworkManager.Singleton?.IsServer == true && NetworkManager.Singleton.IsClient == false)
-                return;
-
-            var pm = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
-            if (pm == null) return;
-
-            ExpandTeamSlots(pm, PlayerTeam.Blue, "bluePositions");
-            ExpandTeamSlots(pm, PlayerTeam.Red, "redPositions");
+            // B323 removed PlayerPositionManager and its mutable team lists. Keep the
+            // existing scene slots authoritative and let the baseball claim system
+            // cover positions that do not have native Puck slots.
         }
 
-        private static void ExpandTeamSlots(PlayerPositionManager pm, PlayerTeam team, string fieldName)
+        private static void ExpandTeamSlots(List<PlayerPosition> slots, PlayerTeam team)
         {
-            var slots = Traverse.Create(pm).Field(fieldName).GetValue<List<PlayerPosition>>();
             if (slots == null || slots.Count == 0 || slots.Count >= 9) return;
 
             int needed = 9 - slots.Count;
@@ -256,8 +248,7 @@ namespace PuckBaseball
 
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
         {
-            var newPhase = (GamePhase)message["newGamePhase"];
-            var oldPhase = (GamePhase)message["oldGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(message, out var oldPhase, out var newPhase)) return;
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: phase {oldPhase} -> {newPhase}");
 
             if (newPhase == GamePhase.Warmup)
@@ -369,7 +360,7 @@ namespace PuckBaseball
 
             try
             {
-                var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var playerManager = PlayerManager.Instance;
                 if (playerManager == null)
                 {
                     Debug.LogWarning($"[{Plugin.MOD_NAME}] SpawnPointManager: PlayerManager not found");
@@ -379,7 +370,7 @@ namespace PuckBaseball
                 foreach (var player in playerManager.GetPlayers())
                 {
                     if (player == null) continue;
-                    if (player.Team.Value != PlayerTeam.Blue && player.Team.Value != PlayerTeam.Red) continue;
+                    if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) continue;
 
                     PositionManager.ApplyCurrentRoleForHalf(player);
 
@@ -399,7 +390,7 @@ namespace PuckBaseball
                     }
                     else
                     {
-                        player.Server_RespawnCharacter(spawnPos, spawnRot, player.Role.Value);
+                        PuckApiCompat.RespawnCharacter(player, spawnPos, spawnRot, player.Role);
                         Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: respawned {player.Username.Value} at {spawnPos}");
                     }
                 }
@@ -416,7 +407,7 @@ namespace PuckBaseball
 
             try
             {
-                var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var playerManager = PlayerManager.Instance;
                 if (playerManager == null)
                 {
                     Debug.LogWarning($"[{Plugin.MOD_NAME}] SpawnPointManager: PlayerManager not found");
@@ -426,7 +417,7 @@ namespace PuckBaseball
                 var fieldingTeam = InningManager.FieldingTeam;
                 foreach (var player in playerManager.GetPlayers())
                 {
-                    if (player == null || player.Team.Value != fieldingTeam) continue;
+                    if (player == null || player.Team != fieldingTeam) continue;
 
                     PositionManager.ApplyCurrentRoleForHalf(player);
 
@@ -446,7 +437,7 @@ namespace PuckBaseball
                     }
                     else
                     {
-                        player.Server_RespawnCharacter(spawnPos, spawnRot, player.Role.Value);
+                        PuckApiCompat.RespawnCharacter(player, spawnPos, spawnRot, player.Role);
                         Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: respawned fielder {player.Username.Value} at {spawnPos}");
                     }
                 }
@@ -467,46 +458,13 @@ namespace PuckBaseball
 
         public static void RepositionSelectionCameras()
         {
-            try
-            {
-                var lm = NetworkBehaviourSingleton<LevelManager>.Instance;
-                if (lm == null) return;
-
-                var blueCam  = Traverse.Create(lm).Field("bluePositionSelectionCamera").GetValue<BaseCamera>();
-                var redCam   = Traverse.Create(lm).Field("redPositionSelectionCamera").GetValue<BaseCamera>();
-
-                Quaternion rot = Quaternion.LookRotation((SelectionCamLookAt - SelectionCamPos).normalized);
-
-                if (blueCam != null)
-                {
-                    blueCam.transform.position = SelectionCamPos;
-                    blueCam.transform.rotation = rot;
-                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: repositioned blue selection camera");
-                }
-                if (redCam != null)
-                {
-                    redCam.transform.position = SelectionCamPos;
-                    redCam.transform.rotation = rot;
-                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: repositioned red selection camera");
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[{Plugin.MOD_NAME}] SpawnPointManager: camera reposition error: {ex.Message}");
-            }
+            // B323 no longer exposes the old LevelManager selection-camera fields.
         }
 
         public static void MovePlayerPositions()
         {
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
-                if (pm == null)
-                {
-                    Debug.LogWarning($"[{Plugin.MOD_NAME}] SpawnPointManager: PlayerPositionManager not found");
-                    return;
-                }
-
                 // Flatten all 9 baseball spawn positions in order
                 var order = new[]
                 {
@@ -517,8 +475,8 @@ namespace PuckBaseball
                     BaseballPosition.RightField,
                 };
 
-                MoveSlots(pm.RedPositions,  order, "Red");
-                MoveSlots(pm.BluePositions, order, "Blue");
+                MoveSlots(PuckApiCompat.GetPlayerPositions(PlayerTeam.Red),  order, "Red");
+                MoveSlots(PuckApiCompat.GetPlayerPositions(PlayerTeam.Blue), order, "Blue");
             }
             catch (Exception ex)
             {
@@ -578,26 +536,6 @@ namespace PuckBaseball
             catch (Exception ex)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] SpawnCharacter patch error: {ex.Message}");
-            }
-        }
-
-        [HarmonyPatch(typeof(Player), nameof(Player.Server_RespawnCharacter))]
-        [HarmonyPrefix]
-        public static void Server_RespawnCharacter_Prefix(Player __instance, ref Vector3 position, ref Quaternion rotation, PlayerRole role)
-        {
-            try
-            {
-                Vector3 custom = SpawnPointManager.GetSpawnPositionForPlayer(__instance);
-                if (custom != Vector3.zero)
-                {
-                    Debug.Log($"[{Plugin.MOD_NAME}] RespawnCharacter: overriding {__instance.Username.Value} {position} -> {custom}");
-                    position = custom;
-                    rotation = SpawnPointManager.GetSpawnRotation(custom);
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[{Plugin.MOD_NAME}] RespawnCharacter patch error: {ex.Message}");
             }
         }
 

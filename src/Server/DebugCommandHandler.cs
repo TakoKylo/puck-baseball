@@ -40,12 +40,12 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<DebugCommandHandler>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnGamePhaseChanged", OnGamePhaseChanged);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnPlayerRemoved", OnPlayerRemoved);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler initialized");
         }
@@ -56,12 +56,12 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnPlayerRemoved", OnPlayerRemoved);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
             }
             catch { }
 
@@ -92,7 +92,7 @@ namespace PuckBaseball
         private static void OnGamePhaseChanged(Dictionary<string, object> msg)
         {
             if (!NetworkManager.Singleton.IsServer) return;
-            var phase = (GamePhase)msg["newGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
 
             if (phase == GamePhase.Warmup)
             {
@@ -187,7 +187,7 @@ namespace PuckBaseball
             try
             {
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_StartGame(true, -1);
+                gm?.Server_SetGameState(GamePhase.Warmup, -1, null, null, null, null);
                 SendResponse(sender, true, "Warmup started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
@@ -198,7 +198,7 @@ namespace PuckBaseball
             try
             {
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetPhase(GamePhase.FaceOff, 3);
+                gm?.Server_SetGameState(GamePhase.FaceOff, null, 3, null, null, null);
                 SendResponse(sender, true, "Match started (FaceOff)");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
@@ -209,7 +209,7 @@ namespace PuckBaseball
             try
             {
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetPhase(GamePhase.FaceOff, 3);
+                gm?.Server_SetGameState(GamePhase.FaceOff, null, 3, null, null, null);
                 SendResponse(sender, true, "Next inning started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
@@ -285,6 +285,37 @@ namespace PuckBaseball
                         var player = playerObj.GetComponent<Player>();
 
                         PlayerRole role = PositionManager.GetRoleForPosition(pos, team);
+                        var puckSlot = FindBotPuckSlot(team, role);
+                        var puckSlotReference = puckSlot != null
+                            ? new NetworkObjectReference(puckSlot.NetworkObject)
+                            : default(NetworkObjectReference);
+                        var gameState = new PlayerGameState
+                        {
+                            Phase = PlayerPhase.PositionSelect,
+                            Team = team,
+                            Role = role,
+                        };
+                        FixedString32Bytes steamId = $"BOT_{fakeId}";
+                        FixedString32Bytes username = botName;
+
+                        // Newer Puck initializes Player network variables during pre-spawn.
+                        // Seed bot state before spawning so game-mode join handlers never
+                        // observe the bot as Team/Role None and leave it spectating.
+                        player.InitializeNetworkVariables(
+                            gameState,
+                            PuckApiCompat.DefaultCustomization(),
+                            PlayerHandedness.Right,
+                            steamId,
+                            username,
+                            90 + spawned,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0UL,
+                            puckSlotReference,
+                            false,
+                            false);
 
                         netObj.SpawnWithOwnership(fakeId, true);
                         ApplyBotNetworkValues(player, botName, team, 90 + spawned, role);
@@ -338,10 +369,9 @@ namespace PuckBaseball
                 var body = player.PlayerBody;
                 var mesh = body.PlayerMesh;
 
-                mesh.SetJersey(team, "default");
+                mesh.SetJerseyID(player.GetPlayerJerseyID(), team);
                 mesh.SetNumber(player.Number.Value.ToString());
                 mesh.SetUsername(player.Username.Value.ToString());
-                mesh.SetRole(role);
 
                 body.Rigidbody.isKinematic   = false;
                 body.Rigidbody.constraints   = RigidbodyConstraints.None;
@@ -366,7 +396,7 @@ namespace PuckBaseball
             var playersToClear = new HashSet<Player>(fakePlayers.Where(p => p != null));
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var pm = PlayerManager.Instance;
                 if (pm != null)
                 {
                     foreach (var player in pm.GetPlayers())
@@ -399,12 +429,12 @@ namespace PuckBaseball
         {
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var pm = PlayerManager.Instance;
                 if (pm == null) return 0;
                 return pm.GetPlayers()
                     .Count(p => p != null
                              && !IsFakeClientId(p.OwnerClientId)
-                             && (p.Team.Value == PlayerTeam.Blue || p.Team.Value == PlayerTeam.Red));
+                             && (p.Team == PlayerTeam.Blue || p.Team == PlayerTeam.Red));
             }
             catch
             {
@@ -415,41 +445,34 @@ namespace PuckBaseball
         public static bool IsFakePlayer(Player player) => fakePlayers.Contains(player);
         public static bool IsFakeClientId(ulong id)    => id >= 8888888UL && id < 8888888UL + 1000;
 
+        private static PlayerPosition FindBotPuckSlot(PlayerTeam team, PlayerRole role)
+        {
+            var slots = PuckApiCompat.GetPlayerPositions(team);
+            if (slots == null) return null;
+
+            var slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed && s.Role == role);
+            if (slot == null && role == PlayerRole.Attacker)
+                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed && s.Role != PlayerRole.Goalie);
+            if (slot == null)
+                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed);
+            if (slot == null)
+                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && s.Role == role);
+            if (slot == null && role == PlayerRole.Attacker)
+                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && s.Role != PlayerRole.Goalie);
+            if (slot == null)
+                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null);
+
+            return slot;
+        }
+
         private static void ApplyBotNetworkValues(Player player, string username, PlayerTeam team, int number, PlayerRole role = PlayerRole.Attacker)
         {
             if (player == null) return;
 
             player.Username.Value = username;
-            player.Team.Value     = team;
-            player.Number.Value   = number;
-            player.Role.Value     = role;
-
-            player.VisorAttackerBlueSkin.Value = new FixedString32Bytes("visor_default_attacker");
-            player.VisorAttackerRedSkin.Value  = new FixedString32Bytes("visor_default_attacker");
-            player.JerseyAttackerBlueSkin.Value = new FixedString32Bytes("default");
-            player.JerseyAttackerRedSkin.Value  = new FixedString32Bytes("default");
-            player.StickAttackerBlueSkin.Value = new FixedString32Bytes("classic_attacker");
-            player.StickAttackerRedSkin.Value  = new FixedString32Bytes("classic_attacker");
-            player.StickShaftAttackerBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
-            player.StickShaftAttackerRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
-            player.StickBladeAttackerBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
-            player.StickBladeAttackerRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
-            player.Mustache.Value = new FixedString32Bytes("none");
-            player.Beard.Value    = new FixedString32Bytes("none");
-
-            if (role == PlayerRole.Goalie)
-            {
-                player.VisorGoalieBlueSkin.Value = new FixedString32Bytes("visor_default_attacker");
-                player.VisorGoalieRedSkin.Value  = new FixedString32Bytes("visor_default_attacker");
-                player.JerseyGoalieBlueSkin.Value = new FixedString32Bytes("default");
-                player.JerseyGoalieRedSkin.Value  = new FixedString32Bytes("default");
-                player.StickGoalieBlueSkin.Value = new FixedString32Bytes("classic_goalie");
-                player.StickGoalieRedSkin.Value  = new FixedString32Bytes("classic_goalie");
-                player.StickShaftGoalieBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
-                player.StickShaftGoalieRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
-                player.StickBladeGoalieBlueTapeSkin.Value = new FixedString32Bytes("gray_cloth");
-                player.StickBladeGoalieRedTapeSkin.Value  = new FixedString32Bytes("gray_cloth");
-            }
+            player.Number.Value = number;
+            player.CustomizationState.Value = PuckApiCompat.DefaultCustomization();
+            PuckApiCompat.SetPlayerGameState(player, null, team, role);
         }
     }
 
@@ -461,7 +484,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
-            var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = PlayerManager.Instance;
             if (playerManager == null) return;
 
             int realPlayers = playerManager.GetPlayers(false)

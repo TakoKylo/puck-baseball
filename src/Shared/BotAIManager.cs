@@ -10,7 +10,7 @@ namespace PuckBaseball
     //             bot stick through a timed swing path so contact comes from physics.
     //
     // Runner AI:  after a fair hit or walk, feeds fake-client movement inputs
-    //             through PlayerBodyV2/Movement so sprint, stamina, turning,
+    //             through PlayerBody/Movement so sprint, stamina, turning,
     //             drag, skate traction, and base touching stay on the normal path.
     public class BotAIManager : MonoBehaviour
     {
@@ -64,6 +64,16 @@ namespace PuckBaseball
         private const float BOT_FIELDING_STICK_SPEED = 28f;
         private const float BOT_FIELDING_BACKUP_DIST = 1.0f;
         private const float BOT_FIELDING_FOLLOW_THROUGH_DIST = 1.7f;
+        private const float BOT_FIELDER_GROUND_LEAD_SECONDS = 0.55f;
+        private const float BOT_FIELDER_FLY_MAX_PREDICT_SECONDS = 3.2f;
+        private const float BOT_FIELDER_THROW_AIM_HEIGHT = 0.45f;
+        private const float BOT_FIELDER_THROW_MIN_SPEED = 24f;
+        private const float BOT_FIELDER_THROW_MAX_SPEED = 38f;
+        private const float BOT_FIELDER_THROW_SPIN = 22f;
+        private const float BOT_FIELDER_COVER_RESELECT_SECONDS = 0.75f;
+        private const float BOT_FIELDER_COVER_ARRIVE_DIST = 1.8f;
+        private const float BOT_FIELDER_DEEP_BALL_DIST = 38f;
+        private const float BOT_FIELDER_AIRBORNE_Y = 0.85f;
         private static readonly Vector3 BotSwingContactPlane = new Vector3(-0.474f, 1.2f, 0.540f);
         private static readonly Vector3 BotDefaultContactPoint = new Vector3(-0.474f, 1.15f, 0.540f);
         private static readonly Vector3 PitchToPlateDir =
@@ -74,7 +84,9 @@ namespace PuckBaseball
         private static float prePitchTimer  = 0f;
         private static float pitcherHitProtectUntil = -1f;
         private static ulong activeBotFielderId = ulong.MaxValue;
+        private static ulong activeCoverFielderId = ulong.MaxValue;
         private static float nextFielderSelectTime = 0f;
+        private static float nextCoverSelectTime = 0f;
         private        float lockTimer      = 0f;
         private static BotSwingState activeBotSwing = null;
         private static BotFieldingState activeBotFielding = null;
@@ -114,6 +126,19 @@ namespace PuckBaseball
             public Vector3 FinishBlade;
             public float Elapsed;
             public bool RegisteredTouch;
+            public bool ThrowApplied;
+            public BotDefensivePlay PlannedPlay;
+        }
+
+        private struct BotDefensivePlay
+        {
+            public bool HasTarget;
+            public Vector3 Target;
+            public int BaseIndex;
+            public ulong RunnerId;
+            public string Reason;
+            public float Score;
+            public bool IsForce;
         }
 
         private static BotAIManager instance;
@@ -129,8 +154,8 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BotAIManager>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnGamePhaseChanged", OnPhaseChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager initialized");
@@ -142,8 +167,8 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnPhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
             }
             catch { }
 
@@ -164,7 +189,7 @@ namespace PuckBaseball
 
         private static void OnPhaseChanged(Dictionary<string, object> msg)
         {
-            var phase = (GamePhase)msg["newGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
             if (phase == GamePhase.FaceOff || phase == GamePhase.Warmup)
             {
                 ClearAllRunnerMovement();
@@ -270,7 +295,9 @@ namespace PuckBaseball
 
             fielderBotsWithInput.Clear();
             activeBotFielderId = ulong.MaxValue;
+            activeCoverFielderId = ulong.MaxValue;
             nextFielderSelectTime = 0f;
+            nextCoverSelectTime = 0f;
         }
 
         private void Update()
@@ -315,7 +342,7 @@ namespace PuckBaseball
         {
             if (!IsMatchActive()) return; // don't freeze anyone during warmup/position select
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             // Ball is "active" during a foul arc OR during InPlay state
@@ -332,13 +359,13 @@ namespace PuckBaseball
                 bool isRunner  = BaseRunnerTracker.IsLiveRunner(player.OwnerClientId);
                 bool isBatter  = player.OwnerClientId == batterId;
                 bool isBotBatter = isBatter && DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
-                bool isFielder = player.Team.Value == InningManager.FieldingTeam;
+                bool isFielder = player.Team == InningManager.FieldingTeam;
                 bool isHumanPitcher = player.OwnerClientId == pitcherId
                                    && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
                 bool isProtectedPitcher = player.OwnerClientId == pitcherId
                                        && DebugCommandHandler.IsFakeClientId(player.OwnerClientId)
                                        && IsPitcherHitProtected();
-                bool isBench   = player.Team.Value == InningManager.BattingTeam
+                bool isBench   = player.Team == InningManager.BattingTeam
                                && !isBatter && !isRunner;
 
                 bool shouldLock;
@@ -472,14 +499,17 @@ namespace PuckBaseball
                 return;
             }
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             Vector3 target = PredictFielderBallTarget(ball);
+            BotDefensivePlay projectedPlay = PlanDefensivePlay(ball.transform.position);
             if (Time.time >= nextFielderSelectTime || !IsEligibleBotFielder(pm.GetPlayerByClientId(activeBotFielderId)))
             {
                 ulong previous = activeBotFielderId;
-                activeBotFielderId = SelectNearestBotFielder(pm, target);
+                activeBotFielderId = SelectBestBotFielder(pm, ball, target, activeCoverFielderId);
+                if (activeBotFielderId == ulong.MaxValue && activeCoverFielderId != ulong.MaxValue)
+                    activeBotFielderId = SelectBestBotFielder(pm, ball, target, ulong.MaxValue);
                 nextFielderSelectTime = Time.time + BOT_FIELDER_RESELECT_SECONDS;
 
                 if (previous != activeBotFielderId && previous != ulong.MaxValue)
@@ -494,6 +524,8 @@ namespace PuckBaseball
                 ClearAllFielderMovement();
                 return;
             }
+
+            UpdateBaseCover(pm, projectedPlay, activeBotFielderId);
 
             Player fielder = pm.GetPlayerByClientId(activeBotFielderId);
             if (!IsEligibleBotFielder(fielder))
@@ -519,19 +551,160 @@ namespace PuckBaseball
         private static Vector3 PredictFielderBallTarget(Puck ball)
         {
             Vector3 pos = ball.transform.position;
-            Vector3 lead = Vector3.zero;
-            if (ball.Rigidbody != null)
+            Rigidbody rb = ball.Rigidbody;
+            if (rb == null) return pos;
+
+            Vector3 velocity = rb.linearVelocity;
+            Vector3 horizontalVelocity = new Vector3(velocity.x, 0f, velocity.z);
+            bool airborne = pos.y > BOT_FIELDER_AIRBORNE_Y || velocity.y > 1.5f;
+
+            if (airborne && TryPredictLandingTime(pos, velocity, out float landingTime))
             {
-                lead = ball.Rigidbody.linearVelocity * BOT_FIELDER_BALL_LEAD_SECONDS;
-                lead.y = 0f;
-                if (lead.magnitude > BOT_FIELDER_MAX_LEAD_DIST)
-                    lead = lead.normalized * BOT_FIELDER_MAX_LEAD_DIST;
+                landingTime = Mathf.Min(landingTime, BOT_FIELDER_FLY_MAX_PREDICT_SECONDS);
+                Vector3 landing = pos + horizontalVelocity * landingTime;
+                landing.y = 0.15f;
+                return landing;
             }
 
+            Vector3 lead = horizontalVelocity * BOT_FIELDER_GROUND_LEAD_SECONDS;
+            if (lead.magnitude > BOT_FIELDER_MAX_LEAD_DIST)
+                lead = lead.normalized * BOT_FIELDER_MAX_LEAD_DIST;
             return pos + lead;
         }
 
-        private static ulong SelectNearestBotFielder(PlayerManager pm, Vector3 target)
+        private static bool TryPredictLandingTime(Vector3 pos, Vector3 velocity, out float time)
+        {
+            time = 0f;
+            float groundY = 0.25f;
+            float a = 0.5f * Physics.gravity.y;
+            float b = velocity.y;
+            float c = pos.y - groundY;
+
+            float discriminant = b * b - 4f * a * c;
+            if (Mathf.Abs(a) < 0.001f || discriminant < 0f)
+                return false;
+
+            float sqrt = Mathf.Sqrt(discriminant);
+            float t1 = (-b + sqrt) / (2f * a);
+            float t2 = (-b - sqrt) / (2f * a);
+            float candidate = float.MaxValue;
+            if (t1 > 0.05f) candidate = Mathf.Min(candidate, t1);
+            if (t2 > 0.05f) candidate = Mathf.Min(candidate, t2);
+            if (candidate == float.MaxValue) return false;
+
+            time = candidate;
+            return true;
+        }
+
+        private static ulong SelectBestBotFielder(PlayerManager pm, Puck ball, Vector3 target, ulong excludedId)
+        {
+            ulong bestId = ulong.MaxValue;
+            float bestScore = float.MaxValue;
+            bool ballLooksDeep = IsDeepBall(target);
+            bool ballLooksAirborne = ball != null
+                && (ball.transform.position.y > BOT_FIELDER_AIRBORNE_Y
+                    || (ball.Rigidbody != null && ball.Rigidbody.linearVelocity.y > 1.5f));
+
+            foreach (var player in pm.GetPlayers())
+            {
+                if (!IsEligibleBotFielder(player)) continue;
+                if (player.OwnerClientId == excludedId) continue;
+
+                Vector3 delta = player.PlayerBody.transform.position - target;
+                delta.y = 0f;
+                float dist = delta.magnitude;
+                float score = dist;
+
+                BaseballPosition pos = PositionManager.GetPositionForPlayer(player);
+                bool outfielder = IsOutfieldPosition(pos);
+                bool infielder = IsInfieldPosition(pos);
+                if ((ballLooksDeep || ballLooksAirborne) && outfielder) score -= 8f;
+                if (!ballLooksDeep && !ballLooksAirborne && infielder) score -= 5f;
+                if (ballLooksDeep && infielder) score += 10f;
+                if (!ballLooksDeep && outfielder) score += 6f;
+
+                if (player.OwnerClientId == GetFieldingTeamPitcher().GetValueOrDefault(ulong.MaxValue))
+                    score += 2f;
+
+                if (score >= bestScore) continue;
+
+                bestScore = score;
+                bestId = player.OwnerClientId;
+            }
+
+            return bestId;
+        }
+
+        private static bool IsDeepBall(Vector3 target)
+        {
+            Vector3 delta = target - PosHome;
+            delta.y = 0f;
+            return delta.magnitude >= BOT_FIELDER_DEEP_BALL_DIST;
+        }
+
+        private static bool IsOutfieldPosition(BaseballPosition pos)
+        {
+            return pos == BaseballPosition.LeftField
+                || pos == BaseballPosition.CenterField
+                || pos == BaseballPosition.RightField;
+        }
+
+        private static bool IsInfieldPosition(BaseballPosition pos)
+        {
+            return pos == BaseballPosition.Pitcher
+                || pos == BaseballPosition.FirstBase
+                || pos == BaseballPosition.SecondBase
+                || pos == BaseballPosition.Shortstop
+                || pos == BaseballPosition.ThirdBase;
+        }
+
+        private static void UpdateBaseCover(PlayerManager pm, BotDefensivePlay play, ulong primaryFielderId)
+        {
+            if (!play.HasTarget || !play.IsForce)
+            {
+                ClearCoverFielder();
+                return;
+            }
+
+            if (activeCoverFielderId == primaryFielderId)
+                ClearCoverFielder();
+
+            Player cover = pm.GetPlayerByClientId(activeCoverFielderId);
+            if (Time.time >= nextCoverSelectTime || !IsEligibleBotFielder(cover))
+            {
+                ulong previous = activeCoverFielderId;
+                activeCoverFielderId = SelectCoverFielder(pm, play.Target, primaryFielderId);
+                nextCoverSelectTime = Time.time + BOT_FIELDER_COVER_RESELECT_SECONDS;
+
+                if (previous != activeCoverFielderId && previous != ulong.MaxValue)
+                {
+                    ClearRunnerInput(previous, stop: false);
+                    fielderBotsWithInput.Remove(previous);
+                }
+            }
+
+            if (activeCoverFielderId == ulong.MaxValue)
+                return;
+
+            cover = pm.GetPlayerByClientId(activeCoverFielderId);
+            if (!IsEligibleBotFielder(cover))
+            {
+                ClearCoverFielder();
+                return;
+            }
+
+            Vector3 target = play.Target;
+            target.y = cover.PlayerBody.transform.position.y;
+            float dist = Vector3.Distance(cover.PlayerBody.transform.position, target);
+            fielderBotsWithInput.Add(cover.OwnerClientId);
+
+            if (dist <= BOT_FIELDER_COVER_ARRIVE_DIST)
+                ClearRunnerInput(cover, stop: true);
+            else
+                ApplyRunnerInput(cover, target, dist);
+        }
+
+        private static ulong SelectCoverFielder(PlayerManager pm, Vector3 target, ulong primaryFielderId)
         {
             ulong bestId = ulong.MaxValue;
             float bestDistSq = float.MaxValue;
@@ -539,6 +712,7 @@ namespace PuckBaseball
             foreach (var player in pm.GetPlayers())
             {
                 if (!IsEligibleBotFielder(player)) continue;
+                if (player.OwnerClientId == primaryFielderId) continue;
 
                 Vector3 delta = player.PlayerBody.transform.position - target;
                 delta.y = 0f;
@@ -552,11 +726,103 @@ namespace PuckBaseball
             return bestId;
         }
 
+        private static void ClearCoverFielder()
+        {
+            if (activeCoverFielderId != ulong.MaxValue)
+            {
+                ClearRunnerInput(activeCoverFielderId, stop: false);
+                fielderBotsWithInput.Remove(activeCoverFielderId);
+            }
+
+            activeCoverFielderId = ulong.MaxValue;
+            nextCoverSelectTime = 0f;
+        }
+
+        private static BotDefensivePlay PlanDefensivePlay(Vector3 ballPos)
+        {
+            BotDefensivePlay best = default;
+            var pm = PlayerManager.Instance;
+            if (pm == null) return best;
+
+            foreach (var kvp in BaseRunnerTracker.GetForcedRunners())
+            {
+                ulong runnerId = kvp.Key;
+                int targetBase = kvp.Value;
+                Player runner = pm.GetPlayerByClientId(runnerId);
+                if (runner?.PlayerBody == null) continue;
+
+                Vector3 target = BaseRunnerTracker.GetBasePosition(targetBase);
+                Vector3 runnerPos = runner.PlayerBody.transform.position;
+                float runnerDist = Vector3.Distance(runnerPos, target);
+                float throwDist = Vector3.Distance(ballPos, target);
+                float basePriority = targetBase switch
+                {
+                    0 => 120f,
+                    3 => 105f,
+                    2 => 95f,
+                    1 => 85f,
+                    _ => 70f
+                };
+                float score = basePriority + Mathf.Clamp(24f - runnerDist, 0f, 24f) - throwDist * 0.12f;
+
+                if (best.HasTarget && score <= best.Score) continue;
+                best = new BotDefensivePlay
+                {
+                    HasTarget = true,
+                    Target = target,
+                    BaseIndex = targetBase,
+                    RunnerId = runnerId,
+                    Reason = $"force {BaseRunnerTracker.GetBaseName(targetBase)}",
+                    Score = score,
+                    IsForce = true
+                };
+            }
+
+            if (best.HasTarget)
+                return best;
+
+            foreach (ulong runnerId in BaseRunnerTracker.GetLiveRunners())
+            {
+                if (BaseRunnerTracker.TryGetForcedBase(runnerId, out _)) continue;
+                if (!BaseRunnerTracker.TryGetRunnerLastBase(runnerId, out int lastBase)) continue;
+
+                Player runner = pm.GetPlayerByClientId(runnerId);
+                if (runner?.PlayerBody == null) continue;
+
+                Vector3 runnerPos = runner.PlayerBody.transform.position;
+                Vector3 safeBase = BaseRunnerTracker.GetBasePosition(lastBase);
+                float distFromSafeBase = Vector3.Distance(runnerPos, safeBase);
+                if (distFromSafeBase <= BOT_FIELDER_COVER_ARRIVE_DIST) continue;
+
+                Vector3 target = runnerPos;
+                if (runner.PlayerBody.Rigidbody != null)
+                    target += runner.PlayerBody.Rigidbody.linearVelocity * 0.35f;
+                target.y = 0.45f;
+
+                float throwDist = Vector3.Distance(ballPos, target);
+                float score = 55f + Mathf.Clamp(distFromSafeBase * 5f, 0f, 35f) - throwDist * 0.15f;
+                if (best.HasTarget && score <= best.Score) continue;
+
+                best = new BotDefensivePlay
+                {
+                    HasTarget = true,
+                    Target = target,
+                    BaseIndex = -1,
+                    RunnerId = runnerId,
+                    Reason = $"tag {runner.Username.Value}",
+                    Score = score,
+                    IsForce = false
+                };
+            }
+
+            return best;
+        }
+
         private static bool IsEligibleBotFielder(Player player)
         {
             if (player?.PlayerBody == null || player.PlayerInput == null) return false;
             if (!DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) return false;
-            if (player.Team.Value != InningManager.FieldingTeam) return false;
+            if (player.Team != InningManager.FieldingTeam) return false;
             if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
             if (BatterManager.CurrentBatterClientId == player.OwnerClientId) return false;
             if (PitchRecorder.IsPlaying && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId) return false;
@@ -596,7 +862,9 @@ namespace PuckBaseball
                 BallPoint = ballPoint,
                 FinishBlade = ballPoint + pushDir * BOT_FIELDING_FOLLOW_THROUGH_DIST,
                 Elapsed = 0f,
-                RegisteredTouch = false
+                RegisteredTouch = false,
+                ThrowApplied = false,
+                PlannedPlay = default
             };
 
             ClearRunnerInput(fielder, stop: true);
@@ -652,25 +920,71 @@ namespace PuckBaseball
                 && Vector3.Distance(state.Stick.BladeHandlePosition, state.Ball.transform.position) <= BOT_FIELDING_CONTACT_RADIUS)
             {
                 state.RegisteredTouch = true;
+                if (BallAirCatchWatcher.TryBotCatch(state.Stick, state.Ball))
+                {
+                    ClearActiveBotFielding(resetStick: true);
+                    ClearCoverFielder();
+                    nextFielderSelectTime = 0f;
+                    return;
+                }
+
+                state.PlannedPlay = PlanDefensivePlay(state.Ball.transform.position);
                 BallManager.RegisterStickControl(state.Stick, "bot-field");
                 Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {state.Fielder.Username.Value} fielded puck");
             }
 
             if (state.Elapsed >= BOT_FIELDING_DURATION)
             {
+                if (state.RegisteredTouch && !state.ThrowApplied)
+                {
+                    ExecuteBotFielderThrow(state);
+                    state.ThrowApplied = true;
+                }
+
                 ClearActiveBotFielding(resetStick: true);
                 nextFielderSelectTime = 0f;
             }
         }
 
+        private static void ExecuteBotFielderThrow(BotFieldingState state)
+        {
+            if (state?.Ball?.Rigidbody == null || state.Stick == null) return;
+            if (!state.PlannedPlay.HasTarget) return;
+
+            Rigidbody rb = state.Ball.Rigidbody;
+            Vector3 start = state.Ball.transform.position;
+            Vector3 target = state.PlannedPlay.Target;
+            Vector3 aimPoint = target + Vector3.up * BOT_FIELDER_THROW_AIM_HEIGHT;
+            Vector3 delta = aimPoint - start;
+            if (delta.sqrMagnitude < 0.01f) return;
+
+            float distance = delta.magnitude;
+            float speed = Mathf.Clamp(
+                BOT_FIELDER_THROW_MIN_SPEED + distance * 0.45f,
+                BOT_FIELDER_THROW_MIN_SPEED,
+                BOT_FIELDER_THROW_MAX_SPEED);
+            Vector3 dir = delta.normalized;
+
+            rb.isKinematic = false;
+            rb.constraints = RigidbodyConstraints.None;
+            rb.linearVelocity = dir * speed;
+            rb.angularVelocity = Vector3.Cross(Vector3.up, dir).normalized * BOT_FIELDER_THROW_SPIN;
+            BallManager.RegisterStickControl(state.Stick, "bot-throw");
+
+            string targetName = state.PlannedPlay.BaseIndex >= 0
+                ? BaseRunnerTracker.GetBaseName(state.PlannedPlay.BaseIndex)
+                : "runner";
+            Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {state.Fielder.Username.Value} throws to {targetName} ({state.PlannedPlay.Reason}) speed={speed:F1}");
+        }
+
         public static ulong? GetFieldingTeamPitcher()
         {
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return null;
             foreach (var player in pm.GetPlayers())
             {
                 if (player == null) continue;
-                if (player.Team.Value != InningManager.FieldingTeam) continue;
+                if (player.Team != InningManager.FieldingTeam) continue;
                 if (PositionManager.GetPositionForPlayer(player) == BaseballPosition.Pitcher)
                     return player.OwnerClientId;
             }
@@ -694,7 +1008,7 @@ namespace PuckBaseball
 
             swingFired = true;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             Player batter = pm?.GetPlayerByClientId(batterId);
             if (batter?.Stick?.Rigidbody == null)
             {
@@ -731,7 +1045,7 @@ namespace PuckBaseball
 
         private static Player GetPlayerByClientId(ulong clientId)
         {
-            return NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(clientId);
+            return PlayerManager.Instance?.GetPlayerByClientId(clientId);
         }
 
         private static void ClearActiveBotSwing(bool resetStick)
@@ -1019,7 +1333,7 @@ namespace PuckBaseball
             UpdateStoppingBotRunners();
             if (runningBots.Count == 0) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             var toRemove = new List<ulong>();
@@ -1067,7 +1381,7 @@ namespace PuckBaseball
         {
             if (holdingRunnerTargets.Count == 0) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             var toRemove = new List<ulong>();
@@ -1154,7 +1468,7 @@ namespace PuckBaseball
             bool sprint = moveForward
                        && dist > BOT_RUN_SPRINT_MIN_DIST
                        && absAngle < BOT_RUN_SPRINT_MAX_ANGLE_DEG
-                       && body.Stamina > BOT_RUN_SPRINT_MIN_STAMINA;
+                       && body.Stamina.Value > BOT_RUN_SPRINT_MIN_STAMINA;
             bool brake = dist < BOT_RUN_BRAKE_DIST || absAngle > BOT_RUN_FORWARD_MAX_ANGLE_DEG;
 
             input.MoveInput.ServerValue = new Vector2(turnInput, moveForward ? 1f : 0f);

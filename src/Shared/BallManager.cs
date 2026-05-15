@@ -41,10 +41,10 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BallManager>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager initialized");
@@ -56,10 +56,10 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
             }
             catch { }
 
@@ -89,7 +89,7 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
 
-            var newPhase = (GamePhase)message["newGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
             if (newPhase == GamePhase.FaceOff)
             {
                 Server_RespawnBall();
@@ -200,7 +200,7 @@ namespace PuckBaseball
             // Also despawn any extra pucks (vanilla pucks that slipped through)
             try
             {
-                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                var pm = PuckManager.Instance;
                 if (pm == null) return;
                 var pucks = pm.GetPucks(false);
                 if (pucks == null) return;
@@ -237,12 +237,12 @@ namespace PuckBaseball
             try
             {
                 player = batterId != ulong.MaxValue
-                    ? NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(batterId)
+                    ? PlayerManager.Instance?.GetPlayerByClientId(batterId)
                     : null;
             }
             catch { }
 
-            PlayerTeam team = player?.Team.Value ?? InningManager.BattingTeam;
+            PlayerTeam team = player?.Team ?? InningManager.BattingTeam;
             string playerName = player?.Username.Value.ToString() ?? "batter";
             SetPuckLastPlayedBy(batterId, team, playerName, "batter-hit", forceLog: true);
         }
@@ -255,7 +255,7 @@ namespace PuckBaseball
 
             SetPuckLastPlayedBy(
                 stick.Player.OwnerClientId,
-                stick.Player.Team.Value,
+                stick.Player.Team,
                 stick.Player.Username.Value.ToString(),
                 reason);
             return true;
@@ -268,7 +268,7 @@ namespace PuckBaseball
 
             SetPuckLastPlayedBy(
                 stick.Player.OwnerClientId,
-                stick.Player.Team.Value,
+                stick.Player.Team,
                 stick.Player.Username.Value.ToString(),
                 reason,
                 forceLog: true);
@@ -349,13 +349,14 @@ namespace PuckBaseball
 
             try
             {
-                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                var pm = PuckManager.Instance;
                 if (pm == null) yield break;
 
-                currentBall = pm.Server_SpawnPuck(ballStart, Quaternion.identity, direction * PitchSpeed, false);
+                currentBall = pm.Server_SpawnPuck(ballStart, Quaternion.identity, false);
 
                 if (currentBall != null)
                 {
+                    currentBall.Rigidbody.linearVelocity = direction * PitchSpeed;
                     BallAudioCollisionWatcher.Attach(currentBall);
                     BallAirCatchWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={PitchSpeed} aimY={PitchAimY}");
@@ -411,17 +412,18 @@ namespace PuckBaseball
                 PuckLastTouchedByClientId = ulong.MaxValue;
                 PuckLastTouchedByTeam = PlayerTeam.None;
 
-                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                var pm = PuckManager.Instance;
                 if (pm == null)
                 {
                     Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: PuckManager not found");
                     return;
                 }
 
-                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, Vector3.zero, false);
+                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, false);
 
                 if (currentBall != null)
                 {
+                    currentBall.Rigidbody.linearVelocity = Vector3.zero;
                     BallAudioCollisionWatcher.Attach(currentBall);
                     BallAirCatchWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
@@ -441,7 +443,7 @@ namespace PuckBaseball
 
             try
             {
-                var pm = NetworkBehaviourSingleton<PuckManager>.Instance;
+                var pm = PuckManager.Instance;
                 pm?.Server_DespawnPuck(currentBall);
             }
             catch { }

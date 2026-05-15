@@ -45,12 +45,12 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<SwingDetector>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnStickSpawned", OnStickSpawned);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnStickDespawned", OnStickDespawned);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnStickSpawned", OnStickSpawned);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnStickDespawned", OnStickDespawned);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector initialized (threshold={SWING_THRESHOLD} rad/s)");
@@ -62,12 +62,12 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnStickSpawned", OnStickSpawned);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnStickDespawned", OnStickDespawned);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnStickSpawned", OnStickSpawned);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnStickDespawned", OnStickDespawned);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
             }
             catch { }
 
@@ -167,7 +167,7 @@ namespace PuckBaseball
         private static void RegisterSwing(Stick stick, float velocity)
         {
             string playerName = stick.Player?.Username.Value.ToString() ?? "unknown";
-            PlayerTeam team   = stick.Player?.Team.Value ?? PlayerTeam.None;
+            PlayerTeam team   = stick.Player?.Team ?? PlayerTeam.None;
 
             TotalSwings++;
             LastSwing = $"{playerName} ({team}) vel={velocity:F1}";

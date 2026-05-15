@@ -48,8 +48,8 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BaseRunnerTracker>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnGamePhaseChanged", OnPhaseChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker initialized");
@@ -61,8 +61,8 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnPhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
             }
             catch { }
 
@@ -80,7 +80,7 @@ namespace PuckBaseball
 
         private static void OnPhaseChanged(Dictionary<string, object> msg)
         {
-            var phase = (GamePhase)msg["newGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
             if (phase == GamePhase.FaceOff || phase == GamePhase.Warmup)
                 ClearBases();
         }
@@ -139,6 +139,26 @@ namespace PuckBaseball
 
         public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId);
 
+        public static List<ulong> GetLiveRunners() => new List<ulong>(liveRunners);
+
+        public static bool TryGetRunnerLastBase(ulong clientId, out int baseIdx) =>
+            runnerLastBase.TryGetValue(clientId, out baseIdx);
+
+        public static bool TryGetForcedBase(ulong clientId, out int baseIdx) =>
+            forcedRunners.TryGetValue(clientId, out baseIdx);
+
+        public static Vector3 GetBasePosition(int baseIdx)
+        {
+            if (baseIdx < 0 || baseIdx >= Bases.Length) return Pos1B;
+            return Bases[baseIdx];
+        }
+
+        public static string GetBaseName(int baseIdx)
+        {
+            if (baseIdx < 0 || baseIdx >= BaseNames.Length) return "?";
+            return BaseNames[baseIdx];
+        }
+
         // Returns a snapshot of forced runner assignments: runner clientId → target base index (0-3)
         public static Dictionary<ulong, int> GetForcedRunners() =>
             new Dictionary<ulong, int>(forcedRunners);
@@ -146,7 +166,7 @@ namespace PuckBaseball
         // Returns true when every live runner is standing on the base they last touched.
         private static bool AllRunnersOnBase()
         {
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return false;
             foreach (ulong id in liveRunners)
             {
@@ -226,7 +246,7 @@ namespace PuckBaseball
 
         private static void CheckBaseTouching()
         {
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             foreach (ulong id in liveRunners.ToArray())
@@ -277,7 +297,7 @@ namespace PuckBaseball
 
             Vector3 ballPos = ball.transform.position;
 
-            for (int baseIdx = 1; baseIdx <= 3; baseIdx++)
+            for (int baseIdx = 0; baseIdx <= 3; baseIdx++)
             {
                 if (Vector3.Distance(ballPos, Bases[baseIdx]) > BASE_RADIUS) continue;
 
@@ -287,9 +307,9 @@ namespace PuckBaseball
 
                     ulong runnerId = kvp.Key;
                     runnerLastBase.TryGetValue(runnerId, out int runnerBase);
-                    if (runnerBase >= baseIdx) continue; // already safe at or past this base
+                    if (baseIdx != 0 && runnerBase >= baseIdx) continue; // already safe at or past this base
 
-                    var pm   = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                    var pm   = PlayerManager.Instance;
                     string name = pm?.GetPlayerByClientId(runnerId)?.Username.Value.ToString()
                                   ?? $"id:{runnerId}";
                     RecordOut(runnerId, $"force out at {BaseNames[baseIdx]}: {name}");
@@ -307,7 +327,7 @@ namespace PuckBaseball
             if (BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam) return;
 
             Vector3 ballPos = ball.transform.position;
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             foreach (ulong id in liveRunners.ToArray())

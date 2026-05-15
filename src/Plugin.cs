@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    public class Plugin : IPuckMod
+    public class Plugin : IPuckPlugin
     {
         public static string MOD_NAME = "puck-baseball";
         public static string MOD_GUID = "com.puck.puck-baseball";

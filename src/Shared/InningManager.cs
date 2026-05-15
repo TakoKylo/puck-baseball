@@ -35,10 +35,10 @@ namespace PuckBaseball
         {
             if (initialized) return;
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager initialized");
@@ -50,10 +50,10 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnGamePhaseChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
             }
             catch { }
 
@@ -89,7 +89,7 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
 
-            var newPhase = (GamePhase)message["newGamePhase"];
+            if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
 
             // FaceOff = start of a pitch. Respawn ball via BallManager (handled there).
             // Warmup = new game.
@@ -177,7 +177,7 @@ namespace PuckBaseball
             try
             {
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetPhase(GamePhase.FaceOff, Inning);
+                gm?.Server_SetGameState(GamePhase.FaceOff, null, Inning, null, null, null);
             }
             catch (Exception ex)
             {
@@ -202,7 +202,7 @@ namespace PuckBaseball
             {
                 // Let the game engine know it's over by setting a very short timer
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_UpdateGameState(null, 5, null, null, null);
+                gm?.Server_SetGameState(null, 5, null, null, null, null);
             }
             catch { }
         }
@@ -215,7 +215,7 @@ namespace PuckBaseball
                 if (gm == null) return;
                 var gs = gm.GameState.Value;
                 // Blue = Home, Red = Away
-                gm.Server_UpdateGameState(null, null, null, HomeRuns, AwayRuns);
+                gm.Server_SetGameState(null, null, null, HomeRuns, AwayRuns, null);
             }
             catch (Exception ex)
             {

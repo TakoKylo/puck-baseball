@@ -90,7 +90,7 @@ namespace PuckBaseball
             private readonly List<IgnoredCollisionPair> ignoredCollisionPairs = new List<IgnoredCollisionPair>();
             private bool restored;
 
-            public PlaybackState(PlayerBodyV2 body, Stick stick, Puck ball)
+            public PlaybackState(PlayerBody body, Stick stick, Puck ball)
             {
                 bodyRigidbody = body?.Rigidbody;
                 stickRigidbody = stick?.Rigidbody;
@@ -208,7 +208,7 @@ namespace PuckBaseball
             RecordingPitcherClientId = pitcherClientId;
 
             // Teleport recording player to pitcher spawn
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
             if (pitcher != null)
             {
@@ -225,7 +225,7 @@ namespace PuckBaseball
                 }
                 else
                 {
-                    pitcher.Server_RespawnCharacter(pos, rot, pitcher.Role.Value);
+                    PuckApiCompat.RespawnCharacter(pitcher, pos, rot, pitcher.Role);
                 }
             }
 
@@ -255,7 +255,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return false;
             if (sequences.Count == 0) return false;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return false;
 
@@ -328,7 +328,7 @@ namespace PuckBaseball
             }
         }
 
-        private static void DisablePlaybackControllers(PlaybackState state, PlayerBodyV2 body, Stick stick)
+        private static void DisablePlaybackControllers(PlaybackState state, PlayerBody body, Stick stick)
         {
             RegisterPlaybackBehaviour(state, body);
             RegisterPlaybackBehaviour(state, body?.GetComponent<Movement>());
@@ -502,7 +502,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             if (!IsRecording) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(RecordingPitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return;
 

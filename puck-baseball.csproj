@@ -8,6 +8,8 @@
     <OutputPath>bin\$(Configuration)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <DefineConstants>$(DefineConstants)</DefineConstants>
+    <PuckManagedDir Condition="'$(PuckManagedDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Puck\Puck_Data\Managed</PuckManagedDir>
+    <TemplateLibDir Condition="'$(TemplateLibDir)' == ''">..\PuckMods\TemplateMod\libs</TemplateLibDir>
   </PropertyGroup>
 
   <!-- CLIENT build: excludes server-only code -->
@@ -21,10 +23,18 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Libs Include="..\PuckMods\TemplateMod\libs\*.dll" />
+    <Compile Remove="Puck\**\*.cs" />
 
-    <Reference Include="@(Libs)">
-      <HintPath>%(Libs.FullPath)</HintPath>
+    <PuckManagedLibs Include="$(PuckManagedDir)\*.dll"
+                     Exclude="$(PuckManagedDir)\System*.dll" />
+
+    <Reference Include="@(PuckManagedLibs)">
+      <HintPath>%(PuckManagedLibs.FullPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <Reference Include="System.Memory">
+      <HintPath>$(TemplateLibDir)\System.Memory.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

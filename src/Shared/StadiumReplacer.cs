@@ -15,6 +15,7 @@ namespace PuckBaseball
         private GameObject stadiumPrefab;
         private GameObject stadiumInstance;
         private string modDir;
+        private int appliedSceneHandle = -1;
 
         private readonly List<RendererRecord> hiddenRenderers = new List<RendererRecord>();
         private readonly List<ColliderRecord> disabledColliders = new List<ColliderRecord>();
@@ -28,33 +29,42 @@ namespace PuckBaseball
             modDir = GetModDirectory();
             TryLoadBundleAndPrefab();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelSpawned",
-                Event_OnLevelSpawned
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned",
+                Event_Everyone_OnLevelSpawned
             );
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelDestroyed",
-                Event_OnLevelDestroyed
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelDespawned",
+                Event_Everyone_OnLevelDespawned
             );
+
+            EventManager.AddEventListener(
+                "Event_OnSceneLoaded",
+                Event_OnSceneLoaded
+            );
+
+            TryApplyExistingLevel("enable");
 
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer enabled. Bundle loaded: {bundle != null}");
         }
 
         public void Disable()
         {
-            if (MonoBehaviourSingleton<EventManager>.Instance != null)
-            {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelSpawned",
-                    Event_OnLevelSpawned
-                );
+            EventManager.RemoveEventListener(
+                "Event_Everyone_OnLevelSpawned",
+                Event_Everyone_OnLevelSpawned
+            );
 
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelDestroyed",
-                    Event_OnLevelDestroyed
-                );
-            }
+            EventManager.RemoveEventListener(
+                "Event_Everyone_OnLevelDespawned",
+                Event_Everyone_OnLevelDespawned
+            );
+
+            EventManager.RemoveEventListener(
+                "Event_OnSceneLoaded",
+                Event_OnSceneLoaded
+            );
 
             RestoreOriginalArena();
 
@@ -66,7 +76,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer disabled.");
         }
 
-        private void Event_OnLevelSpawned(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelSpawned(Dictionary<string, object> message)
         {
             if (stadiumPrefab == null)
             {
@@ -74,18 +84,63 @@ namespace PuckBaseball
                 return;
             }
 
-            ApplyCustomStadium();
+            var level = message != null && message.TryGetValue("level", out var levelObj)
+                ? levelObj as Level
+                : null;
+
+            ApplyCustomStadium(level);
         }
 
-        private void Event_OnLevelDestroyed(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelDespawned(Dictionary<string, object> message)
         {
             ZoneDetector.Reset();
             RestoreOriginalArena();
         }
 
-        private void ApplyCustomStadium()
+        private void Event_OnSceneLoaded(Dictionary<string, object> message)
+        {
+            TryApplyExistingLevel("sceneLoaded");
+        }
+
+        private bool TryApplyExistingLevel(string reason)
+        {
+            if (stadiumPrefab == null)
+                return false;
+
+            Level selectedLevel = null;
+            var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+
+            foreach (var level in UnityEngine.Object.FindObjectsOfType<Level>(true))
+            {
+                if (level == null)
+                    continue;
+
+                var scene = level.gameObject.scene;
+                if (!scene.IsValid() || !scene.isLoaded)
+                    continue;
+
+                selectedLevel = level;
+                if (scene.handle == activeScene.handle)
+                    break;
+            }
+
+            if (selectedLevel == null)
+                return false;
+
+            var selectedScene = selectedLevel.gameObject.scene;
+            if (stadiumInstance != null && appliedSceneHandle == selectedScene.handle)
+                return false;
+
+            Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: applying to existing level from {reason}.");
+            ApplyCustomStadium(selectedLevel);
+            return true;
+        }
+
+        private void ApplyCustomStadium(Level level)
         {
             Debug.Log($"[{Plugin.MOD_NAME}] Applying baseball stadium...");
+
+            RestoreOriginalArena();
 
             int iceLayer    = LayerMask.NameToLayer("Ice");
             int boardsLayer = LayerMask.NameToLayer("Boards");
@@ -94,8 +149,15 @@ namespace PuckBaseball
 
             Debug.Log($"[{Plugin.MOD_NAME}] Layers - Ice:{iceLayer}, Boards:{boardsLayer}, GoalPost:{goalPostLayer}, GoalNet:{goalNetLayer}");
 
-            GameObject[] rootObjects = UnityEngine.SceneManagement.SceneManager
-                .GetActiveScene().GetRootGameObjects();
+            UnityEngine.SceneManagement.Scene levelScene = level != null
+                ? level.gameObject.scene
+                : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (!levelScene.IsValid() || !levelScene.isLoaded)
+                levelScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+
+            GameObject[] rootObjects = levelScene.GetRootGameObjects();
+            appliedSceneHandle = levelScene.handle;
+            Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: targeting scene '{levelScene.name}' with {rootObjects.Length} root objects");
 
             string[] keepKeywords = new string[]
             {
@@ -172,6 +234,8 @@ namespace PuckBaseball
 
             stadiumInstance = UnityEngine.Object.Instantiate(stadiumPrefab);
             stadiumInstance.name = $"{PrefabName}_Instance";
+            if (levelScene.IsValid() && levelScene.isLoaded)
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(stadiumInstance, levelScene);
 
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium spawned at origin.");
 
@@ -257,7 +321,7 @@ namespace PuckBaseball
             Shader urpUnlit     = Shader.Find("Universal Render Pipeline/Unlit");
             Shader legacyDiff   = Shader.Find("Legacy Shaders/Diffuse");
 
-            Shader replacement = urpLit ?? urpSimpleLit ?? urpUnlit ?? legacyDiff;
+            Shader replacement = urpUnlit ?? urpSimpleLit ?? urpLit ?? legacyDiff;
 
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials: URP/Lit={urpLit != null}, URP/SimpleLit={urpSimpleLit != null}, URP/Unlit={urpUnlit != null}, Legacy/Diffuse={legacyDiff != null}");
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials: using replacement shader '{(replacement != null ? replacement.name : "NONE")}'");
@@ -300,10 +364,15 @@ namespace PuckBaseball
                         {
                             Texture t = mat.GetTexture(prop);
                             texLog.Append($" {prop}={(t != null ? t.name : "null")}");
-                            if (t != null && mainTex == null)
+                            bool isBaseColor = prop.IndexOf("baseColor", StringComparison.OrdinalIgnoreCase) >= 0
+                                            || prop.IndexOf("BaseMap", StringComparison.OrdinalIgnoreCase) >= 0
+                                            || prop.IndexOf("MainTex", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (t != null && (mainTex == null || isBaseColor))
                             {
                                 mainTex = t;
                                 foundProp = prop;
+                                if (isBaseColor)
+                                    break;
                             }
                         }
                         Debug.Log($"[{Plugin.MOD_NAME}] '{mat.name}' tex props:{texLog}");
@@ -321,6 +390,8 @@ namespace PuckBaseball
                         }
                         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
 
+                        ConfigureImportedMaterial(mat, mainTex);
+
                         mats[i] = mat;
                         changed = true;
                         remapped++;
@@ -334,6 +405,43 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials complete: {remapped} materials remapped across {renderers.Length} renderers.");
+        }
+
+        private static void ConfigureImportedMaterial(Material mat, Texture mainTex)
+        {
+            if (mat == null) return;
+
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0f);
+            if (mat.HasProperty("_SpecularHighlights")) mat.SetFloat("_SpecularHighlights", 0f);
+            if (mat.HasProperty("_EnvironmentReflections")) mat.SetFloat("_EnvironmentReflections", 0f);
+
+            string materialName = mat.name ?? string.Empty;
+            string textureName = mainTex != null ? mainTex.name ?? string.Empty : string.Empty;
+            bool needsTransparency =
+                materialName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (!needsTransparency)
+            {
+                mat.renderQueue = -1;
+                return;
+            }
+
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
         }
 
         private void SetupStadiumColliders(int iceLayer)
@@ -466,6 +574,8 @@ namespace PuckBaseball
                 UnityEngine.Object.Destroy(stadiumInstance);
                 stadiumInstance = null;
             }
+
+            appliedSceneHandle = -1;
 
             foreach (var record in hiddenRenderers)
             {

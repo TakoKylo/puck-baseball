@@ -35,7 +35,7 @@ namespace PuckBaseball
         // Intercept every position-circle click and keep our baseball claim system in sync.
         // Native positions (with NetworkObject) also let Puck handle the Puck slot claim.
         // Fake outfield slots (no NetworkObject) are handled entirely by our MSG_CLAIM.
-        [HarmonyPatch(typeof(PlayerPositionManagerController), "Event_Client_OnPositionSelectClickPosition")]
+        [HarmonyPatch(typeof(PlayerController), "Event_OnPositionSelectClickPosition")]
         [HarmonyPrefix]
         public static bool HandlePositionClick(Dictionary<string, object> message)
         {
@@ -53,14 +53,14 @@ namespace PuckBaseball
             return pp.GetComponent<NetworkObject>() != null;
         }
 
-        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.UpdatePlayer))]
+        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.StylePlayer))]
         [HarmonyPostfix]
         public static void OverrideScoreboardPosition(UIScoreboard __instance, Player player)
         {
             try
             {
                 if (player == null) return;
-                if (!PositionManager.TryGetClientPosition(player.OwnerClientId, player.Team.Value, out var pos)) return;
+                if (!PositionManager.TryGetClientPosition(player.OwnerClientId, player.Team, out var pos)) return;
                 if (pos == BaseballPosition.None) return;
 
                 var map = Traverse.Create(__instance)
@@ -79,13 +79,13 @@ namespace PuckBaseball
             }
         }
 
-        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.UpdateServer))]
+        [HarmonyPatch(typeof(UIScoreboard), nameof(UIScoreboard.StyleServer))]
         [HarmonyPrefix]
         public static void IgnoreBotsInScoreboardPlayerCount(ref int playerCount)
         {
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var pm = PlayerManager.Instance;
                 if (pm == null) return;
 
                 int realPlayers = 0;
