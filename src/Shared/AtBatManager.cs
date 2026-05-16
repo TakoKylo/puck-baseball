@@ -64,6 +64,7 @@ namespace PuckBaseball
         public static void OnStrike(bool swinging, string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            PitchRecorder.CancelPlayback("strike");
 
             Strikes++;
             string type = swinging ? "swinging" : "looking";
@@ -73,6 +74,7 @@ namespace PuckBaseball
             {
                 bool endsHalfInning = InningManager.Outs + 1 >= 3;
                 GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.Strikeout);
                 BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
                 InningManager.Server_AddOut();
                 if (!endsHalfInning)
@@ -83,6 +85,7 @@ namespace PuckBaseball
             else
             {
                 GameChat.Send($"[STRIKE {Strikes}] {who}({type}) — Count: {Balls}-{Strikes}");
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.Strike);
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
@@ -93,12 +96,14 @@ namespace PuckBaseball
         public static void OnBall(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            PitchRecorder.CancelPlayback("ball");
 
             Balls++;
 
             if (Balls >= MAX_BALLS)
             {
                 GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
                 BaseballAudioManager.PlayBallFour();
                 if (BatterManager.CurrentBatterClientId.HasValue)
                 {
@@ -112,6 +117,7 @@ namespace PuckBaseball
             else
             {
                 GameChat.Send($"[BALL {Balls}] Count: {Balls}-{Strikes}");
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
                 BaseballAudioManager.PlayBall();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
@@ -123,6 +129,7 @@ namespace PuckBaseball
         public static void OnHit(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            PitchRecorder.CancelPlayback("hit");
             BatterManager.BeginStickTossWatch();
             BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
             FoulDetector.StartBallInPlay(playerName);
@@ -131,6 +138,7 @@ namespace PuckBaseball
         public static void OnFlyOut(string batterName = "", string fielderName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            PitchRecorder.CancelPlayback("fly out");
 
             string who = string.IsNullOrEmpty(batterName)
                 ? (BatterManager.GetCurrentBatter()?.Username.Value.ToString() ?? "Batter")
@@ -141,6 +149,7 @@ namespace PuckBaseball
             FoulDetector.ClearBallInPlay();
             BatterManager.CancelStickTossWatch(restoreStick: true);
             GameChat.Send($"[OUT] {who} flies out{caughtBy}!");
+            BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
             BaseballAudioManager.PlayOut();
             InningManager.Server_AddOut();
             Reset();
@@ -174,6 +183,7 @@ namespace PuckBaseball
         public static void OnFoulBall(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            PitchRecorder.CancelPlayback("foul");
             BatterManager.CancelStickTossWatch(restoreStick: true);
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             if (Strikes < 2)
@@ -186,6 +196,7 @@ namespace PuckBaseball
                 GameChat.Send($"[FOUL] {who} — Count stays {Balls}-{Strikes}");
             }
             BaseballAudioManager.PlayFoulBall();
+            BaseballResultSplash.Broadcast(BaseballResultSplashType.Foul);
             Broadcast();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
             // Batter stays free to move until the foul delay expires — LockBatterInBox is

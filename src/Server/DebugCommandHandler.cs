@@ -151,6 +151,8 @@ namespace PuckBaseball
                 case "start_warmup": StartWarmup(senderClientId); break;
                 case "start_match":  StartMatch(senderClientId); break;
                 case "next_inning":  NextInning(senderClientId); break;
+                case "force_change_sides_debug": instance?.StartCoroutine(ForceChangeSidesDebug(senderClientId)); break;
+                case "log_spawn_state": LogSpawnState(senderClientId); break;
                 case "pitch_test":        PitchTest(senderClientId); break;
                 case "pitch_speed_up":    PitchAdjust(senderClientId,  5f, 0f); break;
                 case "pitch_speed_down":  PitchAdjust(senderClientId, -5f, 0f); break;
@@ -213,6 +215,33 @@ namespace PuckBaseball
                 SendResponse(sender, true, "Next inning started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
+        }
+
+        private static IEnumerator ForceChangeSidesDebug(ulong sender)
+        {
+            BaseballSpawnDiagnostics.EnableVerbose(12f, "debug menu force change sides");
+            BaseballSpawnDiagnostics.LogAllPlayers("before-force-change-sides");
+
+            InningManager.Server_DebugAdvanceHalfInning("debug menu");
+
+            yield return null;
+            BaseballSpawnDiagnostics.LogAllPlayers("after-change-sides-frame-1");
+
+            yield return new WaitForSeconds(0.25f);
+            PlayerCharacterCleanup.CleanupAllDuplicates();
+            BaseballSpawnDiagnostics.LogAllPlayers("after-change-sides-0.25s");
+
+            yield return new WaitForSeconds(0.75f);
+            BaseballSpawnDiagnostics.LogAllPlayers("after-change-sides-1.0s");
+
+            SendResponse(sender, true, "Forced change sides; spawn diagnostics written to server log");
+        }
+
+        private static void LogSpawnState(ulong sender)
+        {
+            BaseballSpawnDiagnostics.EnableVerbose(5f, "debug menu snapshot");
+            BaseballSpawnDiagnostics.LogAllPlayers("manual-snapshot");
+            SendResponse(sender, true, "Spawn snapshot written to server log");
         }
 
         private static void PitchTest(ulong sender)

@@ -89,23 +89,71 @@ namespace PuckBaseball
         {
             if (player == null) return;
 
-            if (player.PlayerPosition != null || player.Phase == PlayerPhase.Play)
-                SetPlayerGameState(player, PlayerPhase.Play, null, role);
-            else
-                SetPlayerGameState(player, null, null, role);
+            BaseballSpawnDiagnostics.Log($"RespawnCharacter start id={player.OwnerClientId} name={player.Username.Value} requested={position} role={role} currentRole={player.Role} phase={player.Phase} body={(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F2") : "null")} stick={(player.Stick != null)}");
 
-            if (player.IsCharacterSpawned)
+            if (IsCharacterPartiallySpawned(player))
+            {
+                BaseballSpawnDiagnostics.Log($"RespawnCharacter despawn-partial-before-state id={player.OwnerClientId}");
                 player.Server_DespawnCharacter();
+            }
 
+            PlayerPhase? phase = player.Phase == PlayerPhase.Play ? (PlayerPhase?)null : PlayerPhase.Play;
+            PlayerRole? roleChange = player.Role == role ? (PlayerRole?)null : role;
+            if (phase.HasValue || roleChange.HasValue)
+            {
+                BaseballSpawnDiagnostics.Log($"RespawnCharacter set-state id={player.OwnerClientId} phase={phase?.ToString() ?? "unchanged"} role={roleChange?.ToString() ?? "unchanged"}");
+                SetPlayerGameState(player, phase, null, roleChange);
+            }
+
+            if (phase.HasValue && IsCharacterFullySpawned(player))
+            {
+                if (player.PlayerBody != null && player.Stick != null)
+                {
+                    BaseballSpawnDiagnostics.Log($"RespawnCharacter state-spawned-teleport id={player.OwnerClientId} target={position}");
+                    player.PlayerBody.Server_Teleport(position, rotation);
+                }
+                return;
+            }
+
+            if (IsCharacterPartiallySpawned(player))
+            {
+                BaseballSpawnDiagnostics.Log($"RespawnCharacter despawn-partial-before-manual-spawn id={player.OwnerClientId}");
+                player.Server_DespawnCharacter();
+            }
+
+            BaseballSpawnDiagnostics.Log($"RespawnCharacter manual-spawn id={player.OwnerClientId} target={position} role={role}");
             player.Server_SpawnCharacter(position, rotation, role);
+        }
+
+        private static bool IsCharacterFullySpawned(Player player)
+        {
+            return player != null
+                && player.PlayerCamera != null
+                && player.PlayerBody != null
+                && player.StickPositioner != null
+                && player.Stick != null;
+        }
+
+        private static bool IsCharacterPartiallySpawned(Player player)
+        {
+            return player != null
+                && (player.PlayerCamera != null
+                    || player.PlayerBody != null
+                    || player.StickPositioner != null
+                    || player.Stick != null);
         }
 
         public static List<PlayerPosition> GetPlayerPositions(PlayerTeam team)
         {
+            // Sort by a stable key. We rename PlayerPosition.Name in SpawnPointManager
+            // so any sort that touches Name reshuffles the list across calls, causing
+            // a player whose PlayerPositionReference pins a specific slot to end up at a
+            // different slot's transform on the next respawn (Wii-style change-sides stack
+            // at home plate). InstanceID is stable for the GameObject's lifetime.
             return Object.FindObjectsOfType<PlayerPosition>()
                 .Where(position => position != null && position.Team == team)
                 .OrderBy(position => position.Role == PlayerRole.Goalie ? 0 : 1)
-                .ThenBy(position => position.Name)
+                .ThenBy(position => position.GetInstanceID())
                 .ToList();
         }
 

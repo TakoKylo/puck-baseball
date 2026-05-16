@@ -39,6 +39,7 @@ namespace PuckBaseball
         private const float BOT_RUN_STOP_HOLD_SECONDS = 0.45f;
         private const float BOT_RUN_HOLD_REACQUIRE_DIST = 1.45f;
         private const float BOT_RUN_SPRINT_MIN_STAMINA = 0.28f;
+        private const float BOT_RUN_NO_PASS_PROGRESS_GAP = 0.24f;
         private const float BOT_SWING_DURATION = 0.38f;
         private const float BOT_SWING_CONTACT_FRACTION = 0.58f;
         private const float BOT_SWING_MIN_TIME_TO_CONTACT = -0.04f;
@@ -94,8 +95,12 @@ namespace PuckBaseball
         // bot clientId → base position they're running toward
         private static readonly Dictionary<ulong, Vector3> runningBots
             = new Dictionary<ulong, Vector3>();
+        private static readonly Dictionary<ulong, int> runningBotBaseTargets
+            = new Dictionary<ulong, int>();
         private static readonly Dictionary<ulong, Vector3> holdingRunnerTargets
             = new Dictionary<ulong, Vector3>();
+        private static readonly Dictionary<ulong, int> holdingRunnerBaseTargets
+            = new Dictionary<ulong, int>();
         private static readonly Dictionary<ulong, float> stoppingBots
             = new Dictionary<ulong, float>();
         private static readonly HashSet<ulong> fielderBotsWithInput
@@ -244,8 +249,9 @@ namespace PuckBaseball
                 ulong runnerId = kvp.Key;
                 if (!DebugCommandHandler.IsFakeClientId(runnerId)) continue;
 
-                runningBots[runnerId] = GetBasePos(kvp.Value);
+                QueueBotRunnerToBase(runnerId, kvp.Value);
                 holdingRunnerTargets.Remove(runnerId);
+                holdingRunnerBaseTargets.Remove(runnerId);
                 stoppingBots.Remove(runnerId);
                 ClearRunnerInput(runnerId, stop: false);
                 queued++;
@@ -256,10 +262,19 @@ namespace PuckBaseball
                 Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {queued} bot runner(s) moving ({runningBots.Count} active)");
         }
 
+        private static void QueueBotRunnerToBase(ulong runnerId, int targetBase)
+        {
+            targetBase = NormalizeBaseIndex(targetBase);
+            runningBotBaseTargets[runnerId] = targetBase;
+            runningBots[runnerId] = GetBasePos(targetBase);
+        }
+
         public static void StopRunnerMovement(ulong runnerId, bool brake = true)
         {
             runningBots.Remove(runnerId);
+            runningBotBaseTargets.Remove(runnerId);
             holdingRunnerTargets.Remove(runnerId);
+            holdingRunnerBaseTargets.Remove(runnerId);
             if (brake)
                 stoppingBots[runnerId] = Time.time + BOT_RUN_STOP_HOLD_SECONDS;
             else
@@ -281,7 +296,9 @@ namespace PuckBaseball
                 ClearRunnerInput(id, stop: false);
 
             runningBots.Clear();
+            runningBotBaseTargets.Clear();
             holdingRunnerTargets.Clear();
+            holdingRunnerBaseTargets.Clear();
             stoppingBots.Clear();
         }
 
@@ -1338,15 +1355,18 @@ namespace PuckBaseball
 
             var toRemove = new List<ulong>();
 
-            foreach (var kvp in runningBots)
+            foreach (var kvp in new List<KeyValuePair<ulong, Vector3>>(runningBots))
             {
                 ulong id    = kvp.Key;
-                Vector3 target = kvp.Value;
+                int targetBase = runningBotBaseTargets.TryGetValue(id, out int storedTargetBase)
+                    ? NormalizeBaseIndex(storedTargetBase)
+                    : FindNearestBaseIndex(kvp.Value);
 
                 var player = pm.GetPlayerByClientId(id);
                 if (player?.PlayerBody == null || player.PlayerInput == null)
                 {
                     toRemove.Add(id);
+                    runningBotBaseTargets.Remove(id);
                     continue;
                 }
 
@@ -1355,17 +1375,48 @@ namespace PuckBaseball
                     ClearRunnerInput(player, stop: true);
                     stoppingBots[id] = Time.time + BOT_RUN_STOP_HOLD_SECONDS;
                     toRemove.Add(id);
+                    runningBotBaseTargets.Remove(id);
+                    continue;
+                }
+
+                if (!BaseRunnerTracker.TryGetRunnerLastBase(id, out int currentBase))
+                {
+                    ClearRunnerInput(player, stop: true);
+                    toRemove.Add(id);
+                    runningBotBaseTargets.Remove(id);
                     continue;
                 }
 
                 Vector3 pos  = player.PlayerBody.transform.position;
-                float   dist = Vector3.Distance(pos, target); // 3D distance to match BaseRunnerTracker
+                if (currentBase == targetBase)
+                {
+                    Vector3 holdBase = BaseRunnerTracker.GetBasePosition(targetBase);
+                    ClearRunnerInput(player, stop: true);
+                    holdingRunnerTargets[id] = holdBase;
+                    holdingRunnerBaseTargets[id] = targetBase;
+                    toRemove.Add(id);
+                    runningBotBaseTargets.Remove(id);
+                    continue;
+                }
+
+                int waypointBase = GetNextBaseToward(currentBase, targetBase);
+                Vector3 target = BaseRunnerTracker.GetBasePosition(waypointBase);
+                runningBots[id] = target;
+                float dist = Vector3.Distance(pos, target); // 3D distance to match BaseRunnerTracker
+
+                if (ShouldYieldToRunnerAhead(id, currentBase, targetBase, pm, out _))
+                {
+                    ClearRunnerInput(player, stop: true);
+                    continue;
+                }
 
                 if (dist <= ARRIVE_DIST)
                 {
                     ClearRunnerInput(player, stop: true);
                     holdingRunnerTargets[id] = target;
+                    holdingRunnerBaseTargets[id] = waypointBase;
                     toRemove.Add(id);
+                    runningBotBaseTargets.Remove(id);
                     Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot {id} arrived at runner target");
                     continue;
                 }
@@ -1395,6 +1446,7 @@ namespace PuckBaseball
                 {
                     ClearRunnerInput(player, stop: false);
                     toRemove.Add(id);
+                    holdingRunnerBaseTargets.Remove(id);
                     continue;
                 }
 
@@ -1402,8 +1454,12 @@ namespace PuckBaseball
                 if (dist > BOT_RUN_HOLD_REACQUIRE_DIST)
                 {
                     runningBots[id] = target;
+                    runningBotBaseTargets[id] = holdingRunnerBaseTargets.TryGetValue(id, out int baseTarget)
+                        ? baseTarget
+                        : FindNearestBaseIndex(target);
                     ClearRunnerInput(player, stop: false);
                     toRemove.Add(id);
+                    holdingRunnerBaseTargets.Remove(id);
                     Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot {id} drifted off base, reacquiring target");
                     continue;
                 }
@@ -1435,6 +1491,98 @@ namespace PuckBaseball
 
             foreach (ulong id in toRemove)
                 stoppingBots.Remove(id);
+        }
+
+        private static int NormalizeBaseIndex(int baseIdx)
+        {
+            baseIdx %= 4;
+            return baseIdx < 0 ? baseIdx + 4 : baseIdx;
+        }
+
+        private static int FindNearestBaseIndex(Vector3 pos)
+        {
+            int best = 1;
+            float bestDistSq = float.MaxValue;
+            for (int i = 0; i <= 3; i++)
+            {
+                Vector3 delta = pos - BaseRunnerTracker.GetBasePosition(i);
+                float distSq = delta.sqrMagnitude;
+                if (distSq >= bestDistSq) continue;
+
+                bestDistSq = distSq;
+                best = i;
+            }
+
+            return best;
+        }
+
+        private static int GetNextBaseToward(int currentBase, int targetBase)
+        {
+            currentBase = NormalizeBaseIndex(currentBase);
+            targetBase = NormalizeBaseIndex(targetBase);
+            if (currentBase == targetBase) return currentBase;
+            return (currentBase + 1) % 4;
+        }
+
+        private static bool ShouldYieldToRunnerAhead(
+            ulong runnerId,
+            int currentBase,
+            int targetBase,
+            PlayerManager pm,
+            out ulong blockerId)
+        {
+            blockerId = ulong.MaxValue;
+            if (!TryGetRunnerProgress(runnerId, pm, out float myProgress)) return false;
+
+            float targetProgress = NormalizeTargetProgress(currentBase, targetBase);
+            foreach (ulong otherId in BaseRunnerTracker.GetLiveRunners())
+            {
+                if (otherId == runnerId) continue;
+                if (!TryGetRunnerProgress(otherId, pm, out float otherProgress)) continue;
+                if (otherProgress <= myProgress) continue;
+                if (otherProgress > targetProgress + 0.05f) continue;
+
+                if (otherProgress - myProgress <= BOT_RUN_NO_PASS_PROGRESS_GAP)
+                {
+                    blockerId = otherId;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryGetRunnerProgress(ulong runnerId, PlayerManager pm, out float progress)
+        {
+            progress = 0f;
+            if (!BaseRunnerTracker.TryGetRunnerLastBase(runnerId, out int baseIdx)) return false;
+
+            Player player = pm.GetPlayerByClientId(runnerId);
+            if (player?.PlayerBody == null) return false;
+
+            baseIdx = NormalizeBaseIndex(baseIdx);
+            int nextBase = (baseIdx + 1) % 4;
+            Vector3 start = BaseRunnerTracker.GetBasePosition(baseIdx);
+            Vector3 end = BaseRunnerTracker.GetBasePosition(nextBase);
+            Vector3 segment = end - start;
+            Vector3 pos = player.PlayerBody.transform.position - start;
+            segment.y = 0f;
+            pos.y = 0f;
+
+            float t = segment.sqrMagnitude > 0.001f
+                ? Mathf.Clamp01(Vector3.Dot(pos, segment) / segment.sqrMagnitude)
+                : 0f;
+            progress = baseIdx + t;
+            return true;
+        }
+
+        private static float NormalizeTargetProgress(int currentBase, int targetBase)
+        {
+            currentBase = NormalizeBaseIndex(currentBase);
+            targetBase = NormalizeBaseIndex(targetBase);
+            if (targetBase == currentBase) return currentBase;
+            if (targetBase > currentBase) return targetBase;
+            return targetBase + 4f;
         }
 
         private static void ApplyRunnerInput(Player player, Vector3 target, float dist)

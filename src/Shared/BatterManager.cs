@@ -174,12 +174,54 @@ namespace PuckBaseball
             if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
 
             if (phase == GamePhase.FaceOff)
+            {
                 SetupHalfInningIfNeeded();
+                // Puck's PlayerController.Event_OnGamePhaseChanged fires on FaceOff and
+                // queues Client_SetPlayerStateRpc(Play) for every player, which the netcode
+                // RPC pipeline processes asynchronously and eventually invokes
+                // Server_RespawnCharacter(PlayerPosition.transform.position). That snaps
+                // batting-team bots back to their (often shared surrogate) Puck-slot
+                // position — typically stacking them at home plate. Re-run the
+                // batter/bench placement across several frames so our positions win.
+                if (instance != null)
+                {
+                    if (battingTeamRepositionRoutine != null)
+                        instance.StopCoroutine(battingTeamRepositionRoutine);
+                    battingTeamRepositionRoutine = instance.StartCoroutine(RepositionBattingTeamRoutine());
+                }
+            }
             else if (phase == GamePhase.Warmup)
             {
                 RestoreAllTossedSticks();
                 Reset();
             }
+        }
+
+        private static Coroutine battingTeamRepositionRoutine;
+        private const int   BATTING_REPOSITION_RETRY_ATTEMPTS = 8;
+        private const float BATTING_REPOSITION_RETRY_SECONDS  = 0.05f;
+
+        private static System.Collections.IEnumerator RepositionBattingTeamRoutine()
+        {
+            // Skip the first frame so Puck's deferred RPCs (Server_RespawnCharacter for
+            // every player) get a chance to flush before we reposition.
+            yield return null;
+
+            for (int attempt = 0; attempt < BATTING_REPOSITION_RETRY_ATTEMPTS; attempt++)
+            {
+                if (IsWarmupPhase()) break;
+                try
+                {
+                    PositionBattingTeam(InningManager.BattingTeam);
+                }
+                catch (System.Exception ex)
+                {
+                    Debug.LogError($"[{Plugin.MOD_NAME}] BatterManager: reposition pass error: {ex.Message}");
+                }
+                yield return new WaitForSeconds(BATTING_REPOSITION_RETRY_SECONDS);
+            }
+
+            battingTeamRepositionRoutine = null;
         }
 
         private static void OnInningStateChanged()
@@ -203,6 +245,13 @@ namespace PuckBaseball
         private static void SetupHalfInning()
         {
             var battingTeam = InningManager.BattingTeam;
+            pendingAdvance = false;
+            pendingRetire = false;
+            stickTossWatchActive = false;
+            stickTossWatchClientId = ulong.MaxValue;
+            RestoreAllTossedSticks();
+            sticklessRunners.Clear();
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: configuring half-inning {InningManager.Inning} {(InningManager.Half == 0 ? "TOP" : "BOT")} for batting {battingTeam}");
             BuildLineup(battingTeam);
             BuildBotQueue(battingTeam);
             PositionManager.RefreshAllPlayerRolesForCurrentHalf();
@@ -459,6 +508,7 @@ namespace PuckBaseball
                 if (CurrentBatterClientId.HasValue && CurrentBatterClientId.Value == player.OwnerClientId)
                 {
                     spawn = SpawnPointManager.BatterSpawn;
+                    BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username.Value} non-lineup-current-batter target={spawn}");
                     return true;
                 }
 
@@ -469,12 +519,14 @@ namespace PuckBaseball
                 spawn = SpawnPointManager.GetBenchPosition(
                     player.Team,
                     SpawnPointManager.GetBenchIndexForPosition(claimedPos));
+                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username.Value} non-lineup-bench pos={claimedPos} target={spawn}");
                 return spawn != Vector3.zero;
             }
 
             if (!CurrentBatterClientId.HasValue || CurrentBatterClientId.Value == player.OwnerClientId)
             {
                 spawn = SpawnPointManager.BatterSpawn;
+                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username.Value} lineup-current-batter target={spawn} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
                 return true;
             }
 
@@ -484,9 +536,11 @@ namespace PuckBaseball
                 if (lineup[slot] != player.OwnerClientId) continue;
 
                 spawn = SpawnPointManager.GetBenchPosition(player.Team, offset - 1);
+                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username.Value} lineup-bench offset={offset} target={spawn}");
                 return spawn != Vector3.zero;
             }
 
+            BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username.Value} lineup-no-spawn playerIndex={playerIndex} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
             return false;
         }
 
@@ -573,6 +627,7 @@ namespace PuckBaseball
         {
             Vector3    pos = SpawnPointManager.BatterSpawn;
             Quaternion rot = BatterBoxRotation();
+            BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username.Value} target={pos}");
             PositionManager.ApplyCurrentRoleForHalf(player);
             sticklessRunners.Remove(player.OwnerClientId);
             tossedStickStates.Remove(player.OwnerClientId);
@@ -583,11 +638,13 @@ namespace PuckBaseball
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(pos, rot);
+                BaseballSpawnDiagnostics.Log($"TeleportToBatterBox teleported id={player.OwnerClientId} body={player.PlayerBody.transform.position}");
                 BroadcastStickTossState(player.OwnerClientId, false, pos, rot, player.Team);
                 LockPlayerBody(player.PlayerBody, keepStickFree: true); // body locked until pitch fires, stick stays playable
             }
             else
             {
+                BaseballSpawnDiagnostics.Log($"TeleportToBatterBox respawn id={player.OwnerClientId}");
                 PuckApiCompat.RespawnCharacter(player, pos, rot, player.Role);
             }
         }
@@ -1018,16 +1075,19 @@ namespace PuckBaseball
         private static void TeleportToBench(Player player, Vector3 bench)
         {
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
+            BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username.Value} target={bench}");
             PositionManager.ApplyCurrentRoleForHalf(player);
             EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {
                 PreparePlayerBodyForTeleport(player.PlayerBody);
                 player.PlayerBody.Server_Teleport(bench, rot);
+                BaseballSpawnDiagnostics.Log($"TeleportToBench teleported id={player.OwnerClientId} body={player.PlayerBody.transform.position}");
                 LockPlayerBody(player.PlayerBody, keepStickFree: false);
             }
             else
             {
+                BaseballSpawnDiagnostics.Log($"TeleportToBench respawn id={player.OwnerClientId}");
                 PuckApiCompat.RespawnCharacter(player, bench, rot, player.Role);
             }
         }

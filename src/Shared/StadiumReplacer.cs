@@ -253,6 +253,19 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] Hidden {hiddenRenderers.Count} renderers, disabled {disabledColliders.Count} colliders.");
         }
 
+        private static bool IsSkyRenderer(Renderer renderer, GameObject go)
+        {
+            if (go != null && go.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (renderer == null) return false;
+            foreach (var mat in renderer.sharedMaterials)
+            {
+                if (mat != null && mat.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
         private void SetupZoneDetectors()
         {
             if (stadiumInstance == null) return;
@@ -405,6 +418,145 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials complete: {remapped} materials remapped across {renderers.Length} renderers.");
+
+            FixSkyDome(renderers);
+            LogSkyDiagnostics(renderers);
+        }
+
+        // Foolproof sky dome fix: flip triangle winding so the *inside* of the dome becomes the
+        // front face, then attach the dome to the main camera so it follows the player. After
+        // this, the dome renders correctly under default backface culling — no shader-property
+        // gymnastics required. Also bumps the camera's far clip plane and sets clearFlags to
+        // Skybox in case the dome is being clipped or overwritten by a solid-colour clear.
+        private void FixSkyDome(Renderer[] renderers)
+        {
+            foreach (var renderer in renderers)
+            {
+                if (renderer == null) continue;
+                if (!IsSkyRenderer(renderer, renderer.gameObject)) continue;
+
+                var mf = renderer.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    var src = mf.sharedMesh;
+                    var flipped = UnityEngine.Object.Instantiate(src);
+                    flipped.name = src.name + "_inverted";
+                    for (int sub = 0; sub < flipped.subMeshCount; sub++)
+                    {
+                        int[] tris = flipped.GetTriangles(sub);
+                        for (int i = 0; i + 2 < tris.Length; i += 3)
+                        {
+                            int swap = tris[i];
+                            tris[i] = tris[i + 2];
+                            tris[i + 2] = swap;
+                        }
+                        flipped.SetTriangles(tris, sub);
+                    }
+                    var norms = flipped.normals;
+                    if (norms != null && norms.Length > 0)
+                    {
+                        for (int i = 0; i < norms.Length; i++) norms[i] = -norms[i];
+                        flipped.normals = norms;
+                    }
+                    flipped.RecalculateBounds();
+                    mf.sharedMesh = flipped;
+                    Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] flipped triangle winding on '{renderer.gameObject.name}'");
+                }
+
+                foreach (var mat in renderer.sharedMaterials)
+                {
+                    if (mat == null) continue;
+                    if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 2f); // default Back; new front = previous back
+                    mat.renderQueue = -1;
+                }
+
+                // Defer parenting to Camera.main until it exists.
+                if (skyDriver == null)
+                {
+                    var go = new GameObject("BaseballSkyDriver");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    skyDriver = go.AddComponent<SkyDriver>();
+                }
+                skyDriver.AttachToCamera(renderer.transform);
+            }
+        }
+
+        private static SkyDriver skyDriver;
+
+        private sealed class SkyDriver : MonoBehaviour
+        {
+            private Transform sky;
+            private Camera attachedCamera;
+
+            public void AttachToCamera(Transform skyTransform)
+            {
+                sky = skyTransform;
+                attachedCamera = null;
+            }
+
+            private void LateUpdate()
+            {
+                if (sky == null) return;
+
+                var cam = Camera.main;
+                if (cam == null) return;
+
+                if (cam != attachedCamera)
+                {
+                    attachedCamera = cam;
+                    cam.farClipPlane = Mathf.Max(cam.farClipPlane, 5000f);
+                    if (cam.clearFlags == CameraClearFlags.SolidColor)
+                        cam.clearFlags = CameraClearFlags.Skybox;
+                    Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] attached sky to Camera.main far={cam.farClipPlane} clear={cam.clearFlags}");
+                }
+
+                // Keep the dome centered on the camera so it never clips and the player
+                // can't walk out of it. World rotation stays fixed.
+                sky.position = cam.transform.position;
+            }
+        }
+
+        private static void LogSkyDiagnostics(Renderer[] renderers)
+        {
+            int found = 0;
+            foreach (var renderer in renderers)
+            {
+                if (renderer == null) continue;
+                bool isSky = renderer.gameObject.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isSky)
+                {
+                    foreach (var m in renderer.sharedMaterials)
+                    {
+                        if (m != null && m.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            isSky = true;
+                            break;
+                        }
+                    }
+                }
+                if (!isSky) continue;
+
+                found++;
+                var go = renderer.gameObject;
+                var b = renderer.bounds;
+                var mat = renderer.sharedMaterial;
+                float cull   = mat != null && mat.HasProperty("_Cull")   ? mat.GetFloat("_Cull")   : -1f;
+                float zwrite = mat != null && mat.HasProperty("_ZWrite") ? mat.GetFloat("_ZWrite") : -1f;
+                int   queue  = mat != null ? mat.renderQueue : -2;
+                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] '{go.name}' active={go.activeInHierarchy} enabled={renderer.enabled} "
+                        + $"pos={go.transform.position} lossyScale={go.transform.lossyScale} "
+                        + $"bounds.center={b.center} bounds.extents={b.extents} "
+                        + $"layer={LayerMask.LayerToName(go.layer)} shader='{(mat != null ? mat.shader.name : "null")}' "
+                        + $"_Cull={cull} _ZWrite={zwrite} queue={queue}");
+            }
+
+            var cam = Camera.main;
+            if (cam != null)
+                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] Camera.main clearFlags={cam.clearFlags} background={cam.backgroundColor} far={cam.farClipPlane} near={cam.nearClipPlane} cullingMask=0x{cam.cullingMask:X8}");
+            else
+                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] Camera.main is null");
+
+            Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] sky renderer count={found}");
         }
 
         private static void ConfigureImportedMaterial(Material mat, Texture mainTex)
@@ -418,6 +570,21 @@ namespace PuckBaseball
 
             string materialName = mat.name ?? string.Empty;
             string textureName = mainTex != null ? mainTex.name ?? string.Empty : string.Empty;
+
+            // Sky dome treatment. The exported dome has outward-facing normals, so URP/Unlit's
+            // default back-face cull makes it invisible from inside. Disable culling. Keep
+            // it as opaque geometry (default queue / ZWrite) — URP's Background queue (1000)
+            // expects a skybox pass that URP/Unlit doesn't provide, which can hide the mesh
+            // entirely.
+            bool isSky = materialName.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0
+                      || textureName.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (isSky)
+            {
+                if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+                mat.renderQueue = -1; // inherit shader default (opaque)
+                return;
+            }
+
             bool needsTransparency =
                 materialName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
                 || textureName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
@@ -455,6 +622,7 @@ namespace PuckBaseball
             {
                 if (mf.sharedMesh == null) continue;
                 if (mf.GetComponent<Collider>() != null) continue;
+                if (IsSkyRenderer(mf.GetComponent<Renderer>(), mf.gameObject)) continue;
 
                 var mc = mf.gameObject.AddComponent<MeshCollider>();
                 mc.sharedMesh = mf.sharedMesh;
@@ -469,6 +637,7 @@ namespace PuckBaseball
             {
                 if (smr.sharedMesh == null) continue;
                 if (smr.GetComponent<Collider>() != null) continue;
+                if (IsSkyRenderer(smr, smr.gameObject)) continue;
 
                 var mc = smr.gameObject.AddComponent<MeshCollider>();
                 mc.sharedMesh = smr.sharedMesh;

@@ -109,12 +109,18 @@ namespace PuckBaseball
                 restored = true;
 
                 if (bodyRigidbody != null)
+                {
                     bodyRigidbody.isKinematic = false;
+                    bodyRigidbody.linearVelocity = Vector3.zero;
+                    bodyRigidbody.angularVelocity = Vector3.zero;
+                }
 
                 if (stickRigidbody != null)
                 {
                     stickRigidbody.collisionDetectionMode = stickCollisionMode;
                     stickRigidbody.isKinematic = false;
+                    stickRigidbody.linearVelocity = Vector3.zero;
+                    stickRigidbody.angularVelocity = Vector3.zero;
                 }
 
                 if (ballRigidbody != null)
@@ -291,6 +297,16 @@ namespace PuckBaseball
             PlaybackPitcherClientId = pitcherClientId;
             playbackCoroutine = instance.StartCoroutine(PlaySequence(seq, pitcher));
             return true;
+        }
+
+        public static void CancelPlayback(string reason = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (!IsPlaying && playbackCoroutine == null && activePlaybackState == null && frozenPlaybackBall == null) return;
+
+            string suffix = string.IsNullOrEmpty(reason) ? "" : $" ({reason})";
+            Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder: cancelling playback{suffix}");
+            StopPlayback();
         }
 
         private static void StopPlayback()

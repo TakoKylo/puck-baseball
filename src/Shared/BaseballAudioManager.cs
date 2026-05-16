@@ -37,6 +37,16 @@ namespace PuckBaseball
         private const string GROUP_PITCH_INTRO = "pitch_intro";
         private const string GROUP_PITCH_OUTRO = "pitch_outro";
         private const string GROUP_CATCHER_CATCH = "catcher_catch";
+        private const string GROUP_HIT_SINGLE = "single";
+        private const string GROUP_HIT_DOUBLE = "double";
+        private const string GROUP_HIT_TRIPLE = "triple";
+        private const string GROUP_HIT_HOMERUN = "homerun";
+        private const string GROUP_JINGLE_SINGLE = "single_jingle";
+        private const string GROUP_JINGLE_DOUBLE = "double_jingle";
+        private const string GROUP_JINGLE_TRIPLE = "triple_jingle";
+        private const string GROUP_JINGLE_HOMERUN = "homerun_jingle";
+        private const float HIT_ANNOUNCER_VOLUME = 1f;
+        private const float HIT_JINGLE_VOLUME = 0.55f;
 
         // Angular velocity thresholds (rad/s) for contact sound selection
         private const float CONTACT_FAST_THRESHOLD = 12f;
@@ -65,6 +75,8 @@ namespace PuckBaseball
         private static bool initialized;
         private static bool messageHandlerRegistered;
         private static bool playBallAnnounced;
+        private static float currentQueuedClipVolume = 1f;
+        private static float currentPitchVolume = 1f;
 
         public static void Initialize(string modDirectory)
         {
@@ -78,17 +90,17 @@ namespace PuckBaseball
             audioSource = managerObject.AddComponent<AudioSource>();
             audioSource.playOnAwake = false;
             audioSource.spatialBlend = 0f;
-            audioSource.volume = 1f;
+            audioSource.volume = 0f;
 
             sfxAudioSource = managerObject.AddComponent<AudioSource>();
             sfxAudioSource.playOnAwake = false;
             sfxAudioSource.spatialBlend = 0f;
-            sfxAudioSource.volume = 1f;
+            sfxAudioSource.volume = GetGameSettingsVolume();
 
             pitchAudioSource = managerObject.AddComponent<AudioSource>();
             pitchAudioSource.playOnAwake = false;
             pitchAudioSource.spatialBlend = 0f;
-            pitchAudioSource.volume = 1f;
+            pitchAudioSource.volume = 0f;
 
             driver = managerObject.AddComponent<BaseballAudioDriver>();
 
@@ -248,6 +260,39 @@ namespace PuckBaseball
             PlaySfxGroupForEveryone(GROUP_CATCHER_CATCH);
         }
 
+        // Plays a random announcer call for the hit alongside the matching jingle on
+        // top of each other. Both ride the sfx pipeline so they layer instead of
+        // serializing through the queued announcer channel.
+        public static void PlayHitResult(BaseballResultSplashType type)
+        {
+            string announcerGroup;
+            string jingleGroup;
+            switch (type)
+            {
+                case BaseballResultSplashType.Single:
+                    announcerGroup = GROUP_HIT_SINGLE;
+                    jingleGroup    = GROUP_JINGLE_SINGLE;
+                    break;
+                case BaseballResultSplashType.Double:
+                    announcerGroup = GROUP_HIT_DOUBLE;
+                    jingleGroup    = GROUP_JINGLE_DOUBLE;
+                    break;
+                case BaseballResultSplashType.Triple:
+                    announcerGroup = GROUP_HIT_TRIPLE;
+                    jingleGroup    = GROUP_JINGLE_TRIPLE;
+                    break;
+                case BaseballResultSplashType.HomeRun:
+                    announcerGroup = GROUP_HIT_HOMERUN;
+                    jingleGroup    = GROUP_JINGLE_HOMERUN;
+                    break;
+                default:
+                    return;
+            }
+
+            PlaySfxGroupForEveryone(announcerGroup, HIT_ANNOUNCER_VOLUME);
+            PlaySfxGroupForEveryone(jingleGroup,    HIT_JINGLE_VOLUME);
+        }
+
         public static void PlayBatterOut(ulong? batterClientId)
         {
             PlayStrikeout(batterClientId);
@@ -348,6 +393,14 @@ namespace PuckBaseball
             LoadExact(GROUP_PITCH_INTRO, "pitch_intro.wav");
             LoadExact(GROUP_PITCH_OUTRO, "pitch_outro.wav");
             LoadExact(GROUP_CATCHER_CATCH, "catcher_catch.wav");
+            LoadNumberedFamily(GROUP_HIT_SINGLE, "single");
+            LoadNumberedFamily(GROUP_HIT_DOUBLE, "double");
+            LoadNumberedFamily(GROUP_HIT_TRIPLE, "triple");
+            LoadNumberedFamily(GROUP_HIT_HOMERUN, "homerun");
+            LoadExact(GROUP_JINGLE_SINGLE, "single_jingle.wav");
+            LoadExact(GROUP_JINGLE_DOUBLE, "double_jingle.wav");
+            LoadExact(GROUP_JINGLE_TRIPLE, "triple_jingle.wav");
+            LoadExact(GROUP_JINGLE_HOMERUN, "homerun_jingle.wav");
         }
 
         private static void LoadFamily(string groupName, string pattern)
@@ -768,6 +821,7 @@ namespace PuckBaseball
             if (sfxAudioSource == null) return;
             if (clips.TryGetValue(clipName, out var clip) && clip != null)
             {
+                sfxAudioSource.volume = GetGameSettingsVolume();
                 sfxAudioSource.PlayOneShot(clip, Mathf.Clamp01(volume * SFX_VOLUME));
             }
             else
@@ -806,7 +860,8 @@ namespace PuckBaseball
                 yield break;
 
             pitchAudioSource.clip = intro;
-            pitchAudioSource.volume = SFX_VOLUME;
+            currentPitchVolume = SFX_VOLUME;
+            pitchAudioSource.volume = GetScaledGameVolume(currentPitchVolume);
             pitchAudioSource.Play();
 
             yield return new WaitForSeconds(intro.length);
@@ -815,7 +870,8 @@ namespace PuckBaseball
                 yield break;
 
             pitchAudioSource.clip = outro;
-            pitchAudioSource.volume = SFX_VOLUME;
+            currentPitchVolume = SFX_VOLUME;
+            pitchAudioSource.volume = GetScaledGameVolume(currentPitchVolume);
             pitchAudioSource.Play();
         }
 
@@ -896,6 +952,7 @@ namespace PuckBaseball
             EnsureMessageHandler();
             FlushDelayedClientClips();
             FlushDelayedSfxClips();
+            ApplyLiveVolumeSettings();
 
             if (audioSource == null || audioSource.isPlaying || pendingClips.Count == 0)
                 return;
@@ -905,7 +962,8 @@ namespace PuckBaseball
             if (clips.TryGetValue(next.ClipName, out var clip) && clip != null)
             {
                 audioSource.clip = clip;
-                audioSource.volume = Mathf.Clamp01(next.Volume * MASTER_VOLUME);
+                currentQueuedClipVolume = Mathf.Clamp01(next.Volume * MASTER_VOLUME);
+                audioSource.volume = GetScaledGameVolume(currentQueuedClipVolume);
                 audioSource.Play();
                 Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: playing '{next.ClipName}'");
             }
@@ -913,6 +971,34 @@ namespace PuckBaseball
             {
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseballAudioManager: clip not loaded: {next.ClipName}");
             }
+        }
+
+        private static void ApplyLiveVolumeSettings()
+        {
+            if (audioSource != null && audioSource.isPlaying)
+                audioSource.volume = GetScaledGameVolume(currentQueuedClipVolume);
+
+            if (sfxAudioSource != null)
+                sfxAudioSource.volume = GetGameSettingsVolume();
+
+            if (pitchAudioSource != null && pitchAudioSource.isPlaying)
+                pitchAudioSource.volume = GetScaledGameVolume(currentPitchVolume);
+        }
+
+        private static float GetScaledGameVolume(float baseVolume)
+        {
+            return Mathf.Clamp01(baseVolume * GetGameSettingsVolume());
+        }
+
+        private static float GetGameSettingsVolume()
+        {
+            try
+            {
+                return Mathf.Clamp01(SettingsManager.GlobalVolume) * Mathf.Clamp01(SettingsManager.GameVolume);
+            }
+            catch { }
+
+            return 1f;
         }
 
         private static void EnsureMessageHandler()

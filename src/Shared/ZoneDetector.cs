@@ -51,14 +51,21 @@ namespace PuckBaseball
             {
                 case ZoneType.HomeRun:
                     if (pos.y >= AIRBORNE_THRESHOLD)
+                    {
                         GameChat.Send("[HOME RUN!] Ball cleared the fence!");
+                        BaseballResultSplash.Broadcast(BaseballResultSplashType.HomeRun);
+                    }
                     else
+                    {
                         GameChat.Send("[Ground Rule Double] Ball bounced over the fence.");
+                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Double);
+                    }
                     BallManager.Server_RespawnBall();
                     break;
 
                 case ZoneType.FoulOOB:
                     GameChat.Send("[FOUL OOB] Ball out of bounds — respawning.");
+                    BaseballResultSplash.Broadcast(BaseballResultSplashType.Foul);
                     BallManager.Server_RespawnBall();
                     break;
             }

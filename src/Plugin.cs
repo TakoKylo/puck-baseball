@@ -53,12 +53,14 @@ namespace PuckBaseball
             BaseRunnerTracker.Initialize();
             DiveManager.Initialize();
             BotAIManager.Initialize();
+            BaseballResultSplash.Initialize();
             BaseballDiagnostics.Initialize();
             PitchRecorder.Initialize();
 
             DebugCommandHandler.Initialize();
 
 #if !SERVER_BUILD
+            ResultSplashUI.Initialize();
             PositionSelectUI.Initialize();
             DebugMenu.Initialize();
 #endif
@@ -72,9 +74,11 @@ namespace PuckBaseball
 #if !SERVER_BUILD
             DebugMenu.Shutdown();
             PositionSelectUI.Shutdown();
+            ResultSplashUI.Shutdown();
 #endif
             PitchRecorder.Shutdown();
             BaseballDiagnostics.Shutdown();
+            BaseballResultSplash.Shutdown();
             BotAIManager.Shutdown();
             DiveManager.Shutdown();
             BaseRunnerTracker.Shutdown();

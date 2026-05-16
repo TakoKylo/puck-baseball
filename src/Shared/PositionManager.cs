@@ -340,8 +340,8 @@ namespace PuckBaseball
             PlayerRole desiredRole = GetRoleForPosition(pos, player.Team);
             if (player.Role == desiredRole) return;
 
+            BaseballSpawnDiagnostics.Log($"ApplyCurrentRoleForHalf start id={player.OwnerClientId} name={player.Username.Value} team={player.Team} baseball={pos} currentRole={player.Role} desiredRole={desiredRole} body={(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F2") : "null")}");
             EnsurePuckPositionReference(player, desiredRole);
-            PuckApiCompat.SetPlayerGameState(player, null, null, desiredRole);
 
             Vector3 spawnPos = player.PlayerBody != null
                 ? player.PlayerBody.transform.position
@@ -358,6 +358,7 @@ namespace PuckBaseball
                 spawnRot = SpawnPointManager.GetSpawnRotation(spawnPos);
 
             PuckApiCompat.RespawnCharacter(player, spawnPos, spawnRot, desiredRole);
+            BaseballSpawnDiagnostics.Log($"ApplyCurrentRoleForHalf done id={player.OwnerClientId} target={spawnPos} desiredRole={desiredRole}");
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: switched {player.Username.Value} to {desiredRole} for {pos} on {player.Team}");
         }
 

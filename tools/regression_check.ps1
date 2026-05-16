@@ -124,6 +124,8 @@ $diagnostics = Read-RepoText "src\Shared\BaseballDiagnostics.cs"
 $debugCommands = Read-RepoText "src\Server\DebugCommandHandler.cs"
 $debugMenu = Read-RepoText "src\Client\DebugMenu.cs"
 $plugin = Read-RepoText "src\Plugin.cs"
+$resultSplash = Read-RepoText "src\Shared\BaseballResultSplash.cs"
+$resultSplashUI = Read-RepoText "src\Client\ResultSplashUI.cs"
 $smokeRunner = Read-RepoText "tools\autonomous_smoke.ps1"
 $minimapPatch = Read-RepoText "src\Client\MinimapHidePatch.cs"
 
@@ -229,6 +231,23 @@ Assert-Contains "Home force outs are checked" $forceOuts "baseIdx\s*=\s*0;\s*bas
 Assert-Contains "Batter contact records batting-team last touch" $ballManager "RegisterBatterHit\(\)[\s\S]*SetPuckLastPlayedBy" "batter hit should explicitly record batting-team puck play"
 Assert-Contains "Ball respawn clears fielder AI movement" $ballManager "Server_RespawnBall\(\)[\s\S]*ClearAllFielderMovement\(\)" "fielders should reset between plays"
 Assert-Contains "Ball respawn returns fielders to spawns" $ballManager "Server_RespawnBall\(\)[\s\S]*TeleportFieldingTeamToSpawns\(\)" "fielders should reset between plays"
+
+Write-Host "`nRunner traversal" -ForegroundColor Cyan
+Assert-Contains "Base touch rejects occupied bases" $baseRunner "IsBaseOccupiedByOtherRunner\(id,\s*next,\s*pm\)" "runners should not be credited with a base still occupied by the runner ahead"
+Assert-Contains "Bot runner tracks base targets" $botAI "runningBotBaseTargets" "bot runners should track intended base indices, not only loose world positions"
+Assert-Contains "Bot runner routes through next base" $botAI "GetNextBaseToward\(currentBase,\s*targetBase\)" "bot runners should traverse bases in order"
+Assert-Contains "Bot runner yields before passing" $botAI "ShouldYieldToRunnerAhead\(id,\s*currentBase,\s*targetBase" "bot runners should not pass live runners ahead on the base path"
+
+Write-Host "`nResult splash UI" -ForegroundColor Cyan
+Assert-FileExists "Result splash bundle exists" "assets\puckbaseball_ui.bundle"
+Assert-Contains "Plugin initializes result splash networking" $plugin "BaseballResultSplash\.Initialize\(\)" "result splash broadcaster should initialize with the mod"
+Assert-Contains "Plugin initializes result splash UI" $plugin "ResultSplashUI\.Initialize\(\)" "client should create result splash UI"
+Assert-Contains "Result splash network message exists" $resultSplash "baseball:ResultSplash" "result splash should use a named network message"
+Assert-Contains "Result splash loads UI bundle" $resultSplashUI "puckbaseball_ui\.bundle" "client UI should load the Unity sprite bundle"
+Assert-Contains "Result splash maps change asset" $resultSplashUI "ChangeSides[\s\S]*`"change`"" "change.png should map to change-sides UI"
+Assert-Contains "Result splash ignores mercy asset" $resultSplashUI "key\s*==\s*`"mercy`"" "mercy.png should not be displayed yet"
+Assert-Contains "At-bat broadcasts strike splash" $atBat "BaseballResultSplashType\.Strike" "called strikes/swinging strikes should show strike UI"
+Assert-Contains "Runner tracker defers hit result" $baseRunner "FlushPendingBatterResult\(\)" "single/double/triple should be emitted at play resolution"
 
 Write-Host "`nUI and known-danger hooks" -ForegroundColor Cyan
 Assert-FileExists "Minimap hide patch file exists" "src\Client\MinimapHidePatch.cs"

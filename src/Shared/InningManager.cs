@@ -145,6 +145,13 @@ namespace PuckBaseball
             BallManager.Server_RespawnBall();
         }
 
+        public static void Server_DebugAdvanceHalfInning(string reason)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            Debug.LogWarning($"[{Plugin.MOD_NAME}] [spawn-diag] DEBUG advancing half-inning reason='{reason}'");
+            AdvanceHalfInning();
+        }
+
         // ── Half-inning advancement ──────────────────────────────────────────
 
         private static void AdvanceHalfInning()
@@ -169,9 +176,12 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: half-inning advanced -> inning {Inning} {(Half == 0 ? "TOP" : "BOT")}");
+            PitchRecorder.CancelPlayback("half-inning change");
+            BaseRunnerTracker.ClearBases();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
             BroadcastState();
             BaseballAudioManager.PlayChangeSides();
+            BaseballResultSplash.Broadcast(BaseballResultSplashType.ChangeSides);
 
             // Advance period in the game engine so the scoreboard reflects the inning
             try
@@ -182,6 +192,20 @@ namespace PuckBaseball
             catch (Exception ex)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] InningManager: error advancing period: {ex.Message}");
+            }
+
+            // Always teleport the new fielding team. SpawnPointManager listens for
+            // FaceOff phase changes, but if the game was already in FaceOff (e.g. a
+            // change-sides during the pre-pitch window) Server_SetGameState above is a
+            // no-op for the phase NetworkVariable and no event fires — leaving the new
+            // fielders stranded at their old batting bench.
+            try
+            {
+                SpawnPointManager.TeleportFieldingTeamToSpawns();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] InningManager: error teleporting fielders on half-inning: {ex.Message}");
             }
         }
 
