@@ -11,6 +11,11 @@ blender/
 *.blend
 *.blend1
 *.blend2
+*.fbx
+*.glb
+*.gltf
+*.obj
+*.mtl
 
 # Illustrator / Adobe
 illustrator/
@@ -25,3 +30,9 @@ illustrator/
 *.avi
 *.zip
 *.rar
+
+# Internal planning/migration docs — only README, CLAUDE, AGENTS are public
+*.md
+!README.md
+!CLAUDE.md
+!AGENTS.md
