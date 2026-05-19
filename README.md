@@ -60,12 +60,28 @@ src/
   Server/                    # Debug/admin commands
   Shared/                    # Baseball gameplay, audio, AI, physics helpers
 assets/
-  stadium.bundle             # Custom stadium AssetBundle
-  sounds/                    # Announcer and SFX clips
+  stadium.bundle             # Custom stadium AssetBundle (includes world-space scoreboard)
+  puckbaseball_ui.bundle     # HUD and result splash UI
 tools/
   regression_check.ps1       # Automated regression harness
   autonomous_smoke.ps1       # Dedicated-server diagnostic smoke runner
 ```
+
+## Gameplay Features
+
+- Full 9-inning game with outs, balls, strikes, walks, fair/foul detection
+- Base running with force outs and tag outs
+- Bot AI: pitching, fielding, base running, and batting
+- World-space scoreboard rendered as stadium geometry
+- Single real-player support — bots auto-fill both teams on FaceOff
+
+### Bot Batter AI
+
+Bot batters have zone awareness and realistic variability:
+
+- **Pitch recognition** — bots ignore pitches beyond 1.5× the zone radius; borderline pitches are chased ~60% of the time at the edge, tapering to 0% at the limit
+- **Miss system** — center pitches miss ~20% of the time, rising to ~55% at the zone edge
+- **Hit variation** — randomized horizontal spray (±38°), loft (grounder to fly ball), and exit speed (70–115% of base)
 
 ## Logs
 

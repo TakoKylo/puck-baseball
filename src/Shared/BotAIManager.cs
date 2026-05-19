@@ -54,7 +54,18 @@ namespace PuckBaseball
         private const float BOT_SWING_FINISH_X = 40f;
         private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
+        private const float HUMAN_PITCHER_FALLBACK_DELAY = 10f; // fallback when human pitcher faces bot batters
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
+        // Bot batter realism
+        private const float BOT_SWING_ZONE_LIMIT  = 1.5f;  // normalized zone-radius beyond which bot always takes the pitch
+        private const float BOT_SWING_CHASE_EDGE  = 0.60f; // chase probability at zone edge (pitchDist=1.0)
+        private const float BOT_BASE_MISS_RATE    = 0.20f; // miss chance for dead-center pitch
+        private const float BOT_EDGE_MISS_EXTRA   = 0.35f; // added miss chance at zone limit
+        private const float BOT_HIT_ANGLE_VARIANCE = 38f;  // ±deg horizontal spray
+        private const float BOT_HIT_LOFT_MIN      = -0.08f; // grounder loft
+        private const float BOT_HIT_LOFT_MAX      =  0.42f; // fly-ball loft
+        private const float BOT_HIT_SPEED_MIN_MULT = 0.70f;
+        private const float BOT_HIT_SPEED_MAX_MULT = 1.15f;
         private const float PITCHER_HIT_PROTECT_SECONDS = 1.0f;
         private const float BOT_FIELDER_RESELECT_SECONDS = 0.35f;
         private const float BOT_FIELDER_BALL_LEAD_SECONDS = 0.35f;
@@ -119,6 +130,7 @@ namespace PuckBaseball
             public Vector3 PeakBladeVelocity;
             public float Elapsed;
             public bool RegisteredHit;
+            public bool WillMiss;
         }
 
         private sealed class BotFieldingState
@@ -485,15 +497,23 @@ namespace PuckBaseball
                 return;
             }
 
-            // Only auto-pitch when the fielding team's pitcher is a bot
             ulong? pitcherId = GetFieldingTeamPitcher();
-            if (!pitcherId.HasValue || !DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+            if (!pitcherId.HasValue) return;
 
+            bool isBotPitcher = DebugCommandHandler.IsFakeClientId(pitcherId.Value);
+            bool isBotBatter  = BatterManager.CurrentBatterClientId.HasValue
+                             && DebugCommandHandler.IsFakeClientId(BatterManager.CurrentBatterClientId.Value);
+
+            // Bot pitcher always auto-pitches. Human pitcher auto-pitches as fallback when facing
+            // bot batters so the game doesn't stall — gives the human time to pitch manually first.
+            if (!isBotPitcher && !isBotBatter) return;
+
+            float delay = isBotPitcher ? AUTO_PITCH_DELAY : HUMAN_PITCHER_FALLBACK_DELAY;
             prePitchTimer += Time.deltaTime;
-            if (prePitchTimer >= AUTO_PITCH_DELAY)
+            if (prePitchTimer >= delay)
             {
                 prePitchTimer = 0f;
-                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: pitcher bot auto-pitching");
+                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher} botBatter={isBotBatter})");
                 if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
                     BallManager.Server_Pitch();
             }
@@ -1023,6 +1043,35 @@ namespace PuckBaseball
 
             if (!TryPredictBotSwingContact(ball, out Vector3 contactPoint, out float timeToContact)) return;
 
+            // ── Pitch recognition ───────────────────────────────────────────
+            float pitchDist = EvaluatePitchDistance(contactPoint);
+
+            // Too far outside — take the pitch
+            if (pitchDist > BOT_SWING_ZONE_LIMIT)
+            {
+                swingFired = true;
+                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot takes ball outside zone (pitchDist={pitchDist:F2})");
+                return;
+            }
+
+            // Borderline — only chase sometimes
+            if (pitchDist > 1.0f)
+            {
+                float chaseChance = Mathf.Lerp(BOT_SWING_CHASE_EDGE, 0f,
+                    (pitchDist - 1.0f) / (BOT_SWING_ZONE_LIMIT - 1.0f));
+                if (UnityEngine.Random.value > chaseChance)
+                {
+                    swingFired = true;
+                    Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot lays off borderline pitch (pitchDist={pitchDist:F2})");
+                    return;
+                }
+            }
+
+            // Decide whether this swing will make contact
+            float missChance = Mathf.Lerp(BOT_BASE_MISS_RATE, BOT_BASE_MISS_RATE + BOT_EDGE_MISS_EXTRA,
+                Mathf.Clamp01(pitchDist / BOT_SWING_ZONE_LIMIT));
+            bool willMiss = UnityEngine.Random.value < missChance;
+
             swingFired = true;
 
             var pm = PlayerManager.Instance;
@@ -1033,7 +1082,19 @@ namespace PuckBaseball
                 return;
             }
 
-            StartBotSwing(batter, ball, contactPoint, timeToContact);
+            StartBotSwing(batter, ball, contactPoint, timeToContact, willMiss);
+        }
+
+        // Returns normalized distance from the strike zone center (0=dead center, 1=zone edge, >1=outside)
+        private static float EvaluatePitchDistance(Vector3 predictedPos)
+        {
+            const float zoneCenterX = -0.474f;
+            const float zoneCenterY = 1.518f;
+            const float zoneHalfX  = 0.825f;
+            const float zoneHalfY  = 1.49f;
+            float nx = Mathf.Abs(predictedPos.x - zoneCenterX) / zoneHalfX;
+            float ny = Mathf.Abs(predictedPos.y - zoneCenterY) / zoneHalfY;
+            return Mathf.Sqrt(nx * nx + ny * ny);
         }
 
         private static void HoldBotBatterReadyPose(float dt)
@@ -1095,7 +1156,7 @@ namespace PuckBaseball
             activeBotFielding = null;
         }
 
-        private static void StartBotSwing(Player batter, Puck ball, Vector3 contactPoint, float timeToContact)
+        private static void StartBotSwing(Player batter, Puck ball, Vector3 contactPoint, float timeToContact, bool willMiss = false)
         {
             Stick stick = batter.Stick;
             Vector2 startAngle = BuildBotSwingAngle(batter, 0f);
@@ -1114,7 +1175,8 @@ namespace PuckBaseball
                 LastBladePosition = stick.BladeHandlePosition,
                 PeakBladeVelocity = Vector3.zero,
                 Elapsed = 0f,
-                RegisteredHit = false
+                RegisteredHit = false,
+                WillMiss = willMiss,
             };
 
             SetPlayerLocked(batter, true, keepStickFree: true);
@@ -1125,7 +1187,7 @@ namespace PuckBaseball
             }
             ReleaseStickPhysics(stick);
             ApplyBotBatterStickInput(batter, startAngle);
-            Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {batter.Username.Value} starts physical swing at {contactPoint} ttc={timeToContact:F2}");
+            Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {batter.Username.Value} starts swing at {contactPoint} ttc={timeToContact:F2} willMiss={willMiss}");
         }
 
         private static void UpdateBotSwing(float dt)
@@ -1284,6 +1346,7 @@ namespace PuckBaseball
         private static bool ShouldBotSwingHit(BotSwingState swing)
         {
             if (swing?.Ball == null) return false;
+            if (swing.WillMiss) return false;
 
             float bladeDist = Vector3.Distance(swing.Stick.BladeHandlePosition, swing.Ball.transform.position);
             if (bladeDist <= BOT_SWING_CONTACT_RADIUS) return true;
@@ -1302,10 +1365,21 @@ namespace PuckBaseball
             Vector3 swingVelocity = swing.PeakBladeVelocity;
             Vector3 horizontal = new Vector3(swingVelocity.x, 0f, swingVelocity.z);
             Vector3 swingDir = horizontal.sqrMagnitude > 0.01f ? horizontal.normalized : CenterFieldDir;
-            if (Vector3.Dot(swingDir, CenterFieldDir) < 0.15f)
+            if (Vector3.Dot(swingDir, CenterFieldDir) < 0.1f)
                 swingDir = CenterFieldDir;
-            Vector3 hitDir = (swingDir + Vector3.up * BOT_HIT_LOFT).normalized;
-            float exitSpeed = Mathf.Max(BOT_HIT_SPEED, swingVelocity.magnitude * 0.85f);
+
+            // Random horizontal spray (pull/push)
+            float spray = UnityEngine.Random.Range(-BOT_HIT_ANGLE_VARIANCE, BOT_HIT_ANGLE_VARIANCE);
+            swingDir = Quaternion.AngleAxis(spray, Vector3.up) * swingDir;
+
+            // Random loft: negative = grounder, positive = fly ball
+            float loft = UnityEngine.Random.Range(BOT_HIT_LOFT_MIN, BOT_HIT_LOFT_MAX);
+            Vector3 hitDir = (swingDir + Vector3.up * loft).normalized;
+
+            // Random exit speed
+            float speedMult = UnityEngine.Random.Range(BOT_HIT_SPEED_MIN_MULT, BOT_HIT_SPEED_MAX_MULT);
+            float baseSpeed = Mathf.Max(swingVelocity.magnitude * 0.85f, BOT_HIT_SPEED * BOT_HIT_SPEED_MIN_MULT);
+            float exitSpeed = Mathf.Min(baseSpeed, BOT_HIT_SPEED) * speedMult;
 
             Rigidbody ballRb = swing.Ball.Rigidbody;
             ballRb.isKinematic = false;

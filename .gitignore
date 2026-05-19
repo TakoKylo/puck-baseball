@@ -3,7 +3,25 @@ obj/
 *.user
 .vs/
 build-errors.log
-blender/
-illustrator/
 Puck/
 Puck.sln
+
+# Blender
+blender/
+*.blend
+*.blend1
+*.blend2
+
+# Illustrator / Adobe
+illustrator/
+*.ai
+*.eps
+*.psd
+*.psb
+
+# Misc large files
+*.mp4
+*.mov
+*.avi
+*.zip
+*.rar

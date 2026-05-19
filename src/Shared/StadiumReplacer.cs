@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace PuckBaseball
 {
@@ -248,6 +249,7 @@ namespace PuckBaseball
 
             FixMaterials();
             SetupStadiumColliders(iceLayer);
+            SetupWorldSpaceCanvases(iceLayer);
 
             DisableCollidersByLayer(iceLayer, "Ice");
             DisableCollidersByLayer(boardsLayer, "Boards");
@@ -652,6 +654,63 @@ namespace PuckBaseball
             mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             mat.DisableKeyword("_ALPHATEST_ON");
             mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        }
+
+        private void SetupWorldSpaceCanvases(int iceLayer)
+        {
+            if (stadiumInstance == null) return;
+
+            var canvases = stadiumInstance.GetComponentsInChildren<Canvas>(true);
+            if (canvases.Length == 0)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] SetupWorldSpaceCanvases: no Canvas components found in stadium.");
+                return;
+            }
+
+            int renderLayer = iceLayer >= 0 ? iceLayer : 0;
+            Camera worldCam = Camera.main;
+            Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
+
+            foreach (var canvas in canvases)
+            {
+                canvas.renderMode = RenderMode.WorldSpace;
+                if (worldCam != null)
+                    canvas.worldCamera = worldCam;
+
+                SetLayerRecursive(canvas.gameObject, renderLayer);
+                canvas.gameObject.SetActive(true);
+
+                // Replace UI/Default (transparent, no ZWrite) with URP/Unlit at Geometry queue
+                // so the scoreboard depth-tests against scene geometry instead of bleeding through trees.
+                if (urpUnlit != null)
+                {
+                    foreach (var image in canvas.GetComponentsInChildren<Image>(true))
+                    {
+                        Texture tex = image.sprite != null ? (Texture)image.sprite.texture : null;
+                        var mat = new Material(urpUnlit);
+                        if (tex != null)
+                        {
+                            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+                            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+                        }
+                        if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 1f);
+                        mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
+                        image.material = mat;
+                        Debug.Log($"[{Plugin.MOD_NAME}] SetupWorldSpaceCanvases: patched '{image.gameObject.name}' tex={tex?.name ?? "none"}");
+                    }
+                }
+
+                Debug.Log($"[{Plugin.MOD_NAME}] SetupWorldSpaceCanvases: '{canvas.gameObject.name}' pos={canvas.transform.position} size={canvas.GetComponent<RectTransform>()?.sizeDelta} scale={canvas.transform.localScale} layer={renderLayer}");
+            }
+
+            Debug.Log($"[{Plugin.MOD_NAME}] SetupWorldSpaceCanvases: configured {canvases.Length} canvas(es).");
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            foreach (Transform child in go.transform)
+                SetLayerRecursive(child.gameObject, layer);
         }
 
         private void SetupStadiumColliders(int iceLayer)

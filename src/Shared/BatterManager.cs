@@ -348,6 +348,8 @@ namespace PuckBaseball
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username.Value} up to bat");
                     GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
+                    if (!DebugCommandHandler.IsFakeClientId(lineup[slot]))
+                        GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
                 }
                 else
                 {
