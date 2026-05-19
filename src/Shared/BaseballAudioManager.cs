@@ -51,7 +51,7 @@ namespace PuckBaseball
         // Angular velocity thresholds (rad/s) for contact sound selection
         private const float CONTACT_FAST_THRESHOLD = 12f;
         private const float CONTACT_SLOW_THRESHOLD =  9f;
-        private const float PITCH_SOUND_MIN_SPEED = 8f;
+        private const float PITCH_SOUND_MIN_SPEED = 5f;
         private const float HIT_SOUND_MIN_SPEED = 10f;
         private const float FLY_SOUND_MIN_SPEED = 18f;
         private const float FLY_BALL_ARC_ANGLE_THRESHOLD = 45f;

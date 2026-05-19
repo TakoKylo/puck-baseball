@@ -92,6 +92,25 @@ namespace PuckBaseball
         {
             BotAIManager.ClearAllRunnerMovement();
             BatterManager.RestoreAllTossedSticks();
+
+            // Send any remaining live runners back to their bench before clearing.
+            var pm = PlayerManager.Instance;
+            if (pm != null && liveRunners.Count > 0)
+            {
+                foreach (ulong id in liveRunners.ToList())
+                {
+                    try
+                    {
+                        var player = pm.GetPlayerByClientId(id);
+                        if (player == null) continue;
+                        var pos   = PositionManager.GetPositionForPlayer(player);
+                        var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
+                        if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
+                    }
+                    catch { }
+                }
+            }
+
             liveRunners.Clear();
             runnerLastBase.Clear();
             forcedRunners.Clear();
@@ -447,11 +466,25 @@ namespace PuckBaseball
 
             if (!endsHalf)
             {
+                // Send the retired runner to their bench slot.
+                try
+                {
+                    var pm     = PlayerManager.Instance;
+                    var player = pm?.GetPlayerByClientId(runnerId);
+                    if (player != null)
+                    {
+                        var pos   = PositionManager.GetPositionForPlayer(player);
+                        var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
+                        if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
+                    }
+                }
+                catch { }
+
                 GameStateManager.TransitionTo(BaseballState.PlayDead);
                 FlushPendingBatterResult();
                 BallManager.Server_RespawnBall();
             }
-            // If endsHalf, InningManager.AdvanceHalfInning handles state reset and ball respawn
+            // If endsHalf, InningManager.AdvanceHalfInning → ClearBases benches remaining runners
         }
     }
 }

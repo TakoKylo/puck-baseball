@@ -175,6 +175,13 @@ namespace PuckBaseball
 
             foreach (var root in rootObjects)
             {
+                // Never hide a previously spawned stadium instance — it is about to be
+                // destroyed by RestoreOriginalArena's deferred Destroy, but it is still
+                // present in GetRootGameObjects. Hiding it would disable the shared
+                // material renderers that the new instance also uses.
+                if (root.name == $"{PrefabName}_Instance")
+                    continue;
+
                 bool shouldKeep = false;
                 foreach (var keyword in keepKeywords)
                 {
@@ -360,10 +367,12 @@ namespace PuckBaseball
 
                     string shaderName = mat.shader.name;
 
-                    // Force-replace the glTF bundled shader regardless of isSupported.
-                    // Also catch any other Shader Graph variants that may not render correctly.
+                    // Remap glTF / Shader Graph materials AND any that are already on the
+                    // replacement shader (subsequent apply calls must re-transfer textures
+                    // because the previous instance was destroyed without restoring them).
                     bool needsRemap = shaderName.IndexOf("glTF", StringComparison.OrdinalIgnoreCase) >= 0
-                                   || shaderName.IndexOf("Shader Graphs", StringComparison.OrdinalIgnoreCase) >= 0;
+                                   || shaderName.IndexOf("Shader Graphs", StringComparison.OrdinalIgnoreCase) >= 0
+                                   || (replacement != null && shaderName == replacement.name);
 
                     if (needsRemap)
                     {
@@ -516,47 +525,48 @@ namespace PuckBaseball
             }
         }
 
+        private static readonly string[] DiagnosticObjectKeywords = { "sky", "cloud", "tree", "background" };
+
         private static void LogSkyDiagnostics(Renderer[] renderers)
         {
             int found = 0;
             foreach (var renderer in renderers)
             {
                 if (renderer == null) continue;
-                bool isSky = renderer.gameObject.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (!isSky)
-                {
-                    foreach (var m in renderer.sharedMaterials)
-                    {
-                        if (m != null && m.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            isSky = true;
-                            break;
-                        }
-                    }
-                }
-                if (!isSky) continue;
+                string nameLower = renderer.gameObject.name.ToLowerInvariant();
+                bool relevant = false;
+                foreach (var kw in DiagnosticObjectKeywords)
+                    if (nameLower.Contains(kw)) { relevant = true; break; }
+                if (!relevant) continue;
 
                 found++;
-                var go = renderer.gameObject;
-                var b = renderer.bounds;
+                var go  = renderer.gameObject;
+                var b   = renderer.bounds;
                 var mat = renderer.sharedMaterial;
                 float cull   = mat != null && mat.HasProperty("_Cull")   ? mat.GetFloat("_Cull")   : -1f;
                 float zwrite = mat != null && mat.HasProperty("_ZWrite") ? mat.GetFloat("_ZWrite") : -1f;
-                int   queue  = mat != null ? mat.renderQueue : -2;
-                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] '{go.name}' active={go.activeInHierarchy} enabled={renderer.enabled} "
-                        + $"pos={go.transform.position} lossyScale={go.transform.lossyScale} "
-                        + $"bounds.center={b.center} bounds.extents={b.extents} "
-                        + $"layer={LayerMask.LayerToName(go.layer)} shader='{(mat != null ? mat.shader.name : "null")}' "
-                        + $"_Cull={cull} _ZWrite={zwrite} queue={queue}");
+                string texName = "null";
+                if (mat != null)
+                {
+                    if (mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") != null)
+                        texName = mat.GetTexture("_BaseMap").name;
+                    else if (mat.HasProperty("_MainTex") && mat.GetTexture("_MainTex") != null)
+                        texName = mat.GetTexture("_MainTex").name;
+                }
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] '{go.name}' active={go.activeInHierarchy} enabled={renderer.enabled} "
+                        + $"layer={LayerMask.LayerToName(go.layer)}({go.layer}) pos={go.transform.position} "
+                        + $"bounds={b.center} extents={b.extents} "
+                        + $"shader='{(mat != null ? mat.shader.name : "null")}' tex={texName} "
+                        + $"_Cull={cull} _ZWrite={zwrite} queue={(mat != null ? mat.renderQueue : -2)}");
             }
 
             var cam = Camera.main;
             if (cam != null)
-                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] Camera.main clearFlags={cam.clearFlags} background={cam.backgroundColor} far={cam.farClipPlane} near={cam.nearClipPlane} cullingMask=0x{cam.cullingMask:X8}");
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] Camera.main clearFlags={cam.clearFlags} far={cam.farClipPlane} cullingMask=0x{cam.cullingMask:X8}");
             else
-                Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] Camera.main is null");
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] Camera.main is null");
 
-            Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] sky renderer count={found}");
+            Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] env renderer count={found}");
         }
 
         private static void ConfigureImportedMaterial(Material mat, Texture mainTex)
@@ -580,8 +590,31 @@ namespace PuckBaseball
                       || textureName.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0;
             if (isSky)
             {
-                if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
-                mat.renderQueue = -1; // inherit shader default (opaque)
+                if (mat.HasProperty("_Cull"))   mat.SetFloat("_Cull",   0f);
+                if (mat.HasProperty("_ZWrite"))  mat.SetFloat("_ZWrite", 1f);
+                mat.renderQueue = -1;
+                return;
+            }
+
+            // Billboards, shaped signs, and circle overlays use alpha cutout.
+            bool needsAlphaCutout =
+                materialName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (needsAlphaCutout)
+            {
+                if (mat.HasProperty("_ZWrite"))    mat.SetFloat("_ZWrite",   1f);
+                if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
+                if (mat.HasProperty("_Cutoff"))    mat.SetFloat("_Cutoff",    0.4f);
+                mat.EnableKeyword("_ALPHATEST_ON");
+                mat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest; // 2450
                 return;
             }
 
@@ -591,11 +624,23 @@ namespace PuckBaseball
                 || materialName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
                 || textureName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
                 || materialName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0;
+                || textureName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            bool isBackground =
+                materialName.IndexOf("background", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("bgview", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("bg_view", StringComparison.OrdinalIgnoreCase) >= 0;
 
             if (!needsTransparency)
             {
-                mat.renderQueue = -1;
+                // URP opaque pass requires ZWrite=1 — glTF alpha-blend/mask materials
+                // carry _ZWrite=0 from the importer which makes them invisible in URP.
+                if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 1f);
+                // Background panel renders at queue 1999 so the sky dome (2000) draws on
+                // top of it in regions where both overlap.
+                mat.renderQueue = isBackground ? 1999 : -1;
                 return;
             }
 
@@ -621,6 +666,10 @@ namespace PuckBaseball
             foreach (var mf in stadiumInstance.GetComponentsInChildren<MeshFilter>(true))
             {
                 if (mf.sharedMesh == null) continue;
+                // Always assign the layer so the PlayerCamera renders this object —
+                // do this before the collider/sky checks that skip collider creation.
+                mf.gameObject.layer = iceLayer;
+
                 if (mf.GetComponent<Collider>() != null) continue;
                 if (IsSkyRenderer(mf.GetComponent<Renderer>(), mf.gameObject)) continue;
 
@@ -628,7 +677,6 @@ namespace PuckBaseball
                 mc.sharedMesh = mf.sharedMesh;
                 mc.convex = false;
                 mc.sharedMaterial = icePhysicsMaterial;
-                mf.gameObject.layer = iceLayer;
                 added++;
             }
 
@@ -636,6 +684,8 @@ namespace PuckBaseball
             foreach (var smr in stadiumInstance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
                 if (smr.sharedMesh == null) continue;
+                smr.gameObject.layer = iceLayer;
+
                 if (smr.GetComponent<Collider>() != null) continue;
                 if (IsSkyRenderer(smr, smr.gameObject)) continue;
 
@@ -643,7 +693,6 @@ namespace PuckBaseball
                 mc.sharedMesh = smr.sharedMesh;
                 mc.convex = false;
                 mc.sharedMaterial = icePhysicsMaterial;
-                smr.gameObject.layer = iceLayer;
                 added++;
             }
 

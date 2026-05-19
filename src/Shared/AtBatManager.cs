@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Netcode;
@@ -15,6 +16,8 @@ namespace PuckBaseball
 
         public static int Balls   { get; private set; } = 0;
         public static int Strikes { get; private set; } = 0;
+
+        public static event Action OnCountChanged;
 
         private static bool initialized = false;
 
@@ -78,9 +81,17 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
                 InningManager.Server_AddOut();
                 if (!endsHalfInning)
+                {
                     BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
-                Reset();
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
+                    Reset();
+                    GameStateManager.TransitionTo(BaseballState.PrePitch);
+                    BallManager.Server_RespawnBall();
+                }
+                else
+                {
+                    Reset();
+                    GameStateManager.TransitionTo(BaseballState.PrePitch);
+                }
             }
             else
             {
@@ -89,6 +100,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BallManager.Server_RespawnBall();
                 BatterManager.LockBatterInBox(); // snap back to box and freeze
             }
         }
@@ -113,6 +125,7 @@ namespace PuckBaseball
                 BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BallManager.Server_RespawnBall();
             }
             else
             {
@@ -121,6 +134,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayBall();
                 Broadcast();
                 GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BallManager.Server_RespawnBall();
                 BatterManager.LockBatterInBox();
             }
         }
@@ -224,6 +238,8 @@ namespace PuckBaseball
                 writer.WriteByte((byte)Strikes);
                 mgr.SendNamedMessage(MSG_COUNT, clientId, writer);
             }
+
+            OnCountChanged?.Invoke();
         }
 
         private static void OnCountReceived(ulong _, FastBufferReader reader)
@@ -232,6 +248,7 @@ namespace PuckBaseball
             reader.ReadByte(out byte s);
             Balls   = b;
             Strikes = s;
+            OnCountChanged?.Invoke();
         }
     }
 }
