@@ -49,6 +49,36 @@ namespace PuckBaseball
             currentBatterName = "";
         }
 
+        public static bool TryBotCatch(Stick stick, Puck targetPuck)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return false;
+            if (stick?.Player == null || targetPuck == null) return false;
+            if (targetPuck != BallManager.CurrentBall) return false;
+            if (stick.Player.Team != InningManager.FieldingTeam) return false;
+            if (!battedAirCatchable) return false;
+            if (targetPuck.transform.position.y <= AIRBORNE_MIN_Y) return false;
+
+            Attach(targetPuck);
+            var watcher = targetPuck.GetComponent<BallAirCatchWatcher>();
+            if (watcher == null || watcher.holding) return false;
+
+            string batterName = currentBatterName;
+            string fielderName = stick.Player.Username.Value.ToString();
+            battedAirCatchable = false;
+            BallManager.RegisterStickControl(stick, "bot-fly-catch");
+            FoulDetector.ClearBallInPlay();
+            GameStateManager.TransitionTo(BaseballState.PlayDead);
+
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: bot fly out by {fielderName}");
+            watcher.holdCoroutine = watcher.StartCoroutine(watcher.HoldAtStickThenDrop(
+                stick,
+                targetPuck.transform.position,
+                true,
+                batterName,
+                fielderName));
+            return true;
+        }
+
         private void Awake()
         {
             puck = GetComponent<Puck>();
@@ -84,7 +114,7 @@ namespace PuckBaseball
         private void TryCatchWithStick(Stick stick, Collision collision)
         {
             if (stick?.Player == null) return;
-            if (stick.Player.Team.Value != InningManager.FieldingTeam) return;
+            if (stick.Player.Team != InningManager.FieldingTeam) return;
             if (!IsAirborne()) return;
             if (!IsPuckComingIntoStick(collision)) return;
 
@@ -273,8 +303,8 @@ namespace PuckBaseball
 
         private static Player GetOtherPlayer(Collision collision)
         {
-            var body = collision.collider?.GetComponentInParent<PlayerBodyV2>()
-                ?? collision.gameObject?.GetComponentInParent<PlayerBodyV2>();
+            var body = collision.collider?.GetComponentInParent<PlayerBody>()
+                ?? collision.gameObject?.GetComponentInParent<PlayerBody>();
             return body?.Player;
         }
 

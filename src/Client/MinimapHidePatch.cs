@@ -10,7 +10,7 @@ namespace PuckBaseball
         public static void Postfix(UIMinimap __instance)
         {
             if (Application.isBatchMode) return;
-            __instance.Hide(ignoreAlwaysVisible: true);
+            __instance.Hide();
         }
     }
 
@@ -21,7 +21,7 @@ namespace PuckBaseball
         public static bool Prefix(UIMinimap __instance)
         {
             if (Application.isBatchMode) return false;
-            __instance.Hide(ignoreAlwaysVisible: true);
+            __instance.Hide();
             return false;
         }
     }

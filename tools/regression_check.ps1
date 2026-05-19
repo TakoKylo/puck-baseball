@@ -124,6 +124,8 @@ $diagnostics = Read-RepoText "src\Shared\BaseballDiagnostics.cs"
 $debugCommands = Read-RepoText "src\Server\DebugCommandHandler.cs"
 $debugMenu = Read-RepoText "src\Client\DebugMenu.cs"
 $plugin = Read-RepoText "src\Plugin.cs"
+$resultSplash = Read-RepoText "src\Shared\BaseballResultSplash.cs"
+$resultSplashUI = Read-RepoText "src\Client\ResultSplashUI.cs"
 $smokeRunner = Read-RepoText "tools\autonomous_smoke.ps1"
 $minimapPatch = Read-RepoText "src\Client\MinimapHidePatch.cs"
 
@@ -167,6 +169,15 @@ Assert-NotContains "StartBotSwing does not force stick kinematic" $startBotSwing
 Assert-NotContains "UpdateBotSwing does not force stick kinematic" $updateBotSwing "isKinematic\s*=\s*true" "bot batter swing should not set stick kinematic"
 Assert-Contains "Bot swing input clamps to Puck limits" $botAI "ClampStickAngle\(PlayerInput input" "bot stick input should stay inside player input limits"
 
+Write-Host "`nBot fielder autonomy" -ForegroundColor Cyan
+$airCatchWatcher = Read-RepoText "src\Shared\BallAirCatchWatcher.cs"
+Assert-Contains "Bot fielder predicts fly-ball landing" $botAI "TryPredictLandingTime\(pos,\s*velocity" "fielders should predict airborne landing points, not only chase current puck position"
+Assert-Contains "Bot fielder scores position fit" $botAI "IsOutfieldPosition\(pos\)[\s\S]*IsInfieldPosition\(pos\)" "fielder selection should account for baseball position fit"
+Assert-Contains "Bot fielder covers force base" $botAI "UpdateBaseCover\(pm,\s*projectedPlay,\s*activeBotFielderId\)" "defense should send a second bot to cover force-play targets"
+Assert-Contains "Bot fielder plans defensive play" $botAI "PlanDefensivePlay\(state\.Ball\.transform\.position\)" "fielders should choose force/tag targets after controlling the puck"
+Assert-Contains "Bot fielder throws to planned target" $botAI "ExecuteBotFielderThrow\(state\)" "fielders should throw after fielding instead of only touching the puck"
+Assert-Contains "Bot fielder can trigger fly out catch" $airCatchWatcher "public\s+static\s+bool\s+TryBotCatch\(Stick stick,\s*Puck targetPuck\)" "bot fielders should be able to complete fly outs without relying on human stick collisions"
+
 Write-Host "`nCatcher role and player locking" -ForegroundColor Cyan
 $teamRole = Get-Region $positionManager "public static PlayerRole GetRoleForPosition(BaseballPosition pos, PlayerTeam team)" "public static void ApplyCurrentRoleForHalf"
 Assert-RegionFound "team-aware catcher role region exists" $teamRole "GetRoleForPosition(BaseballPosition pos, PlayerTeam team)"
@@ -178,7 +189,7 @@ Assert-Contains "Fielding teleports apply current roles" $spawnPointManager "Tel
 Assert-Contains "Human fielder sticks stay free while movement unlocks" $botAI "isFielder\s*&&\s*!DebugCommandHandler\.IsFakeClientId\(player\.OwnerClientId\)" "human fielders should not have sticks frozen during live play"
 
 Write-Host "`nBot lifecycle and cleanup" -ForegroundColor Cyan
-Assert-Contains "DebugCommandHandler listens for player removal" $debugCommands "Event_OnPlayerRemoved" "bots should clear when the last real player leaves"
+Assert-Contains "DebugCommandHandler listens for player removal" $debugCommands "Event_Everyone_OnPlayerRemoved" "bots should clear when the last real player leaves"
 Assert-Contains "FaceOff autofill requires real players" $debugCommands "phase\s*==\s*GamePhase\.FaceOff[\s\S]*CountRealPlayers\(\)\s*==\s*0[\s\S]*return;" "bot autofill must not run with no real players"
 Assert-Contains "FillBots requires real players" $debugCommands "FillBots\(ulong sender\)[\s\S]*CountRealPlayers\(\)\s*==\s*0[\s\S]*not spawning bots" "manual/auto fill should not spawn bots into empty server"
 Assert-Contains "ClearBots scans active fake clients" $debugCommands "ClearBots\(\)[\s\S]*GetPlayers\(\)[\s\S]*IsFakeClientId\(player\.OwnerClientId\)" "ClearBots should remove orphan fake players, not only list members"
@@ -216,13 +227,31 @@ $forceOuts = Get-Region $baseRunner "private static void CheckForceOuts" "privat
 $tagOuts = Get-Region $baseRunner "private static void CheckTagOuts" "private static void RecordOut"
 Assert-Contains "Force outs require fielding-team touch" $forceOuts "PuckLastTouchedByTeam\s*!=\s*InningManager\.FieldingTeam[\s\S]*return;" "batting-team contact should not create force outs"
 Assert-Contains "Tag outs require fielding-team touch" $tagOuts "PuckLastTouchedByTeam\s*!=\s*InningManager\.FieldingTeam[\s\S]*return;" "batting-team contact should not create tag outs"
+Assert-Contains "Home force outs are checked" $forceOuts "baseIdx\s*=\s*0;\s*baseIdx\s*<=\s*3" "bases-loaded force plays should include home plate"
 Assert-Contains "Batter contact records batting-team last touch" $ballManager "RegisterBatterHit\(\)[\s\S]*SetPuckLastPlayedBy" "batter hit should explicitly record batting-team puck play"
 Assert-Contains "Ball respawn clears fielder AI movement" $ballManager "Server_RespawnBall\(\)[\s\S]*ClearAllFielderMovement\(\)" "fielders should reset between plays"
 Assert-Contains "Ball respawn returns fielders to spawns" $ballManager "Server_RespawnBall\(\)[\s\S]*TeleportFieldingTeamToSpawns\(\)" "fielders should reset between plays"
 
+Write-Host "`nRunner traversal" -ForegroundColor Cyan
+Assert-Contains "Base touch rejects occupied bases" $baseRunner "IsBaseOccupiedByOtherRunner\(id,\s*next,\s*pm\)" "runners should not be credited with a base still occupied by the runner ahead"
+Assert-Contains "Bot runner tracks base targets" $botAI "runningBotBaseTargets" "bot runners should track intended base indices, not only loose world positions"
+Assert-Contains "Bot runner routes through next base" $botAI "GetNextBaseToward\(currentBase,\s*targetBase\)" "bot runners should traverse bases in order"
+Assert-Contains "Bot runner yields before passing" $botAI "ShouldYieldToRunnerAhead\(id,\s*currentBase,\s*targetBase" "bot runners should not pass live runners ahead on the base path"
+
+Write-Host "`nResult splash UI" -ForegroundColor Cyan
+Assert-FileExists "Result splash bundle exists" "assets\puckbaseball_ui.bundle"
+Assert-Contains "Plugin initializes result splash networking" $plugin "BaseballResultSplash\.Initialize\(\)" "result splash broadcaster should initialize with the mod"
+Assert-Contains "Plugin initializes result splash UI" $plugin "ResultSplashUI\.Initialize\(\)" "client should create result splash UI"
+Assert-Contains "Result splash network message exists" $resultSplash "baseball:ResultSplash" "result splash should use a named network message"
+Assert-Contains "Result splash loads UI bundle" $resultSplashUI "puckbaseball_ui\.bundle" "client UI should load the Unity sprite bundle"
+Assert-Contains "Result splash maps change asset" $resultSplashUI "ChangeSides[\s\S]*`"change`"" "change.png should map to change-sides UI"
+Assert-Contains "Result splash ignores mercy asset" $resultSplashUI "key\s*==\s*`"mercy`"" "mercy.png should not be displayed yet"
+Assert-Contains "At-bat broadcasts strike splash" $atBat "BaseballResultSplashType\.Strike" "called strikes/swinging strikes should show strike UI"
+Assert-Contains "Runner tracker defers hit result" $baseRunner "FlushPendingBatterResult\(\)" "single/double/triple should be emitted at play resolution"
+
 Write-Host "`nUI and known-danger hooks" -ForegroundColor Cyan
 Assert-FileExists "Minimap hide patch file exists" "src\Client\MinimapHidePatch.cs"
-Assert-Contains "Minimap Show is suppressed" $minimapPatch "HarmonyPatch\(typeof\(UIMinimap\),\s*nameof\(UIMinimap\.Show\)\)[\s\S]*Hide\(ignoreAlwaysVisible:\s*true\)[\s\S]*return\s+false" "minimap should stay hidden until custom minimap exists"
+Assert-Contains "Minimap Show is suppressed" $minimapPatch "HarmonyPatch\(typeof\(UIMinimap\),\s*nameof\(UIMinimap\.Show\)\)[\s\S]*Hide\(\)[\s\S]*return\s+false" "minimap should stay hidden until custom minimap exists"
 $allSource = Get-ChildItem -Path (Join-Path $Root "src") -Recurse -Filter *.cs | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw } | Out-String
 Assert-NotContains "Do not subscribe to blue position-set dependency event" $allSource "AddEventListener\(\s*`"Event_OnBluePlayerPositionsSet`"" "subscribing to this event causes dependency loops"
 Assert-NotContains "Do not subscribe to red position-set dependency event" $allSource "AddEventListener\(\s*`"Event_OnRedPlayerPositionsSet`"" "subscribing to this event causes dependency loops"

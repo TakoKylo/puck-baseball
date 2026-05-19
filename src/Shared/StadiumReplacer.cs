@@ -15,6 +15,7 @@ namespace PuckBaseball
         private GameObject stadiumPrefab;
         private GameObject stadiumInstance;
         private string modDir;
+        private int appliedSceneHandle = -1;
 
         private readonly List<RendererRecord> hiddenRenderers = new List<RendererRecord>();
         private readonly List<ColliderRecord> disabledColliders = new List<ColliderRecord>();
@@ -28,33 +29,42 @@ namespace PuckBaseball
             modDir = GetModDirectory();
             TryLoadBundleAndPrefab();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelSpawned",
-                Event_OnLevelSpawned
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned",
+                Event_Everyone_OnLevelSpawned
             );
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelDestroyed",
-                Event_OnLevelDestroyed
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelDespawned",
+                Event_Everyone_OnLevelDespawned
             );
+
+            EventManager.AddEventListener(
+                "Event_OnSceneLoaded",
+                Event_OnSceneLoaded
+            );
+
+            TryApplyExistingLevel("enable");
 
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer enabled. Bundle loaded: {bundle != null}");
         }
 
         public void Disable()
         {
-            if (MonoBehaviourSingleton<EventManager>.Instance != null)
-            {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelSpawned",
-                    Event_OnLevelSpawned
-                );
+            EventManager.RemoveEventListener(
+                "Event_Everyone_OnLevelSpawned",
+                Event_Everyone_OnLevelSpawned
+            );
 
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelDestroyed",
-                    Event_OnLevelDestroyed
-                );
-            }
+            EventManager.RemoveEventListener(
+                "Event_Everyone_OnLevelDespawned",
+                Event_Everyone_OnLevelDespawned
+            );
+
+            EventManager.RemoveEventListener(
+                "Event_OnSceneLoaded",
+                Event_OnSceneLoaded
+            );
 
             RestoreOriginalArena();
 
@@ -66,7 +76,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer disabled.");
         }
 
-        private void Event_OnLevelSpawned(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelSpawned(Dictionary<string, object> message)
         {
             if (stadiumPrefab == null)
             {
@@ -74,18 +84,63 @@ namespace PuckBaseball
                 return;
             }
 
-            ApplyCustomStadium();
+            var level = message != null && message.TryGetValue("level", out var levelObj)
+                ? levelObj as Level
+                : null;
+
+            ApplyCustomStadium(level);
         }
 
-        private void Event_OnLevelDestroyed(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelDespawned(Dictionary<string, object> message)
         {
             ZoneDetector.Reset();
             RestoreOriginalArena();
         }
 
-        private void ApplyCustomStadium()
+        private void Event_OnSceneLoaded(Dictionary<string, object> message)
+        {
+            TryApplyExistingLevel("sceneLoaded");
+        }
+
+        private bool TryApplyExistingLevel(string reason)
+        {
+            if (stadiumPrefab == null)
+                return false;
+
+            Level selectedLevel = null;
+            var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+
+            foreach (var level in UnityEngine.Object.FindObjectsOfType<Level>(true))
+            {
+                if (level == null)
+                    continue;
+
+                var scene = level.gameObject.scene;
+                if (!scene.IsValid() || !scene.isLoaded)
+                    continue;
+
+                selectedLevel = level;
+                if (scene.handle == activeScene.handle)
+                    break;
+            }
+
+            if (selectedLevel == null)
+                return false;
+
+            var selectedScene = selectedLevel.gameObject.scene;
+            if (stadiumInstance != null && appliedSceneHandle == selectedScene.handle)
+                return false;
+
+            Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: applying to existing level from {reason}.");
+            ApplyCustomStadium(selectedLevel);
+            return true;
+        }
+
+        private void ApplyCustomStadium(Level level)
         {
             Debug.Log($"[{Plugin.MOD_NAME}] Applying baseball stadium...");
+
+            RestoreOriginalArena();
 
             int iceLayer    = LayerMask.NameToLayer("Ice");
             int boardsLayer = LayerMask.NameToLayer("Boards");
@@ -94,8 +149,15 @@ namespace PuckBaseball
 
             Debug.Log($"[{Plugin.MOD_NAME}] Layers - Ice:{iceLayer}, Boards:{boardsLayer}, GoalPost:{goalPostLayer}, GoalNet:{goalNetLayer}");
 
-            GameObject[] rootObjects = UnityEngine.SceneManagement.SceneManager
-                .GetActiveScene().GetRootGameObjects();
+            UnityEngine.SceneManagement.Scene levelScene = level != null
+                ? level.gameObject.scene
+                : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (!levelScene.IsValid() || !levelScene.isLoaded)
+                levelScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+
+            GameObject[] rootObjects = levelScene.GetRootGameObjects();
+            appliedSceneHandle = levelScene.handle;
+            Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: targeting scene '{levelScene.name}' with {rootObjects.Length} root objects");
 
             string[] keepKeywords = new string[]
             {
@@ -113,6 +175,13 @@ namespace PuckBaseball
 
             foreach (var root in rootObjects)
             {
+                // Never hide a previously spawned stadium instance — it is about to be
+                // destroyed by RestoreOriginalArena's deferred Destroy, but it is still
+                // present in GetRootGameObjects. Hiding it would disable the shared
+                // material renderers that the new instance also uses.
+                if (root.name == $"{PrefabName}_Instance")
+                    continue;
+
                 bool shouldKeep = false;
                 foreach (var keyword in keepKeywords)
                 {
@@ -172,6 +241,8 @@ namespace PuckBaseball
 
             stadiumInstance = UnityEngine.Object.Instantiate(stadiumPrefab);
             stadiumInstance.name = $"{PrefabName}_Instance";
+            if (levelScene.IsValid() && levelScene.isLoaded)
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(stadiumInstance, levelScene);
 
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium spawned at origin.");
 
@@ -187,6 +258,19 @@ namespace PuckBaseball
 
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium position: {stadiumInstance.transform.position}");
             Debug.Log($"[{Plugin.MOD_NAME}] Hidden {hiddenRenderers.Count} renderers, disabled {disabledColliders.Count} colliders.");
+        }
+
+        private static bool IsSkyRenderer(Renderer renderer, GameObject go)
+        {
+            if (go != null && go.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (renderer == null) return false;
+            foreach (var mat in renderer.sharedMaterials)
+            {
+                if (mat != null && mat.name.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
         }
 
         private void SetupZoneDetectors()
@@ -257,7 +341,7 @@ namespace PuckBaseball
             Shader urpUnlit     = Shader.Find("Universal Render Pipeline/Unlit");
             Shader legacyDiff   = Shader.Find("Legacy Shaders/Diffuse");
 
-            Shader replacement = urpLit ?? urpSimpleLit ?? urpUnlit ?? legacyDiff;
+            Shader replacement = urpUnlit ?? urpSimpleLit ?? urpLit ?? legacyDiff;
 
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials: URP/Lit={urpLit != null}, URP/SimpleLit={urpSimpleLit != null}, URP/Unlit={urpUnlit != null}, Legacy/Diffuse={legacyDiff != null}");
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials: using replacement shader '{(replacement != null ? replacement.name : "NONE")}'");
@@ -283,10 +367,12 @@ namespace PuckBaseball
 
                     string shaderName = mat.shader.name;
 
-                    // Force-replace the glTF bundled shader regardless of isSupported.
-                    // Also catch any other Shader Graph variants that may not render correctly.
+                    // Remap glTF / Shader Graph materials AND any that are already on the
+                    // replacement shader (subsequent apply calls must re-transfer textures
+                    // because the previous instance was destroyed without restoring them).
                     bool needsRemap = shaderName.IndexOf("glTF", StringComparison.OrdinalIgnoreCase) >= 0
-                                   || shaderName.IndexOf("Shader Graphs", StringComparison.OrdinalIgnoreCase) >= 0;
+                                   || shaderName.IndexOf("Shader Graphs", StringComparison.OrdinalIgnoreCase) >= 0
+                                   || (replacement != null && shaderName == replacement.name);
 
                     if (needsRemap)
                     {
@@ -300,10 +386,15 @@ namespace PuckBaseball
                         {
                             Texture t = mat.GetTexture(prop);
                             texLog.Append($" {prop}={(t != null ? t.name : "null")}");
-                            if (t != null && mainTex == null)
+                            bool isBaseColor = prop.IndexOf("baseColor", StringComparison.OrdinalIgnoreCase) >= 0
+                                            || prop.IndexOf("BaseMap", StringComparison.OrdinalIgnoreCase) >= 0
+                                            || prop.IndexOf("MainTex", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (t != null && (mainTex == null || isBaseColor))
                             {
                                 mainTex = t;
                                 foundProp = prop;
+                                if (isBaseColor)
+                                    break;
                             }
                         }
                         Debug.Log($"[{Plugin.MOD_NAME}] '{mat.name}' tex props:{texLog}");
@@ -321,6 +412,8 @@ namespace PuckBaseball
                         }
                         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
 
+                        ConfigureImportedMaterial(mat, mainTex);
+
                         mats[i] = mat;
                         changed = true;
                         remapped++;
@@ -334,6 +427,231 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] FixMaterials complete: {remapped} materials remapped across {renderers.Length} renderers.");
+
+            FixSkyDome(renderers);
+            LogSkyDiagnostics(renderers);
+        }
+
+        // Foolproof sky dome fix: flip triangle winding so the *inside* of the dome becomes the
+        // front face, then attach the dome to the main camera so it follows the player. After
+        // this, the dome renders correctly under default backface culling — no shader-property
+        // gymnastics required. Also bumps the camera's far clip plane and sets clearFlags to
+        // Skybox in case the dome is being clipped or overwritten by a solid-colour clear.
+        private void FixSkyDome(Renderer[] renderers)
+        {
+            foreach (var renderer in renderers)
+            {
+                if (renderer == null) continue;
+                if (!IsSkyRenderer(renderer, renderer.gameObject)) continue;
+
+                var mf = renderer.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    var src = mf.sharedMesh;
+                    var flipped = UnityEngine.Object.Instantiate(src);
+                    flipped.name = src.name + "_inverted";
+                    for (int sub = 0; sub < flipped.subMeshCount; sub++)
+                    {
+                        int[] tris = flipped.GetTriangles(sub);
+                        for (int i = 0; i + 2 < tris.Length; i += 3)
+                        {
+                            int swap = tris[i];
+                            tris[i] = tris[i + 2];
+                            tris[i + 2] = swap;
+                        }
+                        flipped.SetTriangles(tris, sub);
+                    }
+                    var norms = flipped.normals;
+                    if (norms != null && norms.Length > 0)
+                    {
+                        for (int i = 0; i < norms.Length; i++) norms[i] = -norms[i];
+                        flipped.normals = norms;
+                    }
+                    flipped.RecalculateBounds();
+                    mf.sharedMesh = flipped;
+                    Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] flipped triangle winding on '{renderer.gameObject.name}'");
+                }
+
+                foreach (var mat in renderer.sharedMaterials)
+                {
+                    if (mat == null) continue;
+                    if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 2f); // default Back; new front = previous back
+                    mat.renderQueue = -1;
+                }
+
+                // Defer parenting to Camera.main until it exists.
+                if (skyDriver == null)
+                {
+                    var go = new GameObject("BaseballSkyDriver");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    skyDriver = go.AddComponent<SkyDriver>();
+                }
+                skyDriver.AttachToCamera(renderer.transform);
+            }
+        }
+
+        private static SkyDriver skyDriver;
+
+        private sealed class SkyDriver : MonoBehaviour
+        {
+            private Transform sky;
+            private Camera attachedCamera;
+
+            public void AttachToCamera(Transform skyTransform)
+            {
+                sky = skyTransform;
+                attachedCamera = null;
+            }
+
+            private void LateUpdate()
+            {
+                if (sky == null) return;
+
+                var cam = Camera.main;
+                if (cam == null) return;
+
+                if (cam != attachedCamera)
+                {
+                    attachedCamera = cam;
+                    cam.farClipPlane = Mathf.Max(cam.farClipPlane, 5000f);
+                    if (cam.clearFlags == CameraClearFlags.SolidColor)
+                        cam.clearFlags = CameraClearFlags.Skybox;
+                    Debug.Log($"[{Plugin.MOD_NAME}] [sky-diag] attached sky to Camera.main far={cam.farClipPlane} clear={cam.clearFlags}");
+                }
+
+                // Keep the dome centered on the camera so it never clips and the player
+                // can't walk out of it. World rotation stays fixed.
+                sky.position = cam.transform.position;
+            }
+        }
+
+        private static readonly string[] DiagnosticObjectKeywords = { "sky", "cloud", "tree", "background" };
+
+        private static void LogSkyDiagnostics(Renderer[] renderers)
+        {
+            int found = 0;
+            foreach (var renderer in renderers)
+            {
+                if (renderer == null) continue;
+                string nameLower = renderer.gameObject.name.ToLowerInvariant();
+                bool relevant = false;
+                foreach (var kw in DiagnosticObjectKeywords)
+                    if (nameLower.Contains(kw)) { relevant = true; break; }
+                if (!relevant) continue;
+
+                found++;
+                var go  = renderer.gameObject;
+                var b   = renderer.bounds;
+                var mat = renderer.sharedMaterial;
+                float cull   = mat != null && mat.HasProperty("_Cull")   ? mat.GetFloat("_Cull")   : -1f;
+                float zwrite = mat != null && mat.HasProperty("_ZWrite") ? mat.GetFloat("_ZWrite") : -1f;
+                string texName = "null";
+                if (mat != null)
+                {
+                    if (mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") != null)
+                        texName = mat.GetTexture("_BaseMap").name;
+                    else if (mat.HasProperty("_MainTex") && mat.GetTexture("_MainTex") != null)
+                        texName = mat.GetTexture("_MainTex").name;
+                }
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] '{go.name}' active={go.activeInHierarchy} enabled={renderer.enabled} "
+                        + $"layer={LayerMask.LayerToName(go.layer)}({go.layer}) pos={go.transform.position} "
+                        + $"bounds={b.center} extents={b.extents} "
+                        + $"shader='{(mat != null ? mat.shader.name : "null")}' tex={texName} "
+                        + $"_Cull={cull} _ZWrite={zwrite} queue={(mat != null ? mat.renderQueue : -2)}");
+            }
+
+            var cam = Camera.main;
+            if (cam != null)
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] Camera.main clearFlags={cam.clearFlags} far={cam.farClipPlane} cullingMask=0x{cam.cullingMask:X8}");
+            else
+                Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] Camera.main is null");
+
+            Debug.Log($"[{Plugin.MOD_NAME}] [env-diag] env renderer count={found}");
+        }
+
+        private static void ConfigureImportedMaterial(Material mat, Texture mainTex)
+        {
+            if (mat == null) return;
+
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0f);
+            if (mat.HasProperty("_SpecularHighlights")) mat.SetFloat("_SpecularHighlights", 0f);
+            if (mat.HasProperty("_EnvironmentReflections")) mat.SetFloat("_EnvironmentReflections", 0f);
+
+            string materialName = mat.name ?? string.Empty;
+            string textureName = mainTex != null ? mainTex.name ?? string.Empty : string.Empty;
+
+            // Sky dome treatment. The exported dome has outward-facing normals, so URP/Unlit's
+            // default back-face cull makes it invisible from inside. Disable culling. Keep
+            // it as opaque geometry (default queue / ZWrite) — URP's Background queue (1000)
+            // expects a skybox pass that URP/Unlit doesn't provide, which can hide the mesh
+            // entirely.
+            bool isSky = materialName.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0
+                      || textureName.IndexOf("sky", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (isSky)
+            {
+                if (mat.HasProperty("_Cull"))   mat.SetFloat("_Cull",   0f);
+                if (mat.HasProperty("_ZWrite"))  mat.SetFloat("_ZWrite", 1f);
+                mat.renderQueue = -1;
+                return;
+            }
+
+            // Ads use alpha cutout with ZWrite=1 (committed state — user accepts depth artefacts).
+            bool needsAlphaCutout =
+                materialName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (needsAlphaCutout)
+            {
+                if (mat.HasProperty("_ZWrite"))    mat.SetFloat("_ZWrite",    1f);
+                if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
+                if (mat.HasProperty("_Cutoff"))    mat.SetFloat("_Cutoff",    0.4f);
+                mat.EnableKeyword("_ALPHATEST_ON");
+                mat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
+                return;
+            }
+
+            bool needsTransparency =
+                materialName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("shadow", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("window", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            bool isBackground =
+                materialName.IndexOf("background", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("bgview", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("bg_view", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (!needsTransparency)
+            {
+                // URP opaque pass requires ZWrite=1 — glTF alpha-blend/mask materials
+                // carry _ZWrite=0 from the importer which makes them invisible in URP.
+                if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 1f);
+                // Background panel renders at queue 1999 so the sky dome (2000) draws on
+                // top of it in regions where both overlap.
+                mat.renderQueue = isBackground ? 1999 : -1;
+                return;
+            }
+
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
         }
 
         private void SetupStadiumColliders(int iceLayer)
@@ -346,13 +664,17 @@ namespace PuckBaseball
             foreach (var mf in stadiumInstance.GetComponentsInChildren<MeshFilter>(true))
             {
                 if (mf.sharedMesh == null) continue;
+                // Always assign the layer so the PlayerCamera renders this object —
+                // do this before the collider/sky checks that skip collider creation.
+                mf.gameObject.layer = iceLayer;
+
                 if (mf.GetComponent<Collider>() != null) continue;
+                if (IsSkyRenderer(mf.GetComponent<Renderer>(), mf.gameObject)) continue;
 
                 var mc = mf.gameObject.AddComponent<MeshCollider>();
                 mc.sharedMesh = mf.sharedMesh;
                 mc.convex = false;
                 mc.sharedMaterial = icePhysicsMaterial;
-                mf.gameObject.layer = iceLayer;
                 added++;
             }
 
@@ -360,13 +682,15 @@ namespace PuckBaseball
             foreach (var smr in stadiumInstance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
                 if (smr.sharedMesh == null) continue;
+                smr.gameObject.layer = iceLayer;
+
                 if (smr.GetComponent<Collider>() != null) continue;
+                if (IsSkyRenderer(smr, smr.gameObject)) continue;
 
                 var mc = smr.gameObject.AddComponent<MeshCollider>();
                 mc.sharedMesh = smr.sharedMesh;
                 mc.convex = false;
                 mc.sharedMaterial = icePhysicsMaterial;
-                smr.gameObject.layer = iceLayer;
                 added++;
             }
 
@@ -466,6 +790,8 @@ namespace PuckBaseball
                 UnityEngine.Object.Destroy(stadiumInstance);
                 stadiumInstance = null;
             }
+
+            appliedSceneHandle = -1;
 
             foreach (var record in hiddenRenderers)
             {

@@ -90,7 +90,7 @@ namespace PuckBaseball
             private readonly List<IgnoredCollisionPair> ignoredCollisionPairs = new List<IgnoredCollisionPair>();
             private bool restored;
 
-            public PlaybackState(PlayerBodyV2 body, Stick stick, Puck ball)
+            public PlaybackState(PlayerBody body, Stick stick, Puck ball)
             {
                 bodyRigidbody = body?.Rigidbody;
                 stickRigidbody = stick?.Rigidbody;
@@ -109,12 +109,18 @@ namespace PuckBaseball
                 restored = true;
 
                 if (bodyRigidbody != null)
+                {
                     bodyRigidbody.isKinematic = false;
+                    bodyRigidbody.linearVelocity = Vector3.zero;
+                    bodyRigidbody.angularVelocity = Vector3.zero;
+                }
 
                 if (stickRigidbody != null)
                 {
                     stickRigidbody.collisionDetectionMode = stickCollisionMode;
                     stickRigidbody.isKinematic = false;
+                    stickRigidbody.linearVelocity = Vector3.zero;
+                    stickRigidbody.angularVelocity = Vector3.zero;
                 }
 
                 if (ballRigidbody != null)
@@ -208,7 +214,7 @@ namespace PuckBaseball
             RecordingPitcherClientId = pitcherClientId;
 
             // Teleport recording player to pitcher spawn
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
             if (pitcher != null)
             {
@@ -225,7 +231,7 @@ namespace PuckBaseball
                 }
                 else
                 {
-                    pitcher.Server_RespawnCharacter(pos, rot, pitcher.Role.Value);
+                    PuckApiCompat.RespawnCharacter(pitcher, pos, rot, pitcher.Role);
                 }
             }
 
@@ -255,7 +261,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return false;
             if (sequences.Count == 0) return false;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return false;
 
@@ -293,6 +299,16 @@ namespace PuckBaseball
             return true;
         }
 
+        public static void CancelPlayback(string reason = "")
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (!IsPlaying && playbackCoroutine == null && activePlaybackState == null && frozenPlaybackBall == null) return;
+
+            string suffix = string.IsNullOrEmpty(reason) ? "" : $" ({reason})";
+            Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder: cancelling playback{suffix}");
+            StopPlayback();
+        }
+
         private static void StopPlayback()
         {
             if (playbackCoroutine != null && instance != null)
@@ -328,7 +344,7 @@ namespace PuckBaseball
             }
         }
 
-        private static void DisablePlaybackControllers(PlaybackState state, PlayerBodyV2 body, Stick stick)
+        private static void DisablePlaybackControllers(PlaybackState state, PlayerBody body, Stick stick)
         {
             RegisterPlaybackBehaviour(state, body);
             RegisterPlaybackBehaviour(state, body?.GetComponent<Movement>());
@@ -502,7 +518,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             if (!IsRecording) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             var pitcher = pm?.GetPlayerByClientId(RecordingPitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return;
 

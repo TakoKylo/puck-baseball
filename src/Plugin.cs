@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    public class Plugin : IPuckMod
+    public class Plugin : IPuckPlugin
     {
         public static string MOD_NAME = "puck-baseball";
         public static string MOD_GUID = "com.puck.puck-baseball";
@@ -53,12 +53,15 @@ namespace PuckBaseball
             BaseRunnerTracker.Initialize();
             DiveManager.Initialize();
             BotAIManager.Initialize();
+            BaseballResultSplash.Initialize();
             BaseballDiagnostics.Initialize();
             PitchRecorder.Initialize();
 
             DebugCommandHandler.Initialize();
 
 #if !SERVER_BUILD
+            ResultSplashUI.Initialize();
+            ScoreCountUI.Initialize();
             PositionSelectUI.Initialize();
             DebugMenu.Initialize();
 #endif
@@ -72,9 +75,12 @@ namespace PuckBaseball
 #if !SERVER_BUILD
             DebugMenu.Shutdown();
             PositionSelectUI.Shutdown();
+            ScoreCountUI.Shutdown();
+            ResultSplashUI.Shutdown();
 #endif
             PitchRecorder.Shutdown();
             BaseballDiagnostics.Shutdown();
+            BaseballResultSplash.Shutdown();
             BotAIManager.Shutdown();
             DiveManager.Shutdown();
             BaseRunnerTracker.Shutdown();

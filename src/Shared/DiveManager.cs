@@ -38,8 +38,8 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<DiveManager>();
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
 
             initialized = true;
             RegisterMessageHandler();
@@ -56,8 +56,8 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
             }
             catch { }
 
@@ -117,8 +117,7 @@ namespace PuckBaseball
         {
             var nm = NetworkManager.Singleton;
             if (nm?.CustomMessagingManager == null || !nm.IsClient) return;
-            if (NetworkBehaviourSingleton<UIManager>.Instance?.isMouseActive == true) return;
-            if (NetworkBehaviourSingleton<PlayerManager>.Instance?.GetLocalPlayer() == null) return;
+            if (PlayerManager.Instance?.GetLocalPlayer() == null) return;
 
             using var writer = new FastBufferWriter(1, Allocator.Temp);
             nm.CustomMessagingManager.SendNamedMessage(MSG_DIVE, NetworkManager.ServerClientId, writer);
@@ -135,7 +134,7 @@ namespace PuckBaseball
         {
             if (slideHoldUntil.Count == 0) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             float now = Time.time;
@@ -167,8 +166,8 @@ namespace PuckBaseball
 
         private void TryDive(ulong clientId)
         {
-            Player player = NetworkBehaviourSingleton<PlayerManager>.Instance?.GetPlayerByClientId(clientId);
-            PlayerBodyV2 body = player?.PlayerBody;
+            Player player = PlayerManager.Instance?.GetPlayerByClientId(clientId);
+            PlayerBody body = player?.PlayerBody;
             Rigidbody rb = body?.Rigidbody;
             if (player == null || body == null || rb == null) return;
 
@@ -179,10 +178,10 @@ namespace PuckBaseball
                 && now - lastTime < COOLDOWN_SECONDS)
                 return;
 
-            if (body.Stamina < STAMINA_COST) return;
+            if (body.Stamina.Value < STAMINA_COST) return;
 
             lastDiveTimes[clientId] = now;
-            body.Stamina = Mathf.Max(0f, body.Stamina - STAMINA_COST);
+            body.Stamina.Value = Mathf.Max(0f, body.Stamina.Value - STAMINA_COST);
 
             Vector3 forward = HorizontalForward(body);
             rb.constraints = RigidbodyConstraints.None;
@@ -194,7 +193,7 @@ namespace PuckBaseball
                 ApplyAirDive(body, rb, forward);
         }
 
-        private static bool CanDive(Player player, PlayerBodyV2 body)
+        private static bool CanDive(Player player, PlayerBody body)
         {
             if (NetworkManager.Singleton?.IsServer != true) return false;
             if (body.Rigidbody.isKinematic) return false;
@@ -203,11 +202,11 @@ namespace PuckBaseball
 
             bool isBatter = BatterManager.CurrentBatterClientId.HasValue
                          && BatterManager.CurrentBatterClientId.Value == player.OwnerClientId;
-            bool isFielder = player.Team.Value == InningManager.FieldingTeam;
+            bool isFielder = player.Team == InningManager.FieldingTeam;
             return isBatter || isFielder;
         }
 
-        private static void ApplyGroundSlide(Player player, PlayerBodyV2 body, Rigidbody rb, Vector3 forward)
+        private static void ApplyGroundSlide(Player player, PlayerBody body, Rigidbody rb, Vector3 forward)
         {
             if (player.PlayerInput != null)
                 player.PlayerInput.SlideInput.ServerValue = true;
@@ -232,7 +231,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DiveManager: {player.Username.Value} slide");
         }
 
-        private static void ApplyAirDive(PlayerBodyV2 body, Rigidbody rb, Vector3 forward)
+        private static void ApplyAirDive(PlayerBody body, Rigidbody rb, Vector3 forward)
         {
             Vector3 velocity = rb.linearVelocity;
             Vector3 horizontal = new Vector3(velocity.x, 0f, velocity.z);
@@ -245,7 +244,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DiveManager: {body.Player?.Username.Value} air dive");
         }
 
-        private static Vector3 HorizontalForward(PlayerBodyV2 body)
+        private static Vector3 HorizontalForward(PlayerBody body)
         {
             Vector3 forward = body.MovementDirection != null
                 ? body.MovementDirection.forward

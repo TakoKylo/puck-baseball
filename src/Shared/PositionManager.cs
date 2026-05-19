@@ -44,12 +44,12 @@ namespace PuckBaseball
         {
             if (initialized) return;
 
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnPlayerTeamChanged", OnPlayerTeamChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
 
             // Defer NetworkManager-dependent setup until the level is ready
-            MonoBehaviourSingleton<EventManager>.Instance.AddEventListener(
-                "Event_OnLevelStarted", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager initialized");
@@ -80,10 +80,10 @@ namespace PuckBaseball
 
             try
             {
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnPlayerTeamChanged", OnPlayerTeamChanged);
-                MonoBehaviourSingleton<EventManager>.Instance.RemoveEventListener(
-                    "Event_OnLevelStarted", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
             }
             catch { }
 
@@ -143,7 +143,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
-            var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var pm = PlayerManager.Instance;
             if (pm == null) return;
 
             var players = pm.GetPlayers().Where(p => p != null).ToList();
@@ -155,7 +155,7 @@ namespace PuckBaseball
                 foreach (var claim in teamEntry.Value.ToArray())
                 {
                     Player owner = pm.GetPlayerByClientId(claim.Value);
-                    if (owner != null && owner.Team.Value == team)
+                    if (owner != null && owner.Team == team)
                         continue;
 
                     teamEntry.Value.Remove(claim.Key);
@@ -173,7 +173,7 @@ namespace PuckBaseball
             foreach (Player player in players)
             {
                 if (DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) continue;
-                PlayerTeam team = player.Team.Value;
+                PlayerTeam team = player.Team;
                 if (team != PlayerTeam.Red && team != PlayerTeam.Blue) continue;
 
                 if (playerPosition.TryGetValue(player.OwnerClientId, out BaseballPosition existing)
@@ -250,7 +250,7 @@ namespace PuckBaseball
             reader.ReadByte(out byte positionByte);
             var requestedPos = (BaseballPosition)positionByte;
 
-            var playerManager = NetworkBehaviourSingleton<PlayerManager>.Instance;
+            var playerManager = PlayerManager.Instance;
             if (playerManager == null) return;
 
             Player player = null;
@@ -260,7 +260,7 @@ namespace PuckBaseball
             }
             if (player == null) return;
 
-            PlayerTeam team = player.Team.Value;
+            PlayerTeam team = player.Team;
             if (team != PlayerTeam.Red && team != PlayerTeam.Blue) return;
 
             var claims = teamClaims[team];
@@ -334,13 +334,14 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
             if (player == null) return;
-            if (player.Team.Value != PlayerTeam.Blue && player.Team.Value != PlayerTeam.Red) return;
+            if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) return;
 
             BaseballPosition pos = GetPositionForPlayer(player);
-            PlayerRole desiredRole = GetRoleForPosition(pos, player.Team.Value);
-            if (player.Role.Value == desiredRole) return;
+            PlayerRole desiredRole = GetRoleForPosition(pos, player.Team);
+            if (player.Role == desiredRole) return;
 
-            player.Role.Value = desiredRole;
+            BaseballSpawnDiagnostics.Log($"ApplyCurrentRoleForHalf start id={player.OwnerClientId} name={player.Username.Value} team={player.Team} baseball={pos} currentRole={player.Role} desiredRole={desiredRole} body={(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F2") : "null")}");
+            EnsurePuckPositionReference(player, desiredRole);
 
             Vector3 spawnPos = player.PlayerBody != null
                 ? player.PlayerBody.transform.position
@@ -356,8 +357,9 @@ namespace PuckBaseball
             if (spawnRot == default(Quaternion))
                 spawnRot = SpawnPointManager.GetSpawnRotation(spawnPos);
 
-            player.Server_RespawnCharacter(spawnPos, spawnRot, desiredRole);
-            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: switched {player.Username.Value} to {desiredRole} for {pos} on {player.Team.Value}");
+            PuckApiCompat.RespawnCharacter(player, spawnPos, spawnRot, desiredRole);
+            BaseballSpawnDiagnostics.Log($"ApplyCurrentRoleForHalf done id={player.OwnerClientId} target={spawnPos} desiredRole={desiredRole}");
+            Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: switched {player.Username.Value} to {desiredRole} for {pos} on {player.Team}");
         }
 
         public static void RefreshAllPlayerRolesForCurrentHalf()
@@ -366,7 +368,7 @@ namespace PuckBaseball
 
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerManager>.Instance;
+                var pm = PlayerManager.Instance;
                 if (pm == null) return;
 
                 foreach (var player in pm.GetPlayers())
@@ -388,12 +390,7 @@ namespace PuckBaseball
         {
             try
             {
-                var positionManager = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
-                if (positionManager == null) return;
-
-                var slots = team == PlayerTeam.Blue
-                    ? positionManager.BluePositions
-                    : positionManager.RedPositions;
+                var slots = PuckApiCompat.GetPlayerPositions(team);
 
                 if (slots == null) return;
 
@@ -407,7 +404,7 @@ namespace PuckBaseball
                     {
                         var desiredSlot = slots[desiredIndex];
                         if (IsUsablePuckSlot(desiredSlot) && desiredSlot.Role == desiredRole &&
-                            (!desiredSlot.IsClaimed || desiredSlot.ClaimedBy == player))
+                            (!desiredSlot.IsClaimed || desiredSlot.ClaimedByPlayer == player))
                             available = desiredSlot;
                     }
                 }
@@ -427,14 +424,23 @@ namespace PuckBaseball
 
                 if (available != null)
                 {
-                    player.Role.Value = desiredRole;
                     available.Server_Claim(player);
+                    PuckApiCompat.SetPlayerGameState(player, PlayerPhase.Play, team, desiredRole);
                     Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: claimed Puck slot '{available.Name}' ({available.Role}) for {player.Username.Value}");
                 }
                 else
                 {
-                    player.Role.Value = desiredRole;
-                    player.State.Value = PlayerState.Play;
+                    var surrogate = FindSurrogatePuckSlot(slots, desiredRole);
+                    if (surrogate != null)
+                    {
+                        AssignSurrogatePuckSlot(player, surrogate);
+                        PuckApiCompat.SetPlayerGameState(player, PlayerPhase.Play, team, desiredRole);
+                        SpawnAtBaseballPosition(player, desiredPos, desiredRole);
+                        Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: using occupied Puck slot '{surrogate.Name}' as spawn surrogate for {player.Username.Value}; baseball claim remains {desiredPos}");
+                        return;
+                    }
+
+                    PuckApiCompat.SetPlayerGameState(player, PlayerPhase.Play, team, desiredRole);
                     SpawnAtBaseballPosition(player, desiredPos, desiredRole);
                     Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: no Puck slots available for {player.Username.Value}; spawned from baseball claim only");
                 }
@@ -448,6 +454,38 @@ namespace PuckBaseball
         private static bool IsUsablePuckSlot(PlayerPosition slot)
         {
             return slot != null && slot.GetComponent<NetworkObject>() != null;
+        }
+
+        private static bool EnsurePuckPositionReference(Player player, PlayerRole desiredRole)
+        {
+            if (player == null) return false;
+            if (player.PlayerPosition != null && IsUsablePuckSlot(player.PlayerPosition)) return true;
+
+            var slots = PuckApiCompat.GetPlayerPositions(player.Team);
+            var surrogate = FindSurrogatePuckSlot(slots, desiredRole);
+            if (surrogate == null) return false;
+
+            AssignSurrogatePuckSlot(player, surrogate);
+            return true;
+        }
+
+        private static PlayerPosition FindSurrogatePuckSlot(IReadOnlyList<PlayerPosition> slots, PlayerRole desiredRole)
+        {
+            if (slots == null) return null;
+
+            var surrogate = slots.FirstOrDefault(s => IsUsablePuckSlot(s) && s.Role == desiredRole);
+            if (surrogate == null && desiredRole == PlayerRole.Attacker)
+                surrogate = slots.FirstOrDefault(s => IsUsablePuckSlot(s) && s.Role != PlayerRole.Goalie);
+            if (surrogate == null)
+                surrogate = slots.FirstOrDefault(IsUsablePuckSlot);
+
+            return surrogate;
+        }
+
+        private static void AssignSurrogatePuckSlot(Player player, PlayerPosition slot)
+        {
+            if (player == null || !IsUsablePuckSlot(slot)) return;
+            player.PlayerPositionReference.Value = new NetworkObjectReference(slot.NetworkObject);
         }
 
         private static void SpawnAtBaseballPosition(Player player, BaseballPosition desiredPos, PlayerRole role = PlayerRole.Attacker)
@@ -487,7 +525,7 @@ namespace PuckBaseball
                 player.PlayerBody.Server_Teleport(spawnPos, rot);
             }
             else
-                player.Server_RespawnCharacter(spawnPos, rot, role);
+                PuckApiCompat.RespawnCharacter(player, spawnPos, rot, role);
         }
 
         // ── Client: receive position update broadcast ────────────────────────
@@ -533,20 +571,17 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer) return;
 
-            var player  = (Player)message["player"];
-            var oldTeam = (PlayerTeam)message["oldTeam"];
+            if (!PuckApiCompat.TryGetPlayerTeamChange(message, out var player, out var oldTeam, out var newTeam))
+                return;
 
             ClearPlayerClaim(player.OwnerClientId, oldTeam);
 
             // Auto-claim any Puck slot so the player can spawn immediately (pattern from de_dust_2 AutoPositionAssign)
-            var newTeam = player.Team.Value;
             if (newTeam != PlayerTeam.Blue && newTeam != PlayerTeam.Red) return;
 
             try
             {
-                var pm = NetworkBehaviourSingleton<PlayerPositionManager>.Instance;
-                if (pm == null) return;
-                var slots = newTeam == PlayerTeam.Blue ? pm.BluePositions : pm.RedPositions;
+                var slots = PuckApiCompat.GetPlayerPositions(newTeam);
                 if (slots == null) return;
                 var available = slots.FirstOrDefault(s => IsUsablePuckSlot(s) && !s.IsClaimed);
                 if (available != null)
