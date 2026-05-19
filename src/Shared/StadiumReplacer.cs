@@ -596,25 +596,19 @@ namespace PuckBaseball
                 return;
             }
 
-            // Billboards, shaped signs, and circle overlays use alpha cutout.
+            // Ads use alpha cutout with ZWrite=1 (committed state — user accepts depth artefacts).
             bool needsAlphaCutout =
-                materialName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
-                || materialName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
-                || materialName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
-                || materialName.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0;
+                materialName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("ads", StringComparison.OrdinalIgnoreCase) >= 0;
 
             if (needsAlphaCutout)
             {
-                if (mat.HasProperty("_ZWrite"))    mat.SetFloat("_ZWrite",   1f);
+                if (mat.HasProperty("_ZWrite"))    mat.SetFloat("_ZWrite",    1f);
                 if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
                 if (mat.HasProperty("_Cutoff"))    mat.SetFloat("_Cutoff",    0.4f);
                 mat.EnableKeyword("_ALPHATEST_ON");
                 mat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest; // 2450
+                mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
                 return;
             }
 
@@ -626,7 +620,11 @@ namespace PuckBaseball
                 || materialName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
                 || textureName.IndexOf("net", StringComparison.OrdinalIgnoreCase) >= 0
                 || materialName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0
-                || textureName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0;
+                || textureName.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("tree", StringComparison.OrdinalIgnoreCase) >= 0
+                || materialName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0
+                || textureName.IndexOf("batting", StringComparison.OrdinalIgnoreCase) >= 0;
 
             bool isBackground =
                 materialName.IndexOf("background", StringComparison.OrdinalIgnoreCase) >= 0
