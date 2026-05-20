@@ -20,6 +20,7 @@ namespace PuckBaseball
             {
                 harmony = new Harmony(MOD_GUID);
                 harmony.PatchAll();
+                ToasterPerformanceCompat.Initialize(harmony);
 
                 Debug.Log($"[{MOD_NAME}] Harmony patches applied.");
 
