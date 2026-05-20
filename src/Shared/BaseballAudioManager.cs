@@ -13,6 +13,7 @@ namespace PuckBaseball
         private const string MSG_PLAY_SOUND = "baseball:Audio:PlaySound";
         private const string MSG_PLAY_SFX = "baseball:Audio:PlaySfx";
         private const string MSG_PLAY_PITCH_SEQUENCE = "baseball:Audio:PlayPitchSequence";
+        private const string MSG_PLAY_POINT_SCORED   = "baseball:Audio:PlayPointScored";
         private const string MSG_STOP_PITCH_SEQUENCE = "baseball:Audio:StopPitchSequence";
         private const float LATE_JOIN_PLAYBALL_DELAY = 1f;
         private const float MASTER_VOLUME = 0.35f;
@@ -34,8 +35,10 @@ namespace PuckBaseball
         private const string GROUP_CONTACT_HIT  = "hit";
         private const string GROUP_BALL_FLY_LINE = "ball_fly1";
         private const string GROUP_BALL_FLY_ARC = "ball_fly2";
-        private const string GROUP_PITCH_INTRO = "pitch_intro";
-        private const string GROUP_PITCH_OUTRO = "pitch_outro";
+        private const string GROUP_PITCH_INTRO          = "pitch_intro";
+        private const string GROUP_PITCH_OUTRO          = "pitch_outro";
+        private const string GROUP_POINT_SCORED_INTRO   = "point_scored_intro";
+        private const string GROUP_POINT_SCORED_FINAL   = "point_scored_final";
         private const string GROUP_CATCHER_CATCH = "catcher_catch";
         private const string GROUP_HIT_SINGLE = "single";
         private const string GROUP_HIT_DOUBLE = "double";
@@ -69,8 +72,10 @@ namespace PuckBaseball
         private static AudioSource audioSource;
         private static AudioSource sfxAudioSource;
         private static AudioSource pitchAudioSource;
+        private static AudioSource pointScoredAudioSource;
         private static BaseballAudioDriver driver;
         private static Coroutine pitchSequenceCoroutine;
+        private static Coroutine pointScoredCoroutine;
         private static string soundFolder;
         private static bool initialized;
         private static bool messageHandlerRegistered;
@@ -97,7 +102,8 @@ namespace PuckBaseball
             sfxAudioSource.spatialBlend = 0f;
             sfxAudioSource.volume = GetGameSettingsVolume();
 
-            pitchAudioSource = managerObject.AddComponent<AudioSource>();
+            pitchAudioSource        = managerObject.AddComponent<AudioSource>();
+            pointScoredAudioSource  = managerObject.AddComponent<AudioSource>();
             pitchAudioSource.playOnAwake = false;
             pitchAudioSource.spatialBlend = 0f;
             pitchAudioSource.volume = 0f;
@@ -151,7 +157,8 @@ namespace PuckBaseball
                 managerObject = null;
                 audioSource = null;
                 sfxAudioSource = null;
-                pitchAudioSource = null;
+                pitchAudioSource       = null;
+                pointScoredAudioSource = null;
                 driver = null;
             }
 
@@ -390,8 +397,10 @@ namespace PuckBaseball
             LoadExact(GROUP_CONTACT_HIT,  "hit.wav");
             LoadExact(GROUP_BALL_FLY_LINE, "ball_fly1.wav");
             LoadExact(GROUP_BALL_FLY_ARC, "ball_fly2.wav");
-            LoadExact(GROUP_PITCH_INTRO, "pitch_intro.wav");
-            LoadExact(GROUP_PITCH_OUTRO, "pitch_outro.wav");
+            LoadExact(GROUP_PITCH_INTRO,        "pitch_intro.wav");
+            LoadExact(GROUP_PITCH_OUTRO,        "pitch_outro.wav");
+            LoadExact(GROUP_POINT_SCORED_INTRO, "point_scored_intro.wav");
+            LoadExact(GROUP_POINT_SCORED_FINAL, "point_scored_final.wav");
             LoadExact(GROUP_CATCHER_CATCH, "catcher_catch.wav");
             LoadNumberedFamily(GROUP_HIT_SINGLE, "single");
             LoadNumberedFamily(GROUP_HIT_DOUBLE, "double");
@@ -887,6 +896,50 @@ namespace PuckBaseball
                 pitchAudioSource.Stop();
         }
 
+        public static void PlayPointScoredForEveryone()
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            foreach (var clientId in NetworkManager.Singleton.ConnectedClientsIds)
+                PlayPointScoredForClient(clientId);
+        }
+
+        private static void PlayPointScoredForClient(ulong clientId)
+        {
+            var nm = NetworkManager.Singleton;
+            if (nm == null || nm.CustomMessagingManager == null) { StartPointScoredLocal(); return; }
+            if (nm.IsHost && clientId == nm.LocalClientId) { StartPointScoredLocal(); return; }
+            if (nm.IsClient && clientId == nm.LocalClientId) { StartPointScoredLocal(); return; }
+            if (!nm.IsServer || clientId == nm.LocalClientId) return;
+            using var writer = new FastBufferWriter(4, Allocator.Temp);
+            nm.CustomMessagingManager.SendNamedMessage(MSG_PLAY_POINT_SCORED, clientId, writer, NetworkDelivery.Reliable);
+        }
+
+        private static void StartPointScoredLocal()
+        {
+            if (driver == null || pointScoredAudioSource == null) return;
+            if (pointScoredCoroutine != null) driver.StopCoroutine(pointScoredCoroutine);
+            pointScoredCoroutine = driver.StartCoroutine(PlayPointScoredLocal());
+        }
+
+        private static System.Collections.IEnumerator PlayPointScoredLocal()
+        {
+            if (!clips.TryGetValue(GROUP_POINT_SCORED_INTRO, out var intro) || intro == null) yield break;
+            pointScoredAudioSource.clip = intro;
+            pointScoredAudioSource.volume = GetScaledGameVolume(SFX_VOLUME);
+            pointScoredAudioSource.Play();
+            yield return new WaitForSeconds(intro.length * 0.5f);
+            if (!clips.TryGetValue(GROUP_POINT_SCORED_FINAL, out var final) || final == null) yield break;
+            pointScoredAudioSource.clip = final;
+            pointScoredAudioSource.volume = GetScaledGameVolume(SFX_VOLUME);
+            pointScoredAudioSource.Play();
+            pointScoredCoroutine = null;
+        }
+
+        private static void OnPlayPointScoredMessage(ulong senderClientId, FastBufferReader reader)
+        {
+            StartPointScoredLocal();
+        }
+
         private static bool IsConnectedClient(ulong clientId)
         {
             var nm = NetworkManager.Singleton;
@@ -1011,6 +1064,7 @@ namespace PuckBaseball
                 nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_SOUND, OnPlaySoundMessage);
                 nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_SFX, OnPlaySfxMessage);
                 nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_PITCH_SEQUENCE, OnPlayPitchSequenceMessage);
+                nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_PLAY_POINT_SCORED,   OnPlayPointScoredMessage);
                 nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_STOP_PITCH_SEQUENCE, OnStopPitchSequenceMessage);
                 messageHandlerRegistered = true;
                 Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: network handler registered");
@@ -1035,6 +1089,8 @@ namespace PuckBaseball
                     ?.UnregisterNamedMessageHandler(MSG_PLAY_PITCH_SEQUENCE);
                 NetworkManager.Singleton?.CustomMessagingManager
                     ?.UnregisterNamedMessageHandler(MSG_STOP_PITCH_SEQUENCE);
+                NetworkManager.Singleton?.CustomMessagingManager
+                    ?.UnregisterNamedMessageHandler(MSG_PLAY_POINT_SCORED);
             }
             catch { }
 

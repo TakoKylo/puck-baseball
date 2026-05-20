@@ -700,9 +700,43 @@ namespace PuckBaseball
     [HarmonyPatch]
     public static class SpawnPointPatches
     {
+        // Suppress Puck's character despawn during FaceOff when we have a spawn
+        // override for this player.  Puck calls Server_DespawnCharacter then
+        // Server_SpawnCharacter whenever a player transitions to Play state.
+        // Without suppression that cycle creates a 1-2 frame vanish flash and a
+        // duplicate body that the cleanup code has to remove.  By skipping the
+        // despawn we keep the existing body and just teleport it in
+        // Server_SpawnCharacter_Prefix below.
+        [HarmonyPatch(typeof(Player), "Server_DespawnCharacter")]
+        [HarmonyPrefix]
+        public static bool Server_DespawnCharacter_Prefix(Player __instance)
+        {
+            try
+            {
+                if (!NetworkManager.Singleton.IsServer) return true;
+                if (__instance.PlayerBody == null || __instance.Stick == null) return true;
+
+                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                if (gm == null) return true;
+                var phase = gm.GameState.Value.Phase;
+                if (phase != GamePhase.FaceOff && phase != GamePhase.Play) return true;
+
+                Vector3 custom = SpawnPointManager.GetSpawnPositionForPlayer(__instance);
+                if (custom == Vector3.zero) return true;
+
+                BaseballSpawnDiagnostics.Log($"Server_DespawnCharacter suppressed id={__instance.OwnerClientId} name={__instance.Username.Value} phase={phase}");
+                return false; // skip despawn — Server_SpawnCharacter will teleport instead
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] DespawnCharacter patch error: {ex.Message}");
+                return true;
+            }
+        }
+
         [HarmonyPatch(typeof(Player), nameof(Player.Server_SpawnCharacter))]
         [HarmonyPrefix]
-        public static void Server_SpawnCharacter_Prefix(Player __instance, ref Vector3 position, ref Quaternion rotation, PlayerRole role)
+        public static bool Server_SpawnCharacter_Prefix(Player __instance, ref Vector3 position, ref Quaternion rotation, PlayerRole role)
         {
             try
             {
@@ -710,15 +744,26 @@ namespace PuckBaseball
                 BaseballSpawnDiagnostics.Log($"SpawnCharacter_Prefix id={__instance?.OwnerClientId} name={__instance?.Username.Value} incoming={position} role={role} custom={custom}");
                 if (custom != Vector3.zero)
                 {
-                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnCharacter: overriding {__instance.Username.Value} {position} -> {custom}");
                     position = custom;
                     rotation = SpawnPointManager.GetSpawnRotation(custom);
+
+                    // Despawn was suppressed — body still exists, just teleport it.
+                    if (__instance.PlayerBody != null && __instance.Stick != null)
+                    {
+                        BaseballSpawnDiagnostics.Log($"SpawnCharacter_Prefix teleport-in-place id={__instance.OwnerClientId} name={__instance.Username.Value} target={position}");
+                        Debug.Log($"[{Plugin.MOD_NAME}] SpawnCharacter: teleport-in-place {__instance.Username.Value} -> {position}");
+                        __instance.PlayerBody.Server_Teleport(position, rotation);
+                        return false;
+                    }
+
+                    Debug.Log($"[{Plugin.MOD_NAME}] SpawnCharacter: overriding {__instance.Username.Value} {position} -> {custom}");
                 }
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] SpawnCharacter patch error: {ex.Message}");
             }
+            return true;
         }
 
         [HarmonyPatch(typeof(Player), nameof(Player.Server_SpawnPlayerBody))]

@@ -240,6 +240,13 @@ namespace PuckBaseball
             if (GUILayout.Button("Next Inning"))   SendCmd("next_inning");
 
             GUILayout.Space(8);
+            GUILayout.Label("=== SCORING ===", Bold());
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Score Blue Run")) SendCmd("score_blue");
+            if (GUILayout.Button("Score Red Run"))  SendCmd("score_red");
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(8);
             GUILayout.Label("=== SIDE SWITCH DEBUG ===", Bold());
             if (GUILayout.Button("Force Change Sides + Spawn Logs"))
                 SendCmd("force_change_sides_debug");

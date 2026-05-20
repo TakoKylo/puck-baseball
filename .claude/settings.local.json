@@ -65,7 +65,11 @@
       "Bash(tr -d '\\\\0')",
       "Read(//tmp/**)",
       "Bash(awk *)",
-      "PowerShell(.\\\\tools\\\\regression_check.ps1 -DeployBuild)"
+      "PowerShell(.\\\\tools\\\\regression_check.ps1 -DeployBuild)",
+      "PowerShell(.\\\\tools\\\\regression_check.ps1 -SkipBuild)",
+      "PowerShell(dotnet build *)",
+      "Bash(grep -v \"//.*LevelManager\")",
+      "Bash(grep -v \"\\\\.ai$\\\\|\\\\.png$\")"
     ]
   }
 }
