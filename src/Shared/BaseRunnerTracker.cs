@@ -190,18 +190,38 @@ namespace PuckBaseball
             new Dictionary<ulong, int>(forcedRunners);
 
         // Returns true when every live runner is standing on the base they last touched.
+        // Prunes disconnected runners (no player or no body) so a player who leaves mid-play
+        // doesn't hang the settled check forever.
         private static bool AllRunnersOnBase()
         {
             var pm = PlayerManager.Instance;
             if (pm == null) return false;
+
+            List<ulong> stale = null;
             foreach (ulong id in liveRunners)
             {
                 var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) return false;
+                if (player?.PlayerBody == null)
+                {
+                    (stale ?? (stale = new List<ulong>())).Add(id);
+                    continue;
+                }
                 runnerLastBase.TryGetValue(id, out int baseIdx);
                 if (Vector3.Distance(player.PlayerBody.transform.position, Bases[baseIdx]) > BASE_RADIUS)
                     return false;
             }
+
+            if (stale != null)
+            {
+                foreach (ulong id in stale)
+                {
+                    liveRunners.Remove(id);
+                    runnerLastBase.Remove(id);
+                    forcedRunners.Remove(id);
+                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: pruned disconnected runner id:{id}");
+                }
+            }
+
             return true;
         }
 

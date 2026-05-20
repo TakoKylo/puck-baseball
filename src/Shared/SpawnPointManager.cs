@@ -27,6 +27,18 @@ namespace PuckBaseball
         public static readonly Vector3 BatterSpawnLH = new Vector3( 1.323f, 0.000f,  0.687f); // LH batter
         public static readonly Vector3 PitcherSpawnLH = new Vector3(-15.703f, 0.000f, 12.773f); // LH pitcher
 
+        public static Vector3 GetBatterSpawn(PlayerHandedness handedness)
+            => handedness == PlayerHandedness.Left ? BatterSpawnLH : BatterSpawn;
+
+        public static Vector3 GetBatterSpawnForPlayer(Player player)
+            => GetBatterSpawn(player != null ? player.Handedness.Value : PlayerHandedness.Right);
+
+        public static Vector3 GetPitcherSpawnForPlayer(Player player)
+        {
+            PlayerHandedness h = player != null ? player.Handedness.Value : PlayerHandedness.Right;
+            return h == PlayerHandedness.Left ? PitcherSpawnLH : Spawns[BaseballPosition.Pitcher];
+        }
+
         private static readonly Vector3[] RedBenchPositions =
         {
             new Vector3( -8.025f, 0.0f, -22.811f),
@@ -73,6 +85,9 @@ namespace PuckBaseball
         private const float POST_TELEPORT_SETTLE_SECONDS = 0.15f;
         private const float TELEPORT_RETRY_SECONDS = 0.05f;
         private const int TELEPORT_RETRY_ATTEMPTS = 8;
+        // Don't re-teleport players that are already within this distance of their spawn —
+        // avoids visible "snap" spam when the retry loop sweeps players that already landed.
+        private const float ALREADY_AT_SPAWN_TOLERANCE = 0.6f;
 
         // Returns the correct facing rotation for a given spawn position.
         // Batters face the pitcher; everyone else faces home plate.
@@ -357,6 +372,12 @@ namespace PuckBaseball
                 BaseballSpawnDiagnostics.Log($"GetSpawnPositionForPlayer none id={player?.OwnerClientId} name={player?.Username.Value}");
                 return Vector3.zero;
             }
+            if (pos == BaseballPosition.Pitcher)
+            {
+                Vector3 pitcherSpawn = GetPitcherSpawnForPlayer(player);
+                BaseballSpawnDiagnostics.Log($"GetSpawnPositionForPlayer pitcher id={player?.OwnerClientId} name={player?.Username.Value} hand={player?.Handedness.Value} target={pitcherSpawn}");
+                return pitcherSpawn;
+            }
             if (Spawns.TryGetValue(pos, out var v))
             {
                 BaseballSpawnDiagnostics.Log($"GetSpawnPositionForPlayer field id={player?.OwnerClientId} name={player?.Username.Value} pos={pos} target={v}");
@@ -419,6 +440,11 @@ namespace PuckBaseball
 
             if (player?.PlayerBody == null) yield break;
             if (player.Stick == null) yield break;
+
+            // Skip the settle teleport if the player is still sitting at their spawn —
+            // re-teleporting an already-positioned player is the visible "snap" the user sees.
+            if (Vector3.Distance(player.PlayerBody.transform.position, spawnPos) <= ALREADY_AT_SPAWN_TOLERANCE)
+                yield break;
 
             try
             {
@@ -551,6 +577,10 @@ namespace PuckBaseball
                 Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: respawned {label} {player.Username.Value} at {spawnPos}");
                 return true;
             }
+
+            // Player already at their spawn — skip to avoid re-teleport spam during retry loop.
+            if (Vector3.Distance(player.PlayerBody.transform.position, spawnPos) <= ALREADY_AT_SPAWN_TOLERANCE)
+                return true;
 
             if (player.Stick == null)
             {

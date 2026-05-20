@@ -401,7 +401,7 @@ namespace PuckBaseball
                 if (isRunner)        shouldLock = false;                        // always free
                 else if (isBench)    shouldLock = true;                         // always frozen
                 else if (isBotBatter) shouldLock = true;                         // body locked, stick controlled by AI
-                else if (isBatter)   shouldLock = !StrikeZone.IsPitchActive && !FoulDetector.BallInPlay; // free during pitch or foul arc
+                else if (isBatter)   shouldLock = false;                         // human batter always free
                 else if (isProtectedPitcher) shouldLock = true;                  // absorb immediate batted-ball impulse
                 else if (isFielder)  shouldLock = !ballActive
                                                && !isHumanPitcher
@@ -424,16 +424,18 @@ namespace PuckBaseball
             var body = player.PlayerBody;
             Stick stick = player.Stick;
             bool targetStickLocked = locked && !keepStickFree;
+            bool hasBodyRb = body.Rigidbody != null;
             bool hasStick = stick?.Rigidbody != null;
-            bool bodyLocked = body.Rigidbody.constraints == RigidbodyConstraints.FreezeAll;
+            bool bodyLocked = !hasBodyRb || body.Rigidbody.constraints == RigidbodyConstraints.FreezeAll;
             bool stickLocked = !hasStick || stick.Rigidbody.constraints == RigidbodyConstraints.FreezeAll;
-            bool bodyKinematic = body.Rigidbody.isKinematic;
+            bool bodyKinematic = hasBodyRb && body.Rigidbody.isKinematic;
             bool stickKinematic = hasStick && stick.Rigidbody.isKinematic;
 
             if (!bodyKinematic && !stickKinematic && bodyLocked == locked && stickLocked == targetStickLocked)
                 return;
 
-            body.Rigidbody.isKinematic = false;
+            if (hasBodyRb)
+                body.Rigidbody.isKinematic = false;
             if (hasStick)
                 stick.Rigidbody.isKinematic = false;
 

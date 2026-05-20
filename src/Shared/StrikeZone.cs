@@ -55,6 +55,9 @@ namespace PuckBaseball
             BaseballAudioManager.PlayPitchForEveryone(pitchSpeed);
             GameStateManager.TransitionTo(BaseballState.Pitching);
             BotAIManager.OnPitchFired();
+            // Snap a wandering batter back to the box so the strike/ball call always
+            // judges a pitch with a real batter at the plate.
+            BatterManager.LockBatterInBox();
             BatterManager.UnlockCurrentBatter();
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: pitch window opened");
         }

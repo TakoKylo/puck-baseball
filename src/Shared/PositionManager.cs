@@ -57,19 +57,18 @@ namespace PuckBaseball
 
         private static void OnLevelStarted(Dictionary<string, object> _)
         {
-            if (NetworkManager.Singleton == null) return;
+            var messaging = NetworkManager.Singleton?.CustomMessagingManager;
+            if (messaging == null) return;
 
             // Register the appropriate messaging handler based on role
             if (NetworkManager.Singleton.IsServer)
             {
-                NetworkManager.Singleton.CustomMessagingManager
-                    .RegisterNamedMessageHandler(MSG_CLAIM, OnClaimMessageReceived);
+                messaging.RegisterNamedMessageHandler(MSG_CLAIM, OnClaimMessageReceived);
                 Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: registered server claim handler");
             }
             else
             {
-                NetworkManager.Singleton.CustomMessagingManager
-                    .RegisterNamedMessageHandler(MSG_UPDATE, OnPositionUpdateReceived);
+                messaging.RegisterNamedMessageHandler(MSG_UPDATE, OnPositionUpdateReceived);
                 Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: registered client update handler");
             }
         }

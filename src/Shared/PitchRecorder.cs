@@ -222,7 +222,8 @@ namespace PuckBaseball
                 var rot = SpawnPointManager.GetSpawnRotation(pos);
                 if (pitcher.PlayerBody != null)
                 {
-                    pitcher.PlayerBody.Rigidbody.isKinematic = false;
+                    if (pitcher.PlayerBody.Rigidbody != null)
+                        pitcher.PlayerBody.Rigidbody.isKinematic = false;
                     if (pitcher.Stick?.Rigidbody != null)
                         pitcher.Stick.Rigidbody.isKinematic = false;
                     pitcher.PlayerBody.Server_Unfreeze();
@@ -275,22 +276,22 @@ namespace PuckBaseball
             var ball = BallManager.CurrentBall;
             if (ball == null) BallManager.Server_ResetBallToMound();
             ball = BallManager.CurrentBall;
-            if (ball != null)
+            Rigidbody ballRb = ball?.Rigidbody;
+            if (ballRb != null)
             {
-                Rigidbody rb = ball.Rigidbody;
-                if (!rb.isKinematic)
+                if (!ballRb.isKinematic)
                 {
-                    rb.linearVelocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
+                    ballRb.linearVelocity = Vector3.zero;
+                    ballRb.angularVelocity = Vector3.zero;
                 }
-                rb.constraints = RigidbodyConstraints.None;
-                rb.isKinematic = true;
-                rb.position = MoundBallPosition;
-                rb.isKinematic = false;
-                rb.constraints = RigidbodyConstraints.FreezeAll;
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-                frozenPlaybackBall = rb;
+                ballRb.constraints = RigidbodyConstraints.None;
+                ballRb.isKinematic = true;
+                ballRb.position = MoundBallPosition;
+                ballRb.isKinematic = false;
+                ballRb.constraints = RigidbodyConstraints.FreezeAll;
+                ballRb.linearVelocity = Vector3.zero;
+                ballRb.angularVelocity = Vector3.zero;
+                frozenPlaybackBall = ballRb;
             }
 
             IsPlaying = true;
@@ -371,7 +372,7 @@ namespace PuckBaseball
             var body  = pitcher.PlayerBody;
             var stick = pitcher.Stick;
 
-            if (body == null || stick?.Rigidbody == null)
+            if (body?.Rigidbody == null || stick?.Rigidbody == null)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] PitchRecorder: pitcher missing body/stick, aborting");
                 StopPlayback();
@@ -390,7 +391,7 @@ namespace PuckBaseball
             body.Rigidbody.isKinematic  = true;
             stick.Rigidbody.isKinematic = true;
             stick.Rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
-            if (ballAtStart != null)
+            if (ballAtStart?.Rigidbody != null)
                 ballAtStart.Rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
 
             // Snap to sequence start
@@ -432,7 +433,7 @@ namespace PuckBaseball
                 {
                     ballReleased = true;
                     var b = BallManager.CurrentBall;
-                    if (b != null)
+                    if (b?.Rigidbody != null)
                     {
                         b.Rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                         b.Rigidbody.isKinematic = false;
@@ -460,10 +461,10 @@ namespace PuckBaseball
             // Release back to physics
             // If something went wrong and ball is still kinematic, release it
             var leftover = BallManager.CurrentBall;
-            if (leftover != null && leftover.Rigidbody.isKinematic)
-                leftover.Rigidbody.isKinematic = false;
-            if (leftover != null)
+            if (leftover?.Rigidbody != null)
             {
+                if (leftover.Rigidbody.isKinematic)
+                    leftover.Rigidbody.isKinematic = false;
                 Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder: playback ball final vel={leftover.Rigidbody.linearVelocity}, pos={leftover.transform.position}");
             }
 
@@ -479,6 +480,7 @@ namespace PuckBaseball
             if (recordedSpeed < MIN_LAUNCH_ASSIST_SPEED) return;
 
             Rigidbody rb = ball.Rigidbody;
+            if (rb == null) return;
             Vector3 currentVelocity = rb.linearVelocity;
             float currentSpeed = currentVelocity.magnitude;
 
@@ -525,7 +527,7 @@ namespace PuckBaseball
             var ball = BallManager.CurrentBall;
 
             // Keep ball still until stick makes contact
-            if (ball != null && !ballHit)
+            if (ball?.Rigidbody != null && !ballHit)
             {
                 if (ball.Rigidbody.isKinematic)
                 {

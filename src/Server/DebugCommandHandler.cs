@@ -68,7 +68,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    .UnregisterNamedMessageHandler(MSG_CMD);
+                    ?.UnregisterNamedMessageHandler(MSG_CMD);
             }
             catch { }
 
