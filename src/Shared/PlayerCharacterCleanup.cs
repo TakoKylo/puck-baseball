@@ -21,7 +21,7 @@ namespace PuckBaseball
 
         public static void CleanupAllDuplicates()
         {
-            PlayerBody[] bodies = Object.FindObjectsOfType<PlayerBody>(true);
+            PlayerBody[] bodies = Object.FindObjectsByType<PlayerBody>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             foreach (PlayerBody body in bodies)
             {
                 if (body == null) continue;
@@ -35,7 +35,7 @@ namespace PuckBaseball
             if (player == null) return;
 
             PlayerBody current = player.PlayerBody != null ? player.PlayerBody : currentSpawn;
-            PlayerBody[] bodies = Object.FindObjectsOfType<PlayerBody>(true);
+            PlayerBody[] bodies = Object.FindObjectsByType<PlayerBody>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             int duplicates = 0;
 
             foreach (PlayerBody body in bodies)

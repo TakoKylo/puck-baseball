@@ -31,7 +31,7 @@ namespace PuckBaseball
             {
                 var pm = PlayerManager.Instance;
                 var players = pm != null ? pm.GetPlayers().Where(p => p != null).ToList() : new List<Player>();
-                var bodies = Object.FindObjectsOfType<PlayerBody>(true);
+                var bodies = Object.FindObjectsByType<PlayerBody>(FindObjectsInactive.Include, FindObjectsSortMode.None);
                 Debug.Log($"[{Plugin.MOD_NAME}] [spawn-diag] SNAPSHOT {label}: players={players.Count} bodies={bodies.Length} inning={InningManager.Inning} half={(InningManager.Half == 0 ? "TOP" : "BOT")} batting={InningManager.BattingTeam} fielding={InningManager.FieldingTeam} currentBatter={BatterManager.CurrentBatterClientId?.ToString() ?? "none"}");
 
                 foreach (var player in players.OrderBy(p => p.Team).ThenBy(p => p.OwnerClientId))
@@ -54,7 +54,7 @@ namespace PuckBaseball
         public static void LogPlayer(Player player)
         {
             if (!Verbose || player == null) return;
-            LogPlayer(player, Object.FindObjectsOfType<PlayerBody>(true));
+            LogPlayer(player, Object.FindObjectsByType<PlayerBody>(FindObjectsInactive.Include, FindObjectsSortMode.None));
         }
 
         private static void LogPlayer(Player player, PlayerBody[] bodies)

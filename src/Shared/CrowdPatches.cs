@@ -84,7 +84,7 @@ namespace PuckBaseball
         {
             blockedSpectatorPositions = 0;
             int removed = 0;
-            foreach (var spectator in UnityEngine.Object.FindObjectsOfType<Spectator>(true))
+            foreach (var spectator in UnityEngine.Object.FindObjectsByType<Spectator>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
                 if (spectator == null) continue;
                 UnityEngine.Object.Destroy(spectator.gameObject);

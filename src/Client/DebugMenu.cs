@@ -79,7 +79,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    .UnregisterNamedMessageHandler(MSG_RESPONSE);
+                    ?.UnregisterNamedMessageHandler(MSG_RESPONSE);
             }
             catch { }
 
@@ -320,7 +320,7 @@ namespace PuckBaseball
             GUILayout.Space(8);
             GUILayout.Label("=== SERVER ===", Bold());
             GUILayout.Label($"Is Server: {NetworkManager.Singleton?.IsServer}");
-            GUILayout.Label($"Players:   {FindObjectsOfType<Player>().Length}");
+            GUILayout.Label($"Players:   {FindObjectsByType<Player>(FindObjectsSortMode.None).Length}");
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
@@ -358,7 +358,7 @@ namespace PuckBaseball
 
         private Player GetLocalPlayer()
         {
-            foreach (var p in FindObjectsOfType<Player>())
+            foreach (var p in FindObjectsByType<Player>(FindObjectsSortMode.None))
                 if (p.IsOwner) return p;
             return null;
         }

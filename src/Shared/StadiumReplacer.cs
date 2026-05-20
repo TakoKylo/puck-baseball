@@ -20,7 +20,6 @@ namespace PuckBaseball
 
         private readonly List<RendererRecord> hiddenRenderers = new List<RendererRecord>();
         private readonly List<ColliderRecord> disabledColliders = new List<ColliderRecord>();
-        private readonly List<GameObjectRecord> disabledObjects = new List<GameObjectRecord>();
 
         private PhysicsMaterial icePhysicsMaterial;
         private PhysicsMaterial boardsPhysicsMaterial;
@@ -111,7 +110,7 @@ namespace PuckBaseball
             Level selectedLevel = null;
             var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
 
-            foreach (var level in UnityEngine.Object.FindObjectsOfType<Level>(true))
+            foreach (var level in UnityEngine.Object.FindObjectsByType<Level>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
                 if (level == null)
                     continue;
@@ -758,7 +757,7 @@ namespace PuckBaseball
 
         private void CaptureOriginalPhysicsMaterials(int iceLayer, int boardsLayer)
         {
-            Collider[] allColliders = UnityEngine.Object.FindObjectsOfType<Collider>(true);
+            Collider[] allColliders = UnityEngine.Object.FindObjectsByType<Collider>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 
             foreach (var collider in allColliders)
             {
@@ -793,7 +792,7 @@ namespace PuckBaseball
                 return;
             }
 
-            Collider[] allColliders = UnityEngine.Object.FindObjectsOfType<Collider>(true);
+            Collider[] allColliders = UnityEngine.Object.FindObjectsByType<Collider>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             int count = 0;
 
             foreach (var collider in allColliders)
@@ -865,13 +864,6 @@ namespace PuckBaseball
                     record.Collider.enabled = record.WasEnabled;
             }
             disabledColliders.Clear();
-
-            foreach (var record in disabledObjects)
-            {
-                if (record.GameObject != null)
-                    record.GameObject.SetActive(record.WasActive);
-            }
-            disabledObjects.Clear();
 
             icePhysicsMaterial = null;
             boardsPhysicsMaterial = null;
@@ -948,12 +940,6 @@ namespace PuckBaseball
         {
             public Collider Collider;
             public bool WasEnabled;
-        }
-
-        private sealed class GameObjectRecord
-        {
-            public GameObject GameObject;
-            public bool WasActive;
         }
     }
 }

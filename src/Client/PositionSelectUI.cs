@@ -21,10 +21,16 @@ namespace PuckBaseball
         // Send a baseball position claim to the server.
         public static void ClaimPosition(BaseballPosition pos)
         {
+            var messaging = NetworkManager.Singleton?.CustomMessagingManager;
+            if (messaging == null)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionSelectUI: cannot send claim, network not ready");
+                return;
+            }
+
             using var writer = new FastBufferWriter(1, Allocator.Temp);
             writer.WriteByte((byte)pos);
-            NetworkManager.Singleton.CustomMessagingManager
-                .SendNamedMessage(MSG_CLAIM, NetworkManager.ServerClientId, writer);
+            messaging.SendNamedMessage(MSG_CLAIM, NetworkManager.ServerClientId, writer);
             Debug.Log($"[{Plugin.MOD_NAME}] PositionSelectUI: sent claim for {pos}");
         }
     }
