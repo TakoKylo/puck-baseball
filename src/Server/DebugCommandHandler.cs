@@ -151,6 +151,8 @@ namespace PuckBaseball
                 case "start_warmup": StartWarmup(senderClientId); break;
                 case "start_match":  StartMatch(senderClientId); break;
                 case "next_inning":  NextInning(senderClientId); break;
+                case "score_blue":   ScoreRun(senderClientId, PlayerTeam.Blue); break;
+                case "score_red":    ScoreRun(senderClientId, PlayerTeam.Red);  break;
                 case "force_change_sides_debug": instance?.StartCoroutine(ForceChangeSidesDebug(senderClientId)); break;
                 case "log_spawn_state": LogSpawnState(senderClientId); break;
                 case "pitch_test":        PitchTest(senderClientId); break;
@@ -213,6 +215,16 @@ namespace PuckBaseball
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
                 gm?.Server_SetGameState(GamePhase.FaceOff, null, 3, null, null, null);
                 SendResponse(sender, true, "Next inning started");
+            }
+            catch (Exception ex) { SendResponse(sender, false, ex.Message); }
+        }
+
+        private static void ScoreRun(ulong sender, PlayerTeam team)
+        {
+            try
+            {
+                InningManager.Server_AddRunForTeam(team);
+                SendResponse(sender, true, $"Scored run for {team}");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
         }

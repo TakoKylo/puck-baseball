@@ -130,8 +130,20 @@ namespace PuckBaseball
                 AwayRuns++;
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: run scored (home={HomeRuns} away={AwayRuns})");
+            BaseballAudioManager.PlayPointScoredForEveryone();
 
             // Sync official game score
+            SyncGameScore();
+            BroadcastState();
+        }
+
+        public static void Server_AddRunForTeam(PlayerTeam team)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            if (team == PlayerTeam.Blue) HomeRuns++;
+            else AwayRuns++;
+            Debug.Log($"[{Plugin.MOD_NAME}] InningManager: debug run for {team} (home={HomeRuns} away={AwayRuns})");
+            BaseballAudioManager.PlayPointScoredForEveryone();
             SyncGameScore();
             BroadcastState();
         }

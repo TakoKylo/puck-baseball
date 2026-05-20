@@ -200,13 +200,11 @@ namespace PuckBaseball
         }
 
         private static Coroutine battingTeamRepositionRoutine;
-        private const int   BATTING_REPOSITION_RETRY_ATTEMPTS = 8;
-        private const float BATTING_REPOSITION_RETRY_SECONDS  = 0.05f;
+        private const int   BATTING_REPOSITION_RETRY_ATTEMPTS = 2;
+        private const float BATTING_REPOSITION_RETRY_SECONDS  = 0.15f;
 
         private static System.Collections.IEnumerator RepositionBattingTeamRoutine()
         {
-            // Skip the first frame so Puck's deferred RPCs (Server_RespawnCharacter for
-            // every player) get a chance to flush before we reposition.
             yield return null;
 
             for (int attempt = 0; attempt < BATTING_REPOSITION_RETRY_ATTEMPTS; attempt++)
@@ -214,7 +212,7 @@ namespace PuckBaseball
                 if (IsWarmupPhase()) break;
                 try
                 {
-                    PositionBattingTeam(InningManager.BattingTeam);
+                    PositionBattingTeam(InningManager.BattingTeam, announce: false);
                 }
                 catch (System.Exception ex)
                 {
@@ -329,7 +327,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: lineup built for {team} ({players.Count} players)");
         }
 
-        private static void PositionBattingTeam(PlayerTeam battingTeam)
+        private static void PositionBattingTeam(PlayerTeam battingTeam, bool announce = true)
         {
             var lineup = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
             var index  = battingTeam == PlayerTeam.Blue ? indexBlue  : indexRed;
@@ -349,9 +347,12 @@ namespace PuckBaseball
                     CurrentBatterClientId = lineup[slot];
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username.Value} up to bat");
-                    GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
-                    if (!DebugCommandHandler.IsFakeClientId(lineup[slot]))
-                        GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
+                    if (announce)
+                    {
+                        GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
+                        if (!DebugCommandHandler.IsFakeClientId(lineup[slot]))
+                            GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
+                    }
                 }
                 else
                 {
@@ -380,7 +381,7 @@ namespace PuckBaseball
                     CurrentBatterClientId = botBatterId;
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: bot {player.Username.Value} up to bat");
-                    GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
+                    if (announce) GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
                     continue;
                 }
 
