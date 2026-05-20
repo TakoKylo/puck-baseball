@@ -301,6 +301,26 @@ namespace PuckBaseball
             }
 
             GUILayout.Space(8);
+            GUILayout.Label("=== SELECTION CAMERA ===", Bold());
+            var mainCam = Camera.main;
+            if (mainCam != null)
+            {
+                var cp = mainCam.transform.position;
+                var ce = mainCam.transform.rotation.eulerAngles;
+                GUILayout.Label($"Pos X:{cp.x:F2} Y:{cp.y:F2} Z:{cp.z:F2}");
+                GUILayout.Label($"Rot X:{ce.x:F2} Y:{ce.y:F2} Z:{ce.z:F2}");
+                if (GUILayout.Button("Log Cam Position + Rotation"))
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] SelectionCamPos = new Vector3({cp.x:F3}f, {cp.y:F3}f, {cp.z:F3}f)");
+                    Debug.Log($"[{Plugin.MOD_NAME}] SelectionCamRot  = Quaternion.Euler({ce.x:F3}f, {ce.y:F3}f, {ce.z:F3}f)");
+                }
+            }
+            else
+            {
+                GUILayout.Label("Camera.main not found");
+            }
+
+            GUILayout.Space(8);
             GUILayout.Label("=== PITCH RECORDING ===", Bold());
             GUILayout.Label(PitchRecorder.IsRecording
                 ? "● RECORDING  (] to stop)"

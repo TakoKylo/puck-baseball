@@ -151,7 +151,7 @@ namespace PuckBaseball
             // different slot's transform on the next respawn (Wii-style change-sides stack
             // at home plate). InstanceID is stable for the GameObject's lifetime.
             return Object.FindObjectsOfType<PlayerPosition>()
-                .Where(position => position != null && position.Team == team)
+                .Where(position => position != null && position.Team == team && position.GetComponent<NetworkObject>() != null)
                 .OrderBy(position => position.Role == PlayerRole.Goalie ? 0 : 1)
                 .ThenBy(position => position.GetInstanceID())
                 .ToList();

@@ -125,7 +125,9 @@ namespace PuckBaseball
 
             EventManager.AddEventListener("Event_Everyone_OnLevelSpawned", OnLevelStarted);
             EventManager.AddEventListener("Event_Everyone_OnLevelSpawned", OnLevelSpawned);
+            EventManager.AddEventListener("Event_Everyone_OnLevelDespawned", OnLevelDespawned);
             EventManager.AddEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+            EventManager.AddEventListener("Event_OnBaseCameraEnabled", OnBaseCameraEnabled);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager initialized");
@@ -139,7 +141,9 @@ namespace PuckBaseball
             {
                 EventManager.RemoveEventListener("Event_Everyone_OnLevelSpawned", OnLevelStarted);
                 EventManager.RemoveEventListener("Event_Everyone_OnLevelSpawned", OnLevelSpawned);
+                EventManager.RemoveEventListener("Event_Everyone_OnLevelDespawned", OnLevelDespawned);
                 EventManager.RemoveEventListener("Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                EventManager.RemoveEventListener("Event_OnBaseCameraEnabled", OnBaseCameraEnabled);
             }
             catch { }
 
@@ -249,6 +253,74 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: OnLevelSpawned");
             MovePlayerPositions();
             RepositionSelectionCameras();
+            CreateOutfieldPositions();
+        }
+
+        private static void OnLevelDespawned(Dictionary<string, object> _)
+        {
+            CleanupOutfieldPositions();
+        }
+
+        private static readonly List<GameObject> outfieldGos = new List<GameObject>();
+
+        private static void CreateOutfieldPositions()
+        {
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsClient) return;
+
+            CleanupOutfieldPositions();
+
+            var outfield = new[] { BaseballPosition.Catcher, BaseballPosition.LeftField, BaseballPosition.CenterField, BaseballPosition.RightField };
+            foreach (var team in new[] { PlayerTeam.Blue, PlayerTeam.Red })
+            {
+                foreach (var pos in outfield)
+                {
+                    var go = new GameObject($"Baseball_{team}_{pos}");
+                    var pp = go.AddComponent<PlayerPosition>();
+                    pp.Name = PositionLabels[pos];
+                    pp.Team = team;
+                    pp.Role = PlayerRole.Attacker;
+                    go.transform.position = Spawns[pos];
+                    outfieldGos.Add(go);
+                }
+            }
+            Debug.Log($"[{Plugin.MOD_NAME}] CreateOutfieldPositions: created {outfieldGos.Count} fake outfield slots");
+        }
+
+        private static void CleanupOutfieldPositions()
+        {
+            foreach (var go in outfieldGos)
+                if (go != null) UnityEngine.Object.Destroy(go);
+            outfieldGos.Clear();
+        }
+
+        private static void AddOutfieldToUI(PlayerTeam team)
+        {
+            var uiType = AccessTools.TypeByName("UIPositionSelect");
+            if (uiType == null)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] AddOutfieldToUI: UIPositionSelect type not found");
+                return;
+            }
+            var uiObj = UnityEngine.Object.FindObjectOfType(uiType);
+            if (uiObj == null)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] AddOutfieldToUI: UIPositionSelect instance not found");
+                return;
+            }
+            var addPos = AccessTools.Method(uiType, "AddPosition");
+            if (addPos == null)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] AddOutfieldToUI: AddPosition method not found");
+                return;
+            }
+            foreach (var go in outfieldGos)
+            {
+                if (go == null) continue;
+                var pp = go.GetComponent<PlayerPosition>();
+                if (pp == null || pp.Team != team) continue;
+                addPos.Invoke(uiObj, new object[] { pp });
+                Debug.Log($"[{Plugin.MOD_NAME}] AddOutfieldToUI: added {pp.Name} for {team}");
+            }
         }
 
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
@@ -518,13 +590,31 @@ namespace PuckBaseball
         /// Moves Puck's PlayerPosition GameObjects to our spawn locations so the game's
         /// own spawning system also lands in the right place.
         /// </summary>
-        // Camera sits behind home plate (~10, 55, -25), looks at field center (~-28, 0, 28)
-        private static readonly Vector3 SelectionCamPos = new Vector3(10f, 55f, -25f);
-        private static readonly Vector3 SelectionCamLookAt = new Vector3(-28f, 0f, 28f);
+        private static readonly Vector3    SelectionCamPos = new Vector3(8.445f, 14.040f, -9.036f);
+        private static readonly Quaternion SelectionCamRot = Quaternion.Euler(20.600f, 314.100f, 0.000f);
 
-        public static void RepositionSelectionCameras()
+        public static void RepositionSelectionCameras() { }
+
+        private static void OnBaseCameraEnabled(Dictionary<string, object> message)
         {
-            // B323 no longer exposes the old LevelManager selection-camera fields.
+            if (message == null || !message.TryGetValue("baseCamera", out var camObj) || camObj == null) return;
+
+            var name = (camObj as UnityEngine.Object)?.name ?? "";
+            if (!name.Contains("Position Select"))
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] OnBaseCameraEnabled: skipping non-selection camera '{name}'");
+                return;
+            }
+
+            var t = (camObj as Component)?.transform;
+            if (t == null) return;
+
+            t.position = SelectionCamPos;
+            t.rotation = SelectionCamRot;
+            Debug.Log($"[{Plugin.MOD_NAME}] OnBaseCameraEnabled: placed '{name}' at {SelectionCamPos} rot {SelectionCamRot.eulerAngles}");
+
+            var team = name.Contains("Blue") ? PlayerTeam.Blue : PlayerTeam.Red;
+            AddOutfieldToUI(team);
         }
 
         public static void MovePlayerPositions()
