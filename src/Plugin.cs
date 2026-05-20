@@ -20,7 +20,6 @@ namespace PuckBaseball
             {
                 harmony = new Harmony(MOD_GUID);
                 harmony.PatchAll();
-                ToasterPerformanceCompat.Initialize(harmony);
 
                 // Chunked network sync — keeps vanilla 655f (1.5mm) precision
                 // while extending range past the baseball field's ~61m corner.
