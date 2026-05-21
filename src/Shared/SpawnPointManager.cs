@@ -284,7 +284,9 @@ namespace PuckBaseball
 
             CleanupOutfieldPositions();
 
-            var outfield = new[] { BaseballPosition.Catcher, BaseballPosition.LeftField, BaseballPosition.CenterField, BaseballPosition.RightField };
+            // Catcher is already represented by the scene's Goalie slot — adding it here
+            // would render two Catcher circles per team on the position-select UI.
+            var outfield = new[] { BaseballPosition.LeftField, BaseballPosition.CenterField, BaseballPosition.RightField };
             foreach (var team in new[] { PlayerTeam.Blue, PlayerTeam.Red })
             {
                 foreach (var pos in outfield)
