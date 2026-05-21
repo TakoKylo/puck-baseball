@@ -67,6 +67,10 @@ namespace PuckBaseball
         public static void OnStrike(bool swinging, string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            // Re-entry guard: once the at-bat ended this pitch (3 strikes), don't
+            // accept another strike before Reset() ran. Prevents a stray late
+            // OnSwingAndMiss/OnStrike from rolling Strikes to 4.
+            if (Strikes >= MAX_STRIKES) return;
             PitchRecorder.CancelPlayback("strike");
 
             Strikes++;
@@ -108,6 +112,8 @@ namespace PuckBaseball
         public static void OnBall(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
+            // Re-entry guard: same as OnStrike — don't count a 5th ball.
+            if (Balls >= MAX_BALLS) return;
             PitchRecorder.CancelPlayback("ball");
 
             Balls++;

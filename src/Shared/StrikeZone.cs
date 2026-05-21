@@ -37,6 +37,12 @@ namespace PuckBaseball
                 return;
             }
 
+            if (pitchActive)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] StrikeZone: OnPitchFired called while already active; ignoring");
+                return;
+            }
+
             pitchActive    = true;
             zoneWasCrossed = false;
             wasInZone      = false;
@@ -188,6 +194,7 @@ namespace PuckBaseball
 
         private static void Resolve()
         {
+            if (!pitchActive) return;
             pitchActive = false;
 
             if (zoneWasCrossed)
