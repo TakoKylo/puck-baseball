@@ -50,7 +50,6 @@ namespace PuckBaseball
             GameStateManager.Initialize();
             AtBatManager.Initialize();
             BatterManager.Initialize();
-            DiveManager.Initialize();
             BaseballResultSplash.Initialize();
 
 #if !CLIENT_BUILD
@@ -61,6 +60,7 @@ namespace PuckBaseball
             PitchRecorder.Initialize();
             BotAIManager.Initialize();
             BaseballDiagnostics.Initialize();
+            DiveServer.Initialize();
             DebugCommandHandler.Initialize();
 #endif
 
@@ -70,6 +70,7 @@ namespace PuckBaseball
             ScoreCountUI.Initialize();
             PositionSelectUI.Initialize();
             PitchClockUI.Initialize();
+            DiveInput.Initialize();
             DebugMenu.Initialize();
 #endif
 
@@ -81,6 +82,7 @@ namespace PuckBaseball
         {
 #if !SERVER_BUILD
             DebugMenu.Shutdown();
+            DiveInput.Shutdown();
             PitchClockUI.Shutdown();
             PositionSelectUI.Shutdown();
             ScoreCountUI.Shutdown();
@@ -88,6 +90,7 @@ namespace PuckBaseball
 #endif
 #if !CLIENT_BUILD
             DebugCommandHandler.Shutdown();
+            DiveServer.Shutdown();
             BaseballDiagnostics.Shutdown();
             BotAIManager.Shutdown();
             PitchRecorder.Shutdown();
@@ -96,7 +99,6 @@ namespace PuckBaseball
             BallManager.Shutdown();
 #endif
             BaseballResultSplash.Shutdown();
-            DiveManager.Shutdown();
             BatterManager.Shutdown();
             AtBatManager.Shutdown();
             GameStateManager.Shutdown();

@@ -1,14 +1,15 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
-using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace PuckBaseball
 {
-    public class DiveManager : MonoBehaviour
+    // Server half of the dive system. Receives client dive requests, applies
+    // ground-slide / air-dive physics, and holds the brief slide-input window
+    // open in FixedUpdate. Input collection lives in Client/DiveInput.cs.
+    public class DiveServer : MonoBehaviour
     {
-        private const string MSG_DIVE = "baseball:Dive";
         private const float STAMINA_COST = 0.5f;
         private const float COOLDOWN_SECONDS = 0.35f;
         private const float GROUND_SLIDE_SECONDS = 0.55f;
@@ -19,40 +20,32 @@ namespace PuckBaseball
         private const float AIR_DIVE_UP_SPEED = 1.2f;
         private const float AIR_DIVE_PITCH_TORQUE = 4.0f;
 
-        private static DiveManager instance;
+        private static DiveServer instance;
         private static bool initialized;
         private static bool messageRegistered;
 
         private readonly Dictionary<ulong, float> lastDiveTimes = new Dictionary<ulong, float>();
         private readonly Dictionary<ulong, float> slideHoldUntil = new Dictionary<ulong, float>();
 
-#if !SERVER_BUILD
-        private InputAction diveAction;
-#endif
-
         public static void Initialize()
         {
             if (initialized) return;
 
-            var go = new GameObject("BaseballDiveManager");
+            var go = new GameObject("BaseballDiveServer");
             DontDestroyOnLoad(go);
-            instance = go.AddComponent<DiveManager>();
+            instance = go.AddComponent<DiveServer>();
 
             EventManager.AddEventListener(
                 "Event_Everyone_OnLevelSpawned", OnLevelStarted);
 
             initialized = true;
             RegisterMessageHandler();
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveManager initialized (F to dive)");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer initialized");
         }
 
         public static void Shutdown()
         {
             if (!initialized) return;
-
-#if !SERVER_BUILD
-            instance?.CleanupInput();
-#endif
 
             try
             {
@@ -64,7 +57,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    ?.UnregisterNamedMessageHandler(MSG_DIVE);
+                    ?.UnregisterNamedMessageHandler(DiveProtocol.MessageName);
             }
             catch { }
 
@@ -77,7 +70,7 @@ namespace PuckBaseball
             }
 
             initialized = false;
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveManager shutdown");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer shutdown");
         }
 
         private static void OnLevelStarted(Dictionary<string, object> _)
@@ -90,39 +83,9 @@ namespace PuckBaseball
             var nm = NetworkManager.Singleton;
             if (messageRegistered || nm?.CustomMessagingManager == null || !nm.IsServer) return;
 
-            nm.CustomMessagingManager.RegisterNamedMessageHandler(MSG_DIVE, OnDiveMessageReceived);
+            nm.CustomMessagingManager.RegisterNamedMessageHandler(DiveProtocol.MessageName, OnDiveMessageReceived);
             messageRegistered = true;
         }
-
-#if !SERVER_BUILD
-        private void Start()
-        {
-            var nm = NetworkManager.Singleton;
-            if (nm != null && nm.IsServer && !nm.IsClient) return;
-
-            diveAction = new InputAction("BaseballDive", InputActionType.Button);
-            diveAction.AddBinding("<Keyboard>/f");
-            diveAction.performed += _ => SendDiveRequest();
-            diveAction.Enable();
-        }
-
-        private void CleanupInput()
-        {
-            diveAction?.Disable();
-            diveAction?.Dispose();
-            diveAction = null;
-        }
-
-        private static void SendDiveRequest()
-        {
-            var nm = NetworkManager.Singleton;
-            if (nm?.CustomMessagingManager == null || !nm.IsClient) return;
-            if (PlayerManager.Instance?.GetLocalPlayer() == null) return;
-
-            using var writer = new FastBufferWriter(1, Allocator.Temp);
-            nm.CustomMessagingManager.SendNamedMessage(MSG_DIVE, NetworkManager.ServerClientId, writer);
-        }
-#endif
 
         private void FixedUpdate()
         {
@@ -159,7 +122,7 @@ namespace PuckBaseball
                 slideHoldUntil.Remove(clientId);
         }
 
-        private static void OnDiveMessageReceived(ulong senderClientId, FastBufferReader _)
+        private static void OnDiveMessageReceived(ulong senderClientId, Unity.Netcode.FastBufferReader _)
         {
             instance?.TryDive(senderClientId);
         }
@@ -228,7 +191,7 @@ namespace PuckBaseball
                 rb.worldCenterOfMass + body.transform.up * 0.6f,
                 ForceMode.VelocityChange);
 
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveManager: {player.Username.Value} slide");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {player.Username.Value} slide");
         }
 
         private static void ApplyAirDive(PlayerBody body, Rigidbody rb, Vector3 forward)
@@ -241,7 +204,7 @@ namespace PuckBaseball
             body.OnSlip();
             rb.AddTorque(-body.transform.right * AIR_DIVE_PITCH_TORQUE, ForceMode.VelocityChange);
 
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveManager: {body.Player?.Username.Value} air dive");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {body.Player?.Username.Value} air dive");
         }
 
         private static Vector3 HorizontalForward(PlayerBody body)
@@ -257,3 +220,4 @@ namespace PuckBaseball
         }
     }
 }
+#endif
