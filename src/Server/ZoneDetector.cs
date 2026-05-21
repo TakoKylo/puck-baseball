@@ -1,9 +1,11 @@
+#if !CLIENT_BUILD
 using Unity.Netcode;
 using UnityEngine;
 
 namespace PuckBaseball
 {
-    public enum ZoneType { HomeRun, FoulOOB }
+    // ZoneType lives in Shared/ZoneType.cs so the stadium loader can tag
+    // zones during scene setup without depending on this server-only file.
 
     // MonoBehaviour attached to the user-built zone meshes (HomerunZone / OOBZone).
     // The meshes are solid (non-trigger) walls on the Goal Net layer; the puck physically
@@ -72,3 +74,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

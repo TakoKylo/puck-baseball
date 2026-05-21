@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
@@ -237,7 +238,7 @@ namespace PuckBaseball
 
             ulong? pitcherId = GetFieldingTeamPitcher();
             if (!pitcherId.HasValue) return;
-            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+            if (!BotIdentity.IsFakeClientId(pitcherId.Value)) return;
 
             pitcherHitProtectUntil = Time.time + PITCHER_HIT_PROTECT_SECONDS;
             Player pitcher = GetPlayerByClientId(pitcherId.Value);
@@ -261,7 +262,7 @@ namespace PuckBaseball
             foreach (var kvp in BaseRunnerTracker.GetForcedRunners())
             {
                 ulong runnerId = kvp.Key;
-                if (!DebugCommandHandler.IsFakeClientId(runnerId)) continue;
+                if (!BotIdentity.IsFakeClientId(runnerId)) continue;
 
                 QueueBotRunnerToBase(runnerId, kvp.Value);
                 holdingRunnerTargets.Remove(runnerId);
@@ -394,12 +395,12 @@ namespace PuckBaseball
 
                 bool isRunner  = BaseRunnerTracker.IsLiveRunner(player.OwnerClientId);
                 bool isBatter  = player.OwnerClientId == batterId;
-                bool isBotBatter = isBatter && DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
+                bool isBotBatter = isBatter && BotIdentity.IsFakeClientId(player.OwnerClientId);
                 bool isFielder = player.Team == InningManager.FieldingTeam;
                 bool isHumanPitcher = player.OwnerClientId == pitcherId
-                                   && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
+                                   && !BotIdentity.IsFakeClientId(player.OwnerClientId);
                 bool isProtectedPitcher = player.OwnerClientId == pitcherId
-                                       && DebugCommandHandler.IsFakeClientId(player.OwnerClientId)
+                                       && BotIdentity.IsFakeClientId(player.OwnerClientId)
                                        && IsPitcherHitProtected();
                 bool isBench   = player.Team == InningManager.BattingTeam
                                && !isBatter && !isRunner;
@@ -417,7 +418,7 @@ namespace PuckBaseball
                 else                 shouldLock = true;
 
                 bool keepStickFree = isBatter
-                                  || (isFielder && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+                                  || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId));
                 SetPlayerLocked(player, shouldLock, keepStickFree);
                 if (isProtectedPitcher)
                     ZeroPlayerMotion(player);
@@ -472,7 +473,7 @@ namespace PuckBaseball
 
             ulong? pitcherId = GetFieldingTeamPitcher();
             if (!pitcherId.HasValue) return;
-            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+            if (!BotIdentity.IsFakeClientId(pitcherId.Value)) return;
 
             Player pitcher = GetPlayerByClientId(pitcherId.Value);
             if (pitcher == null) return;
@@ -514,7 +515,7 @@ namespace PuckBaseball
                 return;
             }
 
-            bool isBotPitcher = DebugCommandHandler.IsFakeClientId(pitcherId.Value);
+            bool isBotPitcher = BotIdentity.IsFakeClientId(pitcherId.Value);
 
             // Bot pitcher uses a short auto-pitch delay. Human pitcher always runs the
             // pitch clock — auto-pitches at HUMAN_PITCHER_FALLBACK_DELAY so the game
@@ -906,7 +907,7 @@ namespace PuckBaseball
         private static bool IsEligibleBotFielder(Player player)
         {
             if (player?.PlayerBody == null || player.PlayerInput == null) return false;
-            if (!DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) return false;
+            if (!BotIdentity.IsFakeClientId(player.OwnerClientId)) return false;
             if (player.Team != InningManager.FieldingTeam) return false;
             if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
             if (BatterManager.CurrentBatterClientId == player.OwnerClientId) return false;
@@ -1084,7 +1085,7 @@ namespace PuckBaseball
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
-            if (!DebugCommandHandler.IsFakeClientId(batterId)) return;
+            if (!BotIdentity.IsFakeClientId(batterId)) return;
 
             var ball = BallManager.CurrentBall;
             if (ball == null) return;
@@ -1149,7 +1150,7 @@ namespace PuckBaseball
         {
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
-            if (!DebugCommandHandler.IsFakeClientId(batterId)) return;
+            if (!BotIdentity.IsFakeClientId(batterId)) return;
             if (GameStateManager.CurrentState != BaseballState.PrePitch && !StrikeZone.IsPitchActive) return;
 
             Player batter = GetPlayerByClientId(batterId);
@@ -1774,3 +1775,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

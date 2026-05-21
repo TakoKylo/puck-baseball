@@ -327,6 +327,10 @@ namespace PuckBaseball
                 GUILayout.Label("Camera.main not found");
             }
 
+            // Server-side state — only visible in builds that include the server
+            // managers (default bundled build or Server build). Pure-Client
+            // deploys see "n/a" because the types are excluded by !CLIENT_BUILD.
+#if !CLIENT_BUILD
             GUILayout.Space(8);
             GUILayout.Label("=== PITCH RECORDING ===", Bold());
             GUILayout.Label(PitchRecorder.IsRecording
@@ -343,6 +347,12 @@ namespace PuckBaseball
             GUILayout.Label($"Total Swings: {SwingDetector.TotalSwings}");
             GUILayout.Label($"Last Swing:   {SwingDetector.LastSwing}");
             GUILayout.Label($"Threshold:    {SwingDetector.SWING_THRESHOLD} rad/s");
+#else
+            GUILayout.Space(8);
+            GUILayout.Label("=== AT-BAT ===", Bold());
+            GUILayout.Label($"Count: {AtBatManager.Balls} balls  {AtBatManager.Strikes} strikes");
+            GUILayout.Label("(server-only diagnostics excluded from Client build)");
+#endif
 
             GUILayout.Space(8);
             GUILayout.Label("=== SERVER ===", Bold());

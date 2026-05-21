@@ -41,26 +41,31 @@ namespace PuckBaseball
             stadiumReplacer = new StadiumReplacer();
             stadiumReplacer.Enable();
 
+            // Shared managers (state, data, broadcasts with client receivers)
             BaseballAudioManager.Initialize(StadiumReplacer.GetModDirectory());
             CrowdPatches.Initialize();
             PositionManager.Initialize();
             SpawnPointManager.Initialize();
             InningManager.Initialize();
             GameStateManager.Initialize();
-            BallManager.Initialize();
             AtBatManager.Initialize();
             BatterManager.Initialize();
+            DiveManager.Initialize();
+            BaseballResultSplash.Initialize();
+
+#if !CLIENT_BUILD
+            // Server-only managers (excluded from Client deploy)
+            BallManager.Initialize();
             SwingDetector.Initialize();
             BaseRunnerTracker.Initialize();
-            DiveManager.Initialize();
-            BotAIManager.Initialize();
-            BaseballResultSplash.Initialize();
-            BaseballDiagnostics.Initialize();
             PitchRecorder.Initialize();
-
+            BotAIManager.Initialize();
+            BaseballDiagnostics.Initialize();
             DebugCommandHandler.Initialize();
+#endif
 
 #if !SERVER_BUILD
+            // Client-only UI (excluded from Server deploy)
             ResultSplashUI.Initialize();
             ScoreCountUI.Initialize();
             PositionSelectUI.Initialize();
@@ -81,19 +86,21 @@ namespace PuckBaseball
             ScoreCountUI.Shutdown();
             ResultSplashUI.Shutdown();
 #endif
-            PitchRecorder.Shutdown();
+#if !CLIENT_BUILD
+            DebugCommandHandler.Shutdown();
             BaseballDiagnostics.Shutdown();
-            BaseballResultSplash.Shutdown();
             BotAIManager.Shutdown();
-            DiveManager.Shutdown();
+            PitchRecorder.Shutdown();
             BaseRunnerTracker.Shutdown();
             SwingDetector.Shutdown();
+            BallManager.Shutdown();
+#endif
+            BaseballResultSplash.Shutdown();
+            DiveManager.Shutdown();
             BatterManager.Shutdown();
             AtBatManager.Shutdown();
-            BallManager.Shutdown();
             GameStateManager.Shutdown();
             InningManager.Shutdown();
-            DebugCommandHandler.Shutdown();
             SpawnPointManager.Shutdown();
             CrowdPatches.Shutdown();
             PositionManager.Shutdown();

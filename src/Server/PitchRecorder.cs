@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -190,6 +191,12 @@ namespace PuckBaseball
             instance = go.AddComponent<PitchRecorder>();
             initialized = true;
             LoadSequences();
+
+            // Expose CancelPlayback through Shared/ServerHooks so InningManager
+            // (Shared) can cancel a queued playback when the half-inning ends
+            // without referencing this server-only class directly.
+            ServerHooks.CancelPitchPlayback = CancelPlayback;
+
             Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder initialized. [ to start, ] to stop.");
         }
 
@@ -200,6 +207,7 @@ namespace PuckBaseball
             RecordingPitcherClientId = ulong.MaxValue;
             StopPlayback();
             sequences.Clear();
+            ServerHooks.CancelPitchPlayback = _ => { };
             if (instance != null) { Destroy(instance.gameObject); instance = null; }
             initialized = false;
         }
@@ -788,3 +796,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

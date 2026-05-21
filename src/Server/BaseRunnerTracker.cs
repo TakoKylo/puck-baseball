@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
 using System.Linq;
 using Unity.Netcode;
@@ -54,6 +55,12 @@ namespace PuckBaseball
             EventManager.AddEventListener(
                 "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
 
+            // Wire the Shared/ServerHooks indirection so shared-folder callers
+            // (BatterManager, InningManager) can query/clear runners without
+            // referencing the server-only BaseRunnerTracker symbol directly.
+            ServerHooks.IsLiveRunner = id => liveRunners.Contains(id);
+            ServerHooks.ClearBases   = ClearBases;
+
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker initialized");
         }
@@ -68,6 +75,9 @@ namespace PuckBaseball
                     "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
             }
             catch { }
+
+            ServerHooks.IsLiveRunner = _ => false;
+            ServerHooks.ClearBases   = () => { };
 
             ClearBases();
 
@@ -519,3 +529,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

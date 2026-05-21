@@ -171,7 +171,7 @@ namespace PuckBaseball
 
             foreach (Player player in players)
             {
-                if (DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) continue;
+                if (BotIdentity.IsFakeClientId(player.OwnerClientId)) continue;
                 PlayerTeam team = player.Team;
                 if (team != PlayerTeam.Red && team != PlayerTeam.Blue) continue;
 
@@ -191,7 +191,7 @@ namespace PuckBaseball
                 var claims = teamClaims[team];
                 if (claims.TryGetValue(pos, out ulong occupant) && occupant != player.OwnerClientId)
                 {
-                    if (!DebugCommandHandler.IsFakeClientId(occupant))
+                    if (!BotIdentity.IsFakeClientId(occupant))
                     {
                         Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: cannot reconcile {player.Username.Value} to {team} {pos}; occupied by {occupant}");
                         continue;

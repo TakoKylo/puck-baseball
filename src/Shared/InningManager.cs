@@ -154,7 +154,7 @@ namespace PuckBaseball
 
             Outs = 0;
             BroadcastState();
-            BallManager.Server_RespawnBall();
+            ServerHooks.RespawnBall();
         }
 
         public static void Server_DebugAdvanceHalfInning(string reason)
@@ -188,8 +188,8 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: half-inning advanced -> inning {Inning} {(Half == 0 ? "TOP" : "BOT")}");
-            PitchRecorder.CancelPlayback("half-inning change");
-            BaseRunnerTracker.ClearBases();
+            ServerHooks.CancelPitchPlayback("half-inning change");
+            ServerHooks.ClearBases();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
             BroadcastState();
             BaseballAudioManager.PlayChangeSides();

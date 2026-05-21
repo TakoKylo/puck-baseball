@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -46,6 +47,11 @@ namespace PuckBaseball
             EventManager.AddEventListener(
                 "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
 
+            // Expose Server_RespawnBall through Shared/ServerHooks so
+            // InningManager (Shared) can request a respawn at the start of a
+            // new inning without referencing this server-only class directly.
+            ServerHooks.RespawnBall = Server_RespawnBall;
+
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager initialized");
         }
@@ -65,6 +71,7 @@ namespace PuckBaseball
 
             currentBall = null;
             respawnCoroutine = null;
+            ServerHooks.RespawnBall = () => { };
 
             if (instance != null)
             {
@@ -484,3 +491,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

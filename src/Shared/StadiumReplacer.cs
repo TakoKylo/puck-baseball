@@ -93,7 +93,9 @@ namespace PuckBaseball
 
         private void Event_Everyone_OnLevelDespawned(Dictionary<string, object> message)
         {
+#if !CLIENT_BUILD
             ZoneDetector.Reset();
+#endif
             RestoreOriginalArena();
         }
 
@@ -307,11 +309,15 @@ namespace PuckBaseball
                 col.gameObject.layer = goalNetLayer;
                 col.isTrigger = false;
 
+#if !CLIENT_BUILD
                 if (col.gameObject.GetComponent<ZoneDetector>() == null)
                 {
                     var det = col.gameObject.AddComponent<ZoneDetector>();
                     det.Zone = zone.Value;
                     attached++;
+#else
+                {
+#endif
                     Debug.Log($"[{Plugin.MOD_NAME}] ZoneSetup: {zone.Value} '{objName}'");
                     Debug.Log($"[{Plugin.MOD_NAME}]   transform.position = {col.transform.position}");
                     Debug.Log($"[{Plugin.MOD_NAME}]   transform.lossyScale = {col.transform.lossyScale}");
@@ -323,7 +329,9 @@ namespace PuckBaseball
                 }
             }
 
+#if !CLIENT_BUILD
             ZoneDetector.Reset();
+#endif
             Debug.Log($"[{Plugin.MOD_NAME}] SetupZoneDetectors: {attached} detector(s) attached.");
         }
 

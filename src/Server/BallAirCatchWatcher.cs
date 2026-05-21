@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections;
 using Unity.Netcode;
 using UnityEngine;
@@ -315,3 +316,4 @@ namespace PuckBaseball
         }
     }
 }
+#endif

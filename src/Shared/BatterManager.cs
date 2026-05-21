@@ -52,7 +52,7 @@ namespace PuckBaseball
             if (player.Team != InningManager.BattingTeam) return false;
             if (CurrentBatterClientId.HasValue && player.OwnerClientId == CurrentBatterClientId.Value)
                 return false;
-            if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
+            if (ServerHooks.IsLiveRunner(player.OwnerClientId)) return false;
             return true;
         }
 
@@ -265,7 +265,7 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return;
             foreach (var p in pm.GetPlayers()
-                .Where(p => p != null && p.Team == team && DebugCommandHandler.IsFakeClientId(p.OwnerClientId))
+                .Where(p => p != null && p.Team == team && BotIdentity.IsFakeClientId(p.OwnerClientId))
                 .OrderBy(p => SpawnPointManager.GetSlotIndex(PositionManager.GetPositionForPlayer(p))))
             {
                 botBatterQueue.Add(p.OwnerClientId);
@@ -316,7 +316,7 @@ namespace PuckBaseball
             var players = pm.GetPlayers()
                 .Where(p => p != null
                          && p.Team == team
-                         && !DebugCommandHandler.IsFakeClientId(p.OwnerClientId))
+                         && !BotIdentity.IsFakeClientId(p.OwnerClientId))
                 .OrderBy(p => p.Number.Value)
                 .Select(p => p.OwnerClientId)
                 .ToList();
@@ -350,7 +350,7 @@ namespace PuckBaseball
                     if (announce)
                     {
                         GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
-                        if (!DebugCommandHandler.IsFakeClientId(lineup[slot]))
+                        if (!BotIdentity.IsFakeClientId(lineup[slot]))
                             GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
                     }
                 }
@@ -375,7 +375,7 @@ namespace PuckBaseball
                 if (lineupSet.Contains(player.OwnerClientId)) continue;
 
                 // No real batter — promote first bot to batter's box
-                if (lineup.Count == 0 && botBatterId == 0 && DebugCommandHandler.IsFakeClientId(player.OwnerClientId))
+                if (lineup.Count == 0 && botBatterId == 0 && BotIdentity.IsFakeClientId(player.OwnerClientId))
                 {
                     botBatterId = player.OwnerClientId;
                     CurrentBatterClientId = botBatterId;
@@ -417,7 +417,7 @@ namespace PuckBaseball
                     for (int offset = 1; offset < lineup.Count; offset++)
                     {
                         ulong id = lineup[(currentIndex + offset) % lineup.Count];
-                        if (!BaseRunnerTracker.IsLiveRunner(id))
+                        if (!ServerHooks.IsLiveRunner(id))
                             return id;
                     }
                 }
@@ -429,7 +429,7 @@ namespace PuckBaseball
             {
                 ulong id = botBatterQueue[(botBatterIndex + attempts) % botBatterQueue.Count];
                 if (CurrentBatterClientId.HasValue && id == CurrentBatterClientId.Value) continue;
-                if (!BaseRunnerTracker.IsLiveRunner(id))
+                if (!ServerHooks.IsLiveRunner(id))
                     return id;
             }
 
@@ -597,7 +597,7 @@ namespace PuckBaseball
             {
                 int slot = (index + i) % lineup.Count;
                 ulong id = lineup[slot];
-                if (!BaseRunnerTracker.IsLiveRunner(id))
+                if (!ServerHooks.IsLiveRunner(id))
                 {
                     SetIndex(team, slot);
                     return id;
@@ -610,7 +610,7 @@ namespace PuckBaseball
             {
                 ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
                 botBatterIndex++;
-                if (!BaseRunnerTracker.IsLiveRunner(botId))
+                if (!ServerHooks.IsLiveRunner(botId))
                     return botId;
             }
 
@@ -651,7 +651,7 @@ namespace PuckBaseball
                 }
                 // Only freeze bots — human batters stay free so they don't experience
                 // a brief lock at start-of-at-bat while UpdatePlayerLocks catches up.
-                if (DebugCommandHandler.IsFakeClientId(player.OwnerClientId))
+                if (BotIdentity.IsFakeClientId(player.OwnerClientId))
                     LockPlayerBody(player.PlayerBody, keepStickFree: true);
             }
             else
@@ -669,7 +669,7 @@ namespace PuckBaseball
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody != null)
             {
-                if (DebugCommandHandler.IsFakeClientId(CurrentBatterClientId.Value))
+                if (BotIdentity.IsFakeClientId(CurrentBatterClientId.Value))
                     LockPlayerBody(batter.PlayerBody, keepStickFree: true);
                 else
                     UnlockPlayerBody(batter.PlayerBody);
@@ -686,8 +686,8 @@ namespace PuckBaseball
             ulong id = CurrentBatterClientId.Value;
             // Don't yank a batter who's already become a runner (walk path before
             // AdvanceBatter runs).
-            if (BaseRunnerTracker.IsLiveRunner(id)) return;
-            bool isBot = DebugCommandHandler.IsFakeClientId(id);
+            if (ServerHooks.IsLiveRunner(id)) return;
+            bool isBot = BotIdentity.IsFakeClientId(id);
 
             var pm = PlayerManager.Instance;
             var batter = pm?.GetPlayerByClientId(id);

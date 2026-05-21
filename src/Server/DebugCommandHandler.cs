@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -529,7 +530,7 @@ namespace PuckBaseball
             if (playerManager == null) return;
 
             int realPlayers = playerManager.GetPlayers(false)
-                .Count(player => player != null && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+                .Count(player => player != null && !BotIdentity.IsFakeClientId(player.OwnerClientId));
 
             int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
             if (votesNeeded != adjustedVotesNeeded)
@@ -540,3 +541,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif
