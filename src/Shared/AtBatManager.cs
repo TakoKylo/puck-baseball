@@ -53,7 +53,7 @@ namespace PuckBaseball
         private static void OnLevelStarted(Dictionary<string, object> _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
-            if (!NetworkManager.Singleton.IsServer)
+            if (NetworkManager.Singleton?.IsServer != true)
             {
                 NetworkManager.Singleton.CustomMessagingManager
                     .RegisterNamedMessageHandler(MSG_COUNT, OnCountReceived);
@@ -66,7 +66,7 @@ namespace PuckBaseball
 
         public static void OnStrike(bool swinging, string playerName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             PitchRecorder.CancelPlayback("strike");
 
             Strikes++;
@@ -107,7 +107,7 @@ namespace PuckBaseball
 
         public static void OnBall(string playerName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             PitchRecorder.CancelPlayback("ball");
 
             Balls++;
@@ -120,7 +120,8 @@ namespace PuckBaseball
                 if (BatterManager.CurrentBatterClientId.HasValue)
                 {
                     BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
-                    BotAIManager.QueueForcedBotRunners("walk");
+                    BaseRunnerTracker.TeleportForcedRunnersToBases();
+                    BotAIManager.QueueForcedBotRunners("walk"); // no-op for teleported runners
                 }
                 BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
@@ -142,7 +143,7 @@ namespace PuckBaseball
         // Contact confirmed — defer fair/foul decision to FoulDetector.
         public static void OnHit(string playerName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             PitchRecorder.CancelPlayback("hit");
             BatterManager.BeginStickTossWatch();
             BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
@@ -151,7 +152,7 @@ namespace PuckBaseball
 
         public static void OnFlyOut(string batterName = "", string fielderName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             PitchRecorder.CancelPlayback("fly out");
 
             string who = string.IsNullOrEmpty(batterName)
@@ -170,16 +171,26 @@ namespace PuckBaseball
 
             if (!endsHalfInning)
             {
-                BatterManager.QueueBatterAdvance(retire: true);
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
-                BallManager.Server_RespawnBall();
+                // Tag-up: any live runner off their bag at this moment is doubled
+                // off. May add enough outs to end the half itself, in which case
+                // AdvanceHalfInning has already transitioned state and cleared bases.
+                int outsBefore = InningManager.Outs;
+                BaseRunnerTracker.EnforceTagUp("fly out");
+                bool tagUpEndedHalf = InningManager.Outs < outsBefore;
+
+                if (!tagUpEndedHalf)
+                {
+                    BatterManager.QueueBatterAdvance(retire: true);
+                    GameStateManager.TransitionTo(BaseballState.PrePitch);
+                    BallManager.Server_RespawnBall();
+                }
             }
         }
 
         // Called by FoulDetector when ball lands in fair territory.
         public static void OnFairHit(string playerName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
             if (BatterManager.CurrentBatterClientId.HasValue)
@@ -196,7 +207,7 @@ namespace PuckBaseball
         // Called by FoulDetector when ball lands in foul territory.
         public static void OnFoulBall(string playerName = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             PitchRecorder.CancelPlayback("foul");
             BatterManager.CancelStickTossWatch(restoreStick: true);
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;

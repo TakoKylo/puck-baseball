@@ -16,6 +16,10 @@ namespace PuckBaseball
         // Pitch is live for this many seconds before auto-resolving
         private const float PITCH_TIMEOUT = 4f;
 
+        // Swing-window: ball must be within this distance of the plate before a
+        // swing can count as a strike. Earlier swings are ignored (pitch keeps going).
+        private const float SWING_WINDOW_DISTANCE = 6f;
+
         private static bool  pitchActive    = false;
         private static bool  zoneWasCrossed = false;
         private static bool  wasInZone      = false;
@@ -23,9 +27,27 @@ namespace PuckBaseball
         private static float pitchTimer     = 0f;
         private static Vector3 previousBallPos = Vector3.zero;
 
+        // Pending-swing state. A swing is recorded here when the batter swings inside
+        // the swing window, but the hit/miss decision is deferred until either a real
+        // collision is reported (NotifyBatterContact) or the pitch resolves (ball past
+        // plate or timeout). This avoids guessing hit vs miss from blade distance.
+        private static bool   hasPendingSwing      = false;
+        private static string pendingSwingPlayer   = "";
+        private static float  pendingSwingVelocity = 0f;
+
         // ── Public API ────────────────────────────────────────────────────────
 
         public static bool IsPitchActive => pitchActive;
+
+        // True once the live pitch's ball is close enough to the plate that a
+        // swing could plausibly make contact. Returns false during the wind-up
+        // and early flight, so very early swings can be ignored.
+        public static bool IsBallInSwingWindow()
+        {
+            var ball = BallManager.CurrentBall;
+            if (ball == null) return false;
+            return Vector3.Distance(ball.transform.position, Center) <= SWING_WINDOW_DISTANCE;
+        }
 
         // Call when a pitch is fired. Resets state and starts the detection window.
         public static void OnPitchFired(float pitchSpeedOverride = -1f)
@@ -42,6 +64,7 @@ namespace PuckBaseball
             wasInZone      = false;
             hasPreviousBallPos = false;
             pitchTimer     = 0f;
+            ClearPendingSwing();
             var ball = BallManager.CurrentBall;
             if (ball != null)
             {
@@ -72,7 +95,7 @@ namespace PuckBaseball
             }
 
             if (!pitchActive) return;
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             pitchTimer += dt;
 
@@ -158,6 +181,7 @@ namespace PuckBaseball
         {
             if (!pitchActive) return;
             pitchActive = false;
+            ClearPendingSwing();
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: HIT (vel={swingVelocity:F1})");
             BallManager.RegisterBatterHit();
             BotAIManager.OnBattedBallHit();
@@ -172,8 +196,42 @@ namespace PuckBaseball
         {
             if (!pitchActive) return;
             pitchActive = false;
+            ClearPendingSwing();
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging)");
             AtBatManager.OnStrike(swinging: true, playerName: playerName);
+        }
+
+        // Called by SwingDetector when a swing fires inside the swing window. The
+        // hit/miss decision is deferred — NotifyBatterContact upgrades it to a hit
+        // if the batter's stick actually collides with the ball; otherwise Resolve
+        // calls it a swinging strike when the pitch passes.
+        public static void RecordSwing(string playerName, float swingVelocity)
+        {
+            if (!pitchActive) return;
+            hasPendingSwing      = true;
+            pendingSwingPlayer   = playerName ?? "";
+            pendingSwingVelocity = swingVelocity;
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: swing recorded by {pendingSwingPlayer} (vel={swingVelocity:F1}) — waiting for contact or pass");
+        }
+
+        // Called by BallAudioCollisionWatcher when the current batter's stick
+        // collides with the ball during a live pitch. Upgrades a pending swing
+        // into a hit; ignored if no swing was recorded.
+        public static void NotifyBatterContact()
+        {
+            if (!pitchActive) return;
+            if (!hasPendingSwing) return;
+
+            string player = pendingSwingPlayer;
+            float velocity = pendingSwingVelocity;
+            OnHitInternal(player, velocity, Vector3.zero, hasKnownExitVelocity: false);
+        }
+
+        private static void ClearPendingSwing()
+        {
+            hasPendingSwing      = false;
+            pendingSwingPlayer   = "";
+            pendingSwingVelocity = 0f;
         }
 
         public static void Reset()
@@ -184,11 +242,22 @@ namespace PuckBaseball
             hasPreviousBallPos = false;
             pitchTimer = 0f;
             previousBallPos = Vector3.zero;
+            ClearPendingSwing();
         }
 
         private static void Resolve()
         {
             pitchActive = false;
+
+            // Pending swing without a registered contact = swinging strike.
+            if (hasPendingSwing)
+            {
+                string player = pendingSwingPlayer;
+                ClearPendingSwing();
+                Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging — pitch passed without contact)");
+                AtBatManager.OnStrike(swinging: true, playerName: player);
+                return;
+            }
 
             if (zoneWasCrossed)
             {

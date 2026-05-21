@@ -40,7 +40,7 @@ namespace PuckBaseball
         // Called by BallManager.Update() every frame (server only).
         public static void Tick(float dt)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             // Count down foul resolve delay (runs even after BallInPlay becomes false)
             if (foulResolveWaiting)

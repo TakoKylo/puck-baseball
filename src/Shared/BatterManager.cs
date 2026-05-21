@@ -137,7 +137,7 @@ namespace PuckBaseball
             var messaging = NetworkManager.Singleton?.CustomMessagingManager;
             if (messaging == null) return;
 
-            if (!NetworkManager.Singleton.IsServer)
+            if (NetworkManager.Singleton?.IsServer != true)
                 messaging.RegisterNamedMessageHandler(MSG_STICK_TOSS, OnStickTossMessageReceived);
         }
 
@@ -171,7 +171,7 @@ namespace PuckBaseball
 
         private static void OnGamePhaseChanged(System.Collections.Generic.Dictionary<string, object> msg)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
 
@@ -226,7 +226,7 @@ namespace PuckBaseball
 
         private static void OnInningStateChanged()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             int inning = InningManager.Inning;
             int half = InningManager.Half;
@@ -296,7 +296,7 @@ namespace PuckBaseball
         // with the full roster in place.
         public static void ForceRefreshHalfInning()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             configuredInning = -1;
             configuredHalf   = -1;
             SetupHalfInningIfNeeded();
@@ -438,7 +438,7 @@ namespace PuckBaseball
 
         public static void BeginStickTossWatch()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!CurrentBatterClientId.HasValue) return;
 
             stickTossWatchActive = true;
@@ -447,7 +447,7 @@ namespace PuckBaseball
 
         public static void CancelStickTossWatch(bool restoreStick)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             ulong watchedId = stickTossWatchClientId;
             stickTossWatchActive = false;
@@ -459,7 +459,7 @@ namespace PuckBaseball
 
         public static void RestoreStickForPlayerId(ulong clientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             bool wasStickless = sticklessRunners.Contains(clientId) || tossedStickStates.ContainsKey(clientId);
             var player = PlayerManager.Instance?.GetPlayerByClientId(clientId);
@@ -473,7 +473,7 @@ namespace PuckBaseball
 
         public static void KeepPlayerSticklessOnBench(ulong clientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             var player = PlayerManager.Instance?.GetPlayerByClientId(clientId);
             if (player == null) return;
@@ -486,7 +486,7 @@ namespace PuckBaseball
 
         public static void RestoreAllTossedSticks()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             foreach (ulong id in sticklessRunners.ToArray())
                 RestoreStickForPlayerId(id);
@@ -551,7 +551,7 @@ namespace PuckBaseball
 
         public static void AdvanceBatter(bool retireCurrentBatter = false)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             var battingTeam = InningManager.BattingTeam;
             var lineup      = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
@@ -577,7 +577,18 @@ namespace PuckBaseball
             }
 
             ulong? nextId = FindNextEligibleBatter(battingTeam, lineup);
-            if (!nextId.HasValue) return;
+            if (!nextId.HasValue)
+            {
+                // No one left to bat (everyone real is on base, no bots queued). Clear
+                // the slot so downstream systems (swing detector, locks, audio) stop
+                // treating the just-retired player as the active batter.
+                if (retireCurrentBatter)
+                {
+                    CurrentBatterClientId = null;
+                    Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: no eligible next batter — cleared CurrentBatterClientId");
+                }
+                return;
+            }
 
             var next = pm.GetPlayerByClientId(nextId.Value);
             if (next == null) return;
@@ -717,7 +728,7 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             UpdateStickTossWatch();
 
             if (!pendingAdvance) return;
@@ -928,31 +939,6 @@ namespace PuckBaseball
                 if (syncedAudios[i] != null && suppressed)
                     syncedAudios[i].Server_SetVolume(0f);
             }
-        }
-
-        private static TossedStickState CaptureVisualStickState(Stick stick)
-        {
-            var state = new TossedStickState
-            {
-                Stick = stick,
-                WasKinematic = stick.Rigidbody != null && stick.Rigidbody.isKinematic,
-                Constraints = stick.Rigidbody != null ? stick.Rigidbody.constraints : RigidbodyConstraints.None,
-                Colliders = stick.GetComponentsInChildren<Collider>(true),
-                Renderers = stick.GetComponentsInChildren<Renderer>(true),
-                Positioner = stick.Player != null ? stick.Player.StickPositioner : null
-            };
-            state.PositionerWasEnabled = state.Positioner == null || state.Positioner.enabled;
-            CapturePositionerAudioState(state);
-
-            state.ColliderStates = new bool[state.Colliders.Length];
-            for (int i = 0; i < state.Colliders.Length; i++)
-                state.ColliderStates[i] = state.Colliders[i] != null && state.Colliders[i].enabled;
-
-            state.RendererStates = new bool[state.Renderers.Length];
-            for (int i = 0; i < state.Renderers.Length; i++)
-                state.RendererStates[i] = state.Renderers[i] != null && state.Renderers[i].enabled;
-
-            return state;
         }
 
         private static TossedStickState CaptureTossedStickState(Stick stick)

@@ -80,14 +80,14 @@ namespace PuckBaseball
 
         private static void OnLevelStarted(Dictionary<string, object> _)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: level started, scheduling ball spawn");
             instance?.StartCoroutine(SpawnAfterDelay(2f));
         }
 
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
             if (newPhase == GamePhase.FaceOff)
@@ -108,7 +108,7 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             if (!IsWarmupPhase())
             {
@@ -230,7 +230,7 @@ namespace PuckBaseball
 
         public static void RegisterBatterHit()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
             Player player = null;
@@ -249,7 +249,7 @@ namespace PuckBaseball
 
         public static bool TryRegisterStickPlay(Stick stick, string reason = "stick")
         {
-            if (!NetworkManager.Singleton.IsServer) return false;
+            if (NetworkManager.Singleton?.IsServer != true) return false;
             if (stick?.Player == null || stick.Rigidbody == null) return false;
             if (!IsIntentionalStickPlay(stick)) return false;
 
@@ -263,7 +263,7 @@ namespace PuckBaseball
 
         public static void RegisterStickControl(Stick stick, string reason = "stick-control")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (stick?.Player == null) return;
 
             SetPuckLastPlayedBy(
@@ -308,7 +308,7 @@ namespace PuckBaseball
 
         public static void Server_Pitch()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
             if (IsWarmupPhase())
             {
@@ -371,7 +371,7 @@ namespace PuckBaseball
 
         public static void Server_RespawnBall()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
 
             FoulDetector.ClearBallInPlay();
@@ -453,7 +453,7 @@ namespace PuckBaseball
 
         public static void Server_ResetBallToMound()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             BallAirCatchWatcher.ClearBattedBall();
             PuckLastTouchedByClientId = ulong.MaxValue;
             PuckLastTouchedByTeam = PlayerTeam.None;

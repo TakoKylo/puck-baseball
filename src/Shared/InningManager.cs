@@ -87,7 +87,7 @@ namespace PuckBaseball
 
         private static void OnGamePhaseChanged(Dictionary<string, object> message)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
 
@@ -103,7 +103,7 @@ namespace PuckBaseball
 
         public static void Server_AddOut()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (GameOver) return;
 
             Outs++;
@@ -121,7 +121,7 @@ namespace PuckBaseball
 
         public static void Server_AddRun()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (GameOver) return;
 
             if (BattingTeam == PlayerTeam.Blue)
@@ -139,7 +139,7 @@ namespace PuckBaseball
 
         public static void Server_AddRunForTeam(PlayerTeam team)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (team == PlayerTeam.Blue) HomeRuns++;
             else AwayRuns++;
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: debug run for {team} (home={HomeRuns} away={AwayRuns})");
@@ -150,7 +150,7 @@ namespace PuckBaseball
 
         public static void Server_ResetInning()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             Outs = 0;
             BroadcastState();
@@ -159,7 +159,7 @@ namespace PuckBaseball
 
         public static void Server_DebugAdvanceHalfInning(string reason)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             Debug.LogWarning($"[{Plugin.MOD_NAME}] [spawn-diag] DEBUG advancing half-inning reason='{reason}'");
             AdvanceHalfInning();
         }
@@ -177,7 +177,9 @@ namespace PuckBaseball
                 Inning++;
             }
 
-            if (Inning > 9)
+            // Past 9 innings: end only when there's a winner. A tied score sends us
+            // to extras instead of ending the game.
+            if (Inning > 9 && HomeRuns != AwayRuns)
             {
                 GameOver = true;
                 Debug.Log($"[{Plugin.MOD_NAME}] InningManager: game over (home={HomeRuns} away={AwayRuns})");
@@ -249,7 +251,6 @@ namespace PuckBaseball
             {
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;
                 if (gm == null) return;
-                var gs = gm.GameState.Value;
                 // Blue = Home, Red = Away
                 gm.Server_SetGameState(null, null, null, HomeRuns, AwayRuns, null);
             }
@@ -270,12 +271,12 @@ namespace PuckBaseball
 
             foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
             {
-                using var writer = new FastBufferWriter(8, Allocator.Temp);
+                using var writer = new FastBufferWriter(16, Allocator.Temp);
                 writer.WriteByte((byte)Inning);
                 writer.WriteByte((byte)Half);
                 writer.WriteByte((byte)Outs);
-                writer.WriteByte((byte)HomeRuns);
-                writer.WriteByte((byte)AwayRuns);
+                writer.WriteValueSafe((ushort)HomeRuns);
+                writer.WriteValueSafe((ushort)AwayRuns);
                 writer.WriteByte(GameOver ? (byte)1 : (byte)0);
                 NetworkManager.Singleton.CustomMessagingManager
                     .SendNamedMessage(MSG_SYNC, clientId, writer);
@@ -287,8 +288,8 @@ namespace PuckBaseball
             reader.ReadByte(out byte inning);
             reader.ReadByte(out byte half);
             reader.ReadByte(out byte outs);
-            reader.ReadByte(out byte home);
-            reader.ReadByte(out byte away);
+            reader.ReadValueSafe(out ushort home);
+            reader.ReadValueSafe(out ushort away);
             reader.ReadByte(out byte over);
 
             Inning   = inning;

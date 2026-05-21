@@ -331,7 +331,7 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             // Refresh lock states at 10 Hz (cheap enough, visual-only effect)
             lockTimer += Time.deltaTime;
@@ -347,7 +347,7 @@ namespace PuckBaseball
 
         private void FixedUpdate()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             UpdatePitcherHitProtection();
             if (activeBotSwing == null)
                 HoldBotBatterReadyPose(Time.fixedDeltaTime);

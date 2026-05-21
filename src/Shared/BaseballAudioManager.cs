@@ -898,7 +898,7 @@ namespace PuckBaseball
 
         public static void PlayPointScoredForEveryone()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             foreach (var clientId in NetworkManager.Singleton.ConnectedClientsIds)
                 PlayPointScoredForClient(clientId);
         }

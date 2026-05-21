@@ -480,7 +480,7 @@ namespace PuckBaseball
 
         public static void TeleportAllPlayersToSpawns()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (driver != null)
             {
                 if (allPlayersTeleportRoutine != null)
@@ -494,7 +494,7 @@ namespace PuckBaseball
 
         public static void TeleportFieldingTeamToSpawns()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (driver != null)
             {
                 if (fieldingTeleportRoutine != null)
@@ -743,7 +743,7 @@ namespace PuckBaseball
         {
             try
             {
-                if (!NetworkManager.Singleton.IsServer) return true;
+                if (NetworkManager.Singleton?.IsServer != true) return true;
                 if (__instance.PlayerBody == null || __instance.Stick == null) return true;
 
                 var gm = NetworkBehaviourSingleton<GameManager>.Instance;

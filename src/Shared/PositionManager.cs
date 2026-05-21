@@ -244,7 +244,7 @@ namespace PuckBaseball
 
         private static void OnClaimMessageReceived(ulong senderClientId, FastBufferReader reader)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             reader.ReadByte(out byte positionByte);
             var requestedPos = (BaseballPosition)positionByte;
@@ -264,11 +264,27 @@ namespace PuckBaseball
 
             var claims = teamClaims[team];
 
-            // Check exclusivity
+            // Exclusivity: one real player per position, but bots yield. If a
+            // bot is on the requested position, evict it so the real player can
+            // take over. A real-player conflict is rejected with a chat hint.
             if (claims.TryGetValue(requestedPos, out ulong ownerId) && ownerId != senderClientId)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {senderClientId}");
-                return;
+                if (DebugCommandHandler.IsFakeClientId(ownerId))
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: bot id:{ownerId} yields {requestedPos} on {team} to {player.Username.Value}");
+                    // EvictBot calls ClearPlayerClaimAcrossTeams which removes the
+                    // bot's entry from this same teamClaims dictionary, so the
+                    // claims reference below sees the post-eviction state.
+                    DebugCommandHandler.EvictBot(ownerId);
+                }
+                else
+                {
+                    var occupant = playerManager.GetPlayerByClientId(ownerId);
+                    string occupantName = occupant?.Username.Value.ToString() ?? $"id:{ownerId}";
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {senderClientId}");
+                    GameChat.Send($"[POS] {requestedPos} on {team} is taken by {occupantName}");
+                    return;
+                }
             }
 
             // Remove any previous claim by this player
@@ -331,7 +347,7 @@ namespace PuckBaseball
 
         public static void ApplyCurrentRoleForHalf(Player player)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (player == null) return;
             if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) return;
 
@@ -363,7 +379,7 @@ namespace PuckBaseball
 
         public static void RefreshAllPlayerRolesForCurrentHalf()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             try
             {
@@ -484,6 +500,7 @@ namespace PuckBaseball
         private static void AssignSurrogatePuckSlot(Player player, PlayerPosition slot)
         {
             if (player == null || !IsUsablePuckSlot(slot)) return;
+            if (player.PlayerPositionReference == null) return;
             player.PlayerPositionReference.Value = new NetworkObjectReference(slot.NetworkObject);
         }
 
@@ -568,7 +585,7 @@ namespace PuckBaseball
 
         private static void OnPlayerTeamChanged(Dictionary<string, object> message)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             if (!PuckApiCompat.TryGetPlayerTeamChange(message, out var player, out var oldTeam, out var newTeam))
                 return;
@@ -583,6 +600,33 @@ namespace PuckBaseball
                 var slots = PuckApiCompat.GetPlayerPositions(newTeam);
                 if (slots == null) return;
                 var available = slots.FirstOrDefault(s => IsUsablePuckSlot(s) && !s.IsClaimed);
+
+                // Mid-match join: every slot may already be bot-claimed. Evict the
+                // first bot-held slot so the new real player can spawn. Manual
+                // claim through the position UI lets them pick a different spot
+                // later — this is only the bootstrap to get them out of the
+                // spectator/no-slot state.
+                if (available == null)
+                {
+                    var botSlot = slots.FirstOrDefault(s =>
+                        IsUsablePuckSlot(s)
+                        && s.IsClaimed
+                        && s.ClaimedByPlayer != null
+                        && DebugCommandHandler.IsFakePlayer(s.ClaimedByPlayer));
+                    if (botSlot != null && botSlot.ClaimedByPlayer != null)
+                    {
+                        ulong botId = botSlot.ClaimedByPlayer.OwnerClientId;
+                        DebugCommandHandler.EvictBot(botId);
+                        // Defensive: bot's own PlayerPosition may have pointed
+                        // to a different slot, so explicitly unclaim the slot
+                        // we're about to give the player. No-op if EvictBot
+                        // already freed it.
+                        if (botSlot.IsClaimed)
+                            botSlot.Server_Unclaim();
+                        available = botSlot;
+                    }
+                }
+
                 if (available != null)
                 {
                     available.Server_Claim(player);

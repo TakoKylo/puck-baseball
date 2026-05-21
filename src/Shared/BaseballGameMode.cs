@@ -14,7 +14,7 @@ namespace PuckBaseball
         [HarmonyPrefix]
         public static bool InfinitePlaying(GameManager __instance)
         {
-            if (!NetworkManager.Singleton.IsServer) return true;
+            if (NetworkManager.Singleton?.IsServer != true) return true;
 
             var state = __instance.GameState.Value;
             if (state.Phase == GamePhase.Play && state.Tick <= 0)
@@ -32,7 +32,7 @@ namespace PuckBaseball
         [HarmonyPrefix]
         public static bool BlockGoal()
         {
-            if (!NetworkManager.Singleton.IsServer) return true;
+            if (NetworkManager.Singleton?.IsServer != true) return true;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseballGameMode: hockey goal blocked");
             return false;
         }

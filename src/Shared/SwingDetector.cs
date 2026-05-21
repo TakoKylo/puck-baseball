@@ -12,7 +12,6 @@ namespace PuckBaseball
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
-        private const float HIT_RADIUS = 4.0f;      // units — blade-to-ball distance that counts as contact
         private const float SWING_COOLDOWN  = 0.4f; // seconds between swings per stick
         private const string MSG_SWING = "baseball:SwingEvent";
 
@@ -96,7 +95,7 @@ namespace PuckBaseball
         private static void OnLevelStarted(Dictionary<string, object> _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
-            if (!NetworkManager.Singleton.IsServer)
+            if (NetworkManager.Singleton?.IsServer != true)
             {
                 NetworkManager.Singleton.CustomMessagingManager
                     .RegisterNamedMessageHandler(MSG_SWING, OnSwingMessageReceived);
@@ -117,7 +116,7 @@ namespace PuckBaseball
 
         private static void OnStickSpawned(System.Collections.Generic.Dictionary<string, object> msg)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
 
             var stick = msg["stick"] as Stick;
@@ -137,7 +136,7 @@ namespace PuckBaseball
 
         private void FixedUpdate()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
@@ -178,18 +177,19 @@ namespace PuckBaseball
             if (!StrikeZone.IsPitchActive)
                 return;
 
-            var ball = BallManager.CurrentBall;
-            float dist = ball != null
-                ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
-                : float.MaxValue;
+            // Ignore swings while the ball is still far from the plate — the pitch
+            // keeps going, no strike is called, no respawn.
+            if (!StrikeZone.IsBallInSwingWindow())
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: ignored early swing (ball not yet in swing window)");
+                return;
+            }
 
-            Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
-
-            if (dist <= HIT_RADIUS)
-                StrikeZone.OnHit(playerName, velocity);
-            else
-                StrikeZone.OnSwingAndMiss(playerName);
-
+            // Record the swing but defer the hit/miss decision. A real collision with
+            // the batter's stick (reported via StrikeZone.NotifyBatterContact) upgrades
+            // it to a hit; otherwise the pitch resolves into a swinging strike when
+            // the ball passes the plate.
+            StrikeZone.RecordSwing(playerName, velocity);
             BroadcastSwing(playerName, team.ToString(), TotalSwings);
         }
 

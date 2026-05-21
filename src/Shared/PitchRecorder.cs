@@ -208,7 +208,7 @@ namespace PuckBaseball
 
         public static void Server_StartRecording(ulong pitcherClientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (IsRecording) StopInternal(save: false);
 
             RecordingPitcherClientId = pitcherClientId;
@@ -248,7 +248,7 @@ namespace PuckBaseball
 
         public static void Server_StopRecording()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsRecording) return;
             StopInternal(save: true);
         }
@@ -259,7 +259,7 @@ namespace PuckBaseball
         // pitcherClientId must be the bot pitcher that should act as the ghost.
         public static bool Server_PlayRecordedPitch(ulong pitcherClientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return false;
+            if (NetworkManager.Singleton?.IsServer != true) return false;
             if (sequences.Count == 0) return false;
 
             var pm = PlayerManager.Instance;
@@ -302,7 +302,7 @@ namespace PuckBaseball
 
         public static void CancelPlayback(string reason = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsPlaying && playbackCoroutine == null && activePlaybackState == null && frozenPlaybackBall == null) return;
 
             string suffix = string.IsNullOrEmpty(reason) ? "" : $" ({reason})";
@@ -517,7 +517,7 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsRecording) return;
 
             var pm = PlayerManager.Instance;

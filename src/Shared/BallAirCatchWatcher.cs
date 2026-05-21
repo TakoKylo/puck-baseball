@@ -47,6 +47,34 @@ namespace PuckBaseball
         {
             battedAirCatchable = false;
             currentBatterName = "";
+
+            // Cancel any in-progress catch hold on the current ball so a hold begun
+            // before the play was cancelled doesn't keep running and later fire
+            // OnFlyOut for a play that no longer exists.
+            var puck = BallManager.CurrentBall;
+            if (puck != null)
+                puck.GetComponent<BallAirCatchWatcher>()?.CancelHold();
+        }
+
+        // Stops the active hold coroutine (if any) and releases the puck physics
+        // back to a normal, non-kinematic state.
+        internal void CancelHold()
+        {
+            if (holdCoroutine != null)
+            {
+                StopCoroutine(holdCoroutine);
+                holdCoroutine = null;
+            }
+
+            if (!holding) return;
+
+            RestorePuckColliders();
+            if (puck?.Rigidbody != null)
+            {
+                puck.Rigidbody.isKinematic = false;
+                puck.Rigidbody.constraints = RigidbodyConstraints.None;
+            }
+            holding = false;
         }
 
         public static bool TryBotCatch(Stick stick, Puck targetPuck)

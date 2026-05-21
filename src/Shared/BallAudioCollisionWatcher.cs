@@ -171,6 +171,9 @@ namespace PuckBaseball
                 batterStickTouched = true;
                 pitchCollisionPending = false;
                 catcherCatchLive = false;
+                // Tell the strike zone the batter actually made contact, so a
+                // pending swing resolves as a hit rather than a swinging strike.
+                StrikeZone.NotifyBatterContact();
             }
 
             if (!catcherCatchPlayed && catcherCatchLive && catcherCollision)

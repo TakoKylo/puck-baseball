@@ -91,7 +91,7 @@ namespace PuckBaseball
 
         private static void OnGamePhaseChanged(Dictionary<string, object> msg)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
 
             if (phase == GamePhase.Warmup)
@@ -128,7 +128,7 @@ namespace PuckBaseball
 
         private static void OnPlayerRemoved(Dictionary<string, object> _)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (CountRealPlayers() > 0) return;
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: last real player left, clearing bots");
@@ -137,7 +137,7 @@ namespace PuckBaseball
 
         private static void OnCommandReceived(ulong senderClientId, FastBufferReader reader)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             reader.ReadValueSafe(out string cmd);
             reader.ReadValueSafe(out string args);
@@ -464,6 +464,54 @@ namespace PuckBaseball
             fakePlayers.Clear();
             botIndex = 0;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
+        }
+
+        // Despawn a single bot by client id. Returns true if a live bot was
+        // found and despawned; false if the bot was already gone (in which
+        // case the stale claim is still scrubbed, so callers can safely
+        // re-claim the position). Called by PositionManager when a real
+        // player claims a position currently held by a bot — bots yield to
+        // real players. The roster gap is not auto-filled; next FaceOff
+        // auto-fill (or manual /fill_bots) will top off if desired.
+        public static bool EvictBot(ulong fakeClientId)
+        {
+            if (!IsFakeClientId(fakeClientId)) return false;
+
+            // Always scrub any tracking state for this id, even if the bot
+            // is no longer in our fakePlayers list. Otherwise an orphan
+            // position-claim or running-bot entry would block the real
+            // player from taking the slot.
+            BotAIManager.StopRunnerMovement(fakeClientId, brake: false);
+            PositionManager.ClearPlayerClaimAcrossTeams(fakeClientId);
+
+            Player target = null;
+            for (int i = 0; i < fakePlayers.Count; i++)
+            {
+                var bot = fakePlayers[i];
+                if (bot != null && bot.OwnerClientId == fakeClientId)
+                {
+                    target = bot;
+                    break;
+                }
+            }
+            if (target == null) return false;
+
+            try
+            {
+                if (target.PlayerPosition != null)
+                    target.PlayerPosition.Server_Unclaim();
+                target.Server_DespawnCharacter();
+                if (target.NetworkObject != null && target.NetworkObject.IsSpawned)
+                    target.NetworkObject.Despawn(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] DebugCommandHandler: EvictBot {fakeClientId} error: {ex.Message}");
+            }
+
+            fakePlayers.Remove(target);
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: evicted bot id:{fakeClientId} (yielded to real player)");
+            return true;
         }
 
         private static int CountRealPlayers()
