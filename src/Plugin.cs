@@ -20,11 +20,7 @@ namespace PuckBaseball
             {
                 harmony = new Harmony(MOD_GUID);
                 harmony.PatchAll();
-
-                // Chunked network sync — keeps vanilla 655f (1.5mm) precision
-                // while extending range past the baseball field's ~61m corner.
-                // Replaces the previous range-for-precision NetworkBoundsPatches.
-                NetworkBoundsPatch.EnableChunkedPrecision();
+                ToasterPerformanceCompat.Initialize(harmony);
 
                 Debug.Log($"[{MOD_NAME}] Harmony patches applied.");
 
@@ -103,15 +99,6 @@ namespace PuckBaseball
 
             stadiumReplacer?.Disable();
             stadiumReplacer = null;
-
-            try
-            {
-                NetworkBoundsPatch.Disable();
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[{MOD_NAME}] NetworkBoundsPatch.Disable error: {ex.Message}");
-            }
 
             try
             {
