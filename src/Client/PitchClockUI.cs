@@ -117,7 +117,7 @@ namespace PuckBaseball
             var messaging = NetworkManager.Singleton?.CustomMessagingManager;
             if (messaging == null) return;
 
-            messaging.RegisterNamedMessageHandler(BotAIManager.PitchClockMessageName, OnPitchClockReceived);
+            messaging.RegisterNamedMessageHandler(PitchClockProtocol.MessageName, OnPitchClockReceived);
             handlerRegistered = true;
         }
 
@@ -127,7 +127,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    ?.UnregisterNamedMessageHandler(BotAIManager.PitchClockMessageName);
+                    ?.UnregisterNamedMessageHandler(PitchClockProtocol.MessageName);
             }
             catch { }
             handlerRegistered = false;

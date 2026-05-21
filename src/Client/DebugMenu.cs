@@ -16,8 +16,8 @@ namespace PuckBaseball
         private Vector2 scrollPos = Vector2.zero;
         private int selectedTab = 0;
 
-        private const string MSG_CMD      = "baseball:debug";
-        private const string MSG_RESPONSE = "baseball:debugResponse";
+        // Message names live in Shared/DebugProtocol.cs so the client (this menu)
+        // and server (DebugCommandHandler) reference the same literal.
 
         private InputAction toggleAction;
         private InputAction pitchAction;
@@ -57,7 +57,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             NetworkManager.Singleton.CustomMessagingManager
-                .RegisterNamedMessageHandler(MSG_RESPONSE, OnResponseReceived);
+                .RegisterNamedMessageHandler(DebugProtocol.ResponseMessageName, OnResponseReceived);
         }
 
         public static void Shutdown()
@@ -79,7 +79,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    ?.UnregisterNamedMessageHandler(MSG_RESPONSE);
+                    ?.UnregisterNamedMessageHandler(DebugProtocol.ResponseMessageName);
             }
             catch { }
 
@@ -142,7 +142,7 @@ namespace PuckBaseball
             writer.WriteValueSafe(cmd);
             writer.WriteValueSafe(args);
             NetworkManager.Singleton.CustomMessagingManager
-                .SendNamedMessage(MSG_CMD, NetworkManager.ServerClientId, writer);
+                .SendNamedMessage(DebugProtocol.CommandMessageName, NetworkManager.ServerClientId, writer);
             Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: sent {cmd}");
         }
 

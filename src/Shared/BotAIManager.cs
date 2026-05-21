@@ -55,7 +55,6 @@ namespace PuckBaseball
         private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
         private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
-        private const string MSG_PITCH_CLOCK = "baseball:PitchClock";
         private static float lastPitchClockBroadcast = -1f;
         private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
@@ -564,11 +563,9 @@ namespace PuckBaseball
                 using var writer = new Unity.Netcode.FastBufferWriter(2, Unity.Collections.Allocator.Temp);
                 writer.WriteByte(visible ? (byte)1 : (byte)0);
                 writer.WriteByte(remainingSeconds);
-                messaging.SendNamedMessage(MSG_PITCH_CLOCK, clientId, writer);
+                messaging.SendNamedMessage(PitchClockProtocol.MessageName, clientId, writer);
             }
         }
-
-        public static string PitchClockMessageName => MSG_PITCH_CLOCK;
 
         private static void UpdateBotFielders()
         {
