@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using HarmonyLib;
 using Unity.Netcode;
 using UnityEngine;
@@ -44,3 +45,4 @@ namespace PuckBaseball
         }
     }
 }
+#endif
