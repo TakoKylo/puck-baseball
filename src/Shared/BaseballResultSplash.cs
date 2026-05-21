@@ -84,6 +84,16 @@ namespace PuckBaseball
         }
 
 #if !SERVER_BUILD
+        // Retry-safe wrapper used by ResultSplashUI's MonoBehaviour to keep
+        // attempting registration if NetworkManager wasn't ready when
+        // OnLevelStarted fired.
+        public static void EnsureHandlerRegistered()
+        {
+            RegisterHandler();
+        }
+
+        public static bool IsHandlerRegistered => handlerRegistered;
+
         private static void RegisterHandler()
         {
             if (handlerRegistered) return;
