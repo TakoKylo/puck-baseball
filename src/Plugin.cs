@@ -64,6 +64,7 @@ namespace PuckBaseball
             ResultSplashUI.Initialize();
             ScoreCountUI.Initialize();
             PositionSelectUI.Initialize();
+            PitchClockUI.Initialize();
             DebugMenu.Initialize();
 #endif
 
@@ -75,6 +76,7 @@ namespace PuckBaseball
         {
 #if !SERVER_BUILD
             DebugMenu.Shutdown();
+            PitchClockUI.Shutdown();
             PositionSelectUI.Shutdown();
             ScoreCountUI.Shutdown();
             ResultSplashUI.Shutdown();

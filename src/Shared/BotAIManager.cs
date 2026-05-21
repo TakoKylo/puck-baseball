@@ -54,7 +54,10 @@ namespace PuckBaseball
         private const float BOT_SWING_FINISH_X = 40f;
         private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
-        private const float HUMAN_PITCHER_FALLBACK_DELAY = 10f; // fallback when human pitcher faces bot batters
+        private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
+        private const string MSG_PITCH_CLOCK = "baseball:PitchClock";
+        private static float lastPitchClockBroadcast = -1f;
+        private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
         // Bot batter realism
         private const float BOT_SWING_ZONE_LIMIT  = 1.5f;  // normalized zone-radius beyond which bot always takes the pitch
@@ -501,30 +504,71 @@ namespace PuckBaseball
             if (GameStateManager.CurrentState != BaseballState.PrePitch)
             {
                 prePitchTimer = 0f;
+                BroadcastPitchClock(0, visible: false);
                 return;
             }
 
             ulong? pitcherId = GetFieldingTeamPitcher();
-            if (!pitcherId.HasValue) return;
+            if (!pitcherId.HasValue)
+            {
+                BroadcastPitchClock(0, visible: false);
+                return;
+            }
 
             bool isBotPitcher = DebugCommandHandler.IsFakeClientId(pitcherId.Value);
-            bool isBotBatter  = BatterManager.CurrentBatterClientId.HasValue
-                             && DebugCommandHandler.IsFakeClientId(BatterManager.CurrentBatterClientId.Value);
 
-            // Bot pitcher always auto-pitches. Human pitcher auto-pitches as fallback when facing
-            // bot batters so the game doesn't stall — gives the human time to pitch manually first.
-            if (!isBotPitcher && !isBotBatter) return;
-
+            // Bot pitcher uses a short auto-pitch delay. Human pitcher always runs the
+            // pitch clock — auto-pitches at HUMAN_PITCHER_FALLBACK_DELAY so the game
+            // can't stall on an idle player, and broadcasts the countdown to clients
+            // so the human sees how long they have left.
             float delay = isBotPitcher ? AUTO_PITCH_DELAY : HUMAN_PITCHER_FALLBACK_DELAY;
             prePitchTimer += Time.deltaTime;
+
+            if (!isBotPitcher)
+            {
+                int remaining = Mathf.Clamp(Mathf.CeilToInt(delay - prePitchTimer), 0, 255);
+                BroadcastPitchClock((byte)remaining, visible: true);
+            }
+            else
+            {
+                BroadcastPitchClock(0, visible: false);
+            }
+
             if (prePitchTimer >= delay)
             {
                 prePitchTimer = 0f;
-                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher} botBatter={isBotBatter})");
+                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher})");
+                BroadcastPitchClock(0, visible: false);
                 if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
                     BallManager.Server_Pitch();
             }
         }
+
+        // Pushes the current pitch-clock state to every client. Throttled to
+        // PITCH_CLOCK_BROADCAST_INTERVAL so it doesn't flood the named-message
+        // channel; the special "hide" broadcast always goes out so clients
+        // clear the UI promptly when the pitch fires or state leaves PrePitch.
+        private static void BroadcastPitchClock(byte remainingSeconds, bool visible)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            var messaging = NetworkManager.Singleton.CustomMessagingManager;
+            if (messaging == null) return;
+
+            float now = Time.time;
+            if (visible && lastPitchClockBroadcast >= 0f && now - lastPitchClockBroadcast < PITCH_CLOCK_BROADCAST_INTERVAL)
+                return;
+            lastPitchClockBroadcast = visible ? now : -1f;
+
+            foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
+            {
+                using var writer = new Unity.Netcode.FastBufferWriter(2, Unity.Collections.Allocator.Temp);
+                writer.WriteByte(visible ? (byte)1 : (byte)0);
+                writer.WriteByte(remainingSeconds);
+                messaging.SendNamedMessage(MSG_PITCH_CLOCK, clientId, writer);
+            }
+        }
+
+        public static string PitchClockMessageName => MSG_PITCH_CLOCK;
 
         private static void UpdateBotFielders()
         {
