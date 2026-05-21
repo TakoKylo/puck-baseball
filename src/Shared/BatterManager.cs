@@ -254,7 +254,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: configuring half-inning {InningManager.Inning} {(InningManager.Half == 0 ? "TOP" : "BOT")} for batting {battingTeam}");
             BuildLineup(battingTeam);
             BuildBotQueue(battingTeam);
-            PositionManager.RefreshAllPlayerRolesForCurrentHalf();
+            ServerHooks.RefreshRolesForHalf();
             PositionBattingTeam(battingTeam);
         }
 
@@ -633,7 +633,7 @@ namespace PuckBaseball
             Vector3    pos = SpawnPointManager.GetBatterSpawnForPlayer(player);
             Quaternion rot = BatterBoxRotation(pos);
             BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username.Value} target={pos}");
-            PositionManager.ApplyCurrentRoleForHalf(player);
+            ServerHooks.ApplyRoleForHalf(player);
             sticklessRunners.Remove(player.OwnerClientId);
             tossedStickStates.Remove(player.OwnerClientId);
             EnsureStickSpawned(player);
@@ -1105,7 +1105,7 @@ namespace PuckBaseball
         {
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username.Value} target={bench}");
-            PositionManager.ApplyCurrentRoleForHalf(player);
+            ServerHooks.ApplyRoleForHalf(player);
             EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {

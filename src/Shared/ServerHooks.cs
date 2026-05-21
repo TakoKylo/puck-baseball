@@ -17,5 +17,7 @@ namespace PuckBaseball
         public static Action            ClearBases          = () => { };
         public static Action<string>    CancelPitchPlayback = _ => { };
         public static Action            RespawnBall         = () => { };
+        public static Action<Player>    ApplyRoleForHalf    = _ => { };
+        public static Action            RefreshRolesForHalf = () => { };
     }
 }

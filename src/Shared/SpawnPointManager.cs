@@ -563,7 +563,7 @@ namespace PuckBaseball
                     if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) continue;
                     if (onlyTeam != PlayerTeam.None && player.Team != onlyTeam) continue;
 
-                    PositionManager.ApplyCurrentRoleForHalf(player);
+                    ServerHooks.ApplyRoleForHalf(player);
 
                     Vector3 spawnPos = GetSpawnPositionForPlayer(player);
                     if (spawnPos == Vector3.zero)
