@@ -431,6 +431,7 @@ namespace PuckBaseball
                 body.Rigidbody.angularVelocity = Vector3.zero;
             }
             body.Server_Unfreeze();
+            BatterManager.ResetUprightPose(body);
 
             Stick stick = player.Stick;
             if (stick?.Rigidbody != null)

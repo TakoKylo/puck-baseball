@@ -22,9 +22,10 @@ namespace PuckBaseball
                 __instance.Rigidbody.angularVelocity = Vector3.zero;
             }
 
-            __instance.IsSliding.Value = false;
-            __instance.IsExtendedLeft.Value = false;
-            __instance.IsExtendedRight.Value = false;
+            // Keep bench players standing upright — a teleport that happened mid-slip
+            // or mid-fall would leave HasFallen=true and KeepUpright.Balance≈0, so
+            // the body lies face-down on the bench until the recovery tween finishes.
+            BatterManager.ResetUprightPose(__instance);
 
             if (player.PlayerInput != null)
             {

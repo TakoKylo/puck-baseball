@@ -1161,6 +1161,7 @@ namespace PuckBaseball
                 body.Rigidbody.angularVelocity = Vector3.zero;
             }
             body.Server_Unfreeze();
+            ResetUprightPose(body);
 
             Stick stick = body.Stick;
             if (stick?.Rigidbody != null)
@@ -1171,6 +1172,19 @@ namespace PuckBaseball
                 stick.Rigidbody.angularVelocity = Vector3.zero;
                 stick.Server_Unfreeze();
             }
+        }
+
+        // Clears slide / extend / slipped / fallen state and snaps KeepUpright
+        // back to a balanced pose. Without this, freezing a player mid-slip or
+        // mid-fall leaves them visually face-down or sideways on the bench.
+        public static void ResetUprightPose(PlayerBody body)
+        {
+            if (body == null) return;
+            try { body.OnStandUp(); } catch { }
+            if (body.KeepUpright != null) body.KeepUpright.Balance = 1f;
+            body.IsSliding.Value = false;
+            body.IsExtendedLeft.Value = false;
+            body.IsExtendedRight.Value = false;
         }
 
         private static void LockPlayerBody(PlayerBody body, bool keepStickFree)
