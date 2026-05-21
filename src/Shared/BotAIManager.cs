@@ -374,8 +374,13 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return;
 
-            // Ball is "active" during a foul arc OR during InPlay state
-            bool ballActive = FoulDetector.BallInPlay
+            // Ball is "active" once the pitch is live (Pitching), during a foul
+            // arc, or during InPlay. Including IsPitchActive lets human fielders
+            // start reacting the moment the pitch is thrown instead of waiting for
+            // contact — players in the multiplayer test reported being locked in
+            // place during the pitch itself.
+            bool ballActive = StrikeZone.IsPitchActive
+                           || FoulDetector.BallInPlay
                            || GameStateManager.CurrentState == BaseballState.InPlay;
 
             ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
