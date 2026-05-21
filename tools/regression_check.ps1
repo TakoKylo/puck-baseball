@@ -112,15 +112,18 @@ function Scan-Log($name, $path) {
 Write-Host "puck-baseball regression checks" -ForegroundColor Cyan
 Write-Host "Repo: $Root" -ForegroundColor DarkGray
 
-$ballManager = Read-RepoText "src\Shared\BallManager.cs"
-$strikeZone = Read-RepoText "src\Shared\StrikeZone.cs"
+$ballManager = Read-RepoText "src\Server\BallManager.cs"
+$strikeZone = Read-RepoText "src\Server\StrikeZone.cs"
 $audio = Read-RepoText "src\Shared\BaseballAudioManager.cs"
-$atBat = Read-RepoText "src\Shared\AtBatManager.cs"
-$baseRunner = Read-RepoText "src\Shared\BaseRunnerTracker.cs"
-$botAI = Read-RepoText "src\Shared\BotAIManager.cs"
-$positionManager = Read-RepoText "src\Shared\PositionManager.cs"
+# AtBatManager is partial: Shared half holds state + client receiver,
+# Server half holds the at-bat event methods. Concatenate for the assertions.
+$atBat = (Read-RepoText "src\Shared\AtBatManager.cs") + (Read-RepoText "src\Server\AtBatManager.Server.cs")
+$baseRunner = Read-RepoText "src\Server\BaseRunnerTracker.cs"
+$botAI = Read-RepoText "src\Server\BotAIManager.cs"
+# PositionManager is partial: Shared + Server split.
+$positionManager = (Read-RepoText "src\Shared\PositionManager.cs") + (Read-RepoText "src\Server\PositionManager.Server.cs")
 $spawnPointManager = Read-RepoText "src\Shared\SpawnPointManager.cs"
-$diagnostics = Read-RepoText "src\Shared\BaseballDiagnostics.cs"
+$diagnostics = Read-RepoText "src\Server\BaseballDiagnostics.cs"
 $debugCommands = Read-RepoText "src\Server\DebugCommandHandler.cs"
 $debugMenu = Read-RepoText "src\Client\DebugMenu.cs"
 $plugin = Read-RepoText "src\Plugin.cs"
@@ -170,7 +173,7 @@ Assert-NotContains "UpdateBotSwing does not force stick kinematic" $updateBotSwi
 Assert-Contains "Bot swing input clamps to Puck limits" $botAI "ClampStickAngle\(PlayerInput input" "bot stick input should stay inside player input limits"
 
 Write-Host "`nBot fielder autonomy" -ForegroundColor Cyan
-$airCatchWatcher = Read-RepoText "src\Shared\BallAirCatchWatcher.cs"
+$airCatchWatcher = Read-RepoText "src\Server\BallAirCatchWatcher.cs"
 Assert-Contains "Bot fielder predicts fly-ball landing" $botAI "TryPredictLandingTime\(pos,\s*velocity" "fielders should predict airborne landing points, not only chase current puck position"
 Assert-Contains "Bot fielder scores position fit" $botAI "IsOutfieldPosition\(pos\)[\s\S]*IsInfieldPosition\(pos\)" "fielder selection should account for baseball position fit"
 Assert-Contains "Bot fielder covers force base" $botAI "UpdateBaseCover\(pm,\s*projectedPlay,\s*activeBotFielderId\)" "defense should send a second bot to cover force-play targets"
@@ -184,9 +187,9 @@ Assert-RegionFound "team-aware catcher role region exists" $teamRole "GetRoleFor
 Assert-Contains "Catcher is attacker during warmup" $teamRole "IsWarmupPhase\(\)[\s\S]*PlayerRole\.Attacker" "warmup catcher should not be goalie"
 Assert-Contains "Only defending catcher is goalie" $teamRole "team\s*==\s*InningManager\.FieldingTeam\s*\?\s*PlayerRole\.Goalie\s*:\s*PlayerRole\.Attacker" "batting-team catcher should be attacker"
 Assert-Contains "TransitionPlayerToPlay uses team-aware role" $positionManager "GetRoleForPosition\(desiredPos,\s*team\)" "real catcher role should be set by current half"
-Assert-Contains "Half-inning setup refreshes player roles" (Read-RepoText "src\Shared\BatterManager.cs") "RefreshAllPlayerRolesForCurrentHalf\(\)" "role changes should be applied on half-inning setup"
-Assert-Contains "Fielding teleports apply current roles" $spawnPointManager "TeleportFieldingTeamToSpawns[\s\S]*ApplyCurrentRoleForHalf\(player\)" "fielding catcher should respawn as goalie when needed"
-Assert-Contains "Human fielder sticks stay free while movement unlocks" $botAI "isFielder\s*&&\s*!DebugCommandHandler\.IsFakeClientId\(player\.OwnerClientId\)" "human fielders should not have sticks frozen during live play"
+Assert-Contains "Half-inning setup refreshes player roles" (Read-RepoText "src\Shared\BatterManager.cs") "ServerHooks\.RefreshRolesForHalf\(\)" "role changes should be applied on half-inning setup via the ServerHooks indirection"
+Assert-Contains "Fielding teleports apply current roles" $spawnPointManager "TeleportFieldingTeamToSpawns[\s\S]*ServerHooks\.ApplyRoleForHalf\(player\)" "fielding catcher should respawn as goalie when needed"
+Assert-Contains "Human fielder sticks stay free while movement unlocks" $botAI "isFielder\s*&&\s*!BotIdentity\.IsFakeClientId\(player\.OwnerClientId\)" "human fielders should not have sticks frozen during live play"
 
 Write-Host "`nBot lifecycle and cleanup" -ForegroundColor Cyan
 Assert-Contains "DebugCommandHandler listens for player removal" $debugCommands "Event_Everyone_OnPlayerRemoved" "bots should clear when the last real player leaves"
@@ -197,7 +200,7 @@ Assert-Contains "ClearBots clears fielder movement" $debugCommands "ClearAllFiel
 Assert-Contains "ClearBots clears runner movement" $debugCommands "ClearAllRunnerMovement\(\)" "bot cleanup should stop runner AI"
 
 Write-Host "`nIn-game diagnostics hooks" -ForegroundColor Cyan
-Assert-FileExists "BaseballDiagnostics file exists" "src\Shared\BaseballDiagnostics.cs"
+Assert-FileExists "BaseballDiagnostics file exists" "src\Server\BaseballDiagnostics.cs"
 Assert-Contains "Plugin initializes diagnostics" $plugin "BaseballDiagnostics\.Initialize\(\)" "Plugin.OnEnable should start server diagnostics"
 Assert-Contains "Plugin shuts down diagnostics" $plugin "BaseballDiagnostics\.Shutdown\(\)" "Plugin.OnDisable should stop diagnostics"
 Assert-Contains "Diagnostics emit [diag] log marker" $diagnostics "\[diag\]" "diagnostics logs should be grep-friendly"

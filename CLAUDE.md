@@ -52,18 +52,32 @@ Read logs proactively when debugging. Prefix mod logs with `[puck-baseball]`.
 
 ## Map
 
-- `src/Plugin.cs`: entry point and Harmony setup.
-- `src/Client`: UI/debug patches.
-- `src/Server/DebugCommandHandler.cs`: debug commands and bots.
-- `src/Shared`: stadium, positions, ball, batting, strikes, foul/fair, runners, innings, audio, AI, diving, catches.
-- `tools/regression_check.ps1`: regression harness.
+- `src/Plugin.cs`: entry point + Harmony setup. Initialize/Shutdown is split into shared / `#if !CLIENT_BUILD` / `#if !SERVER_BUILD` blocks.
+- `src/Client/*` (`#if !SERVER_BUILD`): all UI — ResultSplashUI, ScoreCountUI, PositionSelectUI, PitchClockUI, DebugMenu, DiveInput, MinimapHidePatch.
+- `src/Server/*` (`#if !CLIENT_BUILD`): server-only managers and patches — BallManager, BallAirCatchWatcher, BallAudioCollisionWatcher, BotAIManager, StrikeZone, FoulDetector, ZoneDetector, BaseRunnerTracker, PitchRecorder, SwingDetector, DiveServer, BaseballDiagnostics, BenchPlayerPosePatch, PuckSpawnPatch, DebugCommandHandler. Also the Server halves of partial managers: `AtBatManager.Server.cs`, `PositionManager.Server.cs`.
+- `src/Shared/*`: data, protocol constants, shared state, and the Shared halves of partial managers — AtBatManager (state + client receiver), PositionManager (state + client receiver), BatterManager, InningManager, SpawnPointManager, BaseballAudioManager, BaseballResultSplash, GameStateManager, StadiumReplacer, PlayerCharacterCleanup, CrowdPatches, NetworkBoundsPatches, StickPositionerAudioPatch, ToasterPerformanceCompat, GameChat, PuckApiCompat, BaseballSpawnDiagnostics.
+  - Protocols: `DebugProtocol`, `DiveProtocol`, `PitchClockProtocol`, `PositionProtocol` (constants inside `PositionManager`) — message-name strings that both sides reference without crossing the folder boundary.
+  - `ServerHooks`: tiny delegate table that lets Shared-folder code call into server-only systems (RespawnBall, IsLiveRunner, ApplyRoleForHalf, etc.) safely; Client builds keep the defaults and the calls become no-ops.
+  - `BotIdentity`, `ZoneType`: small Shared helpers extracted from previously-coupled server files.
+- `tools/regression_check.ps1`: regression harness (reads Server/ and Shared/ together for partial-class assertions).
 - `tools/autonomous_smoke.ps1`: dedicated-server diagnostic smoke runner.
+
+### Build conventions
+
+| Configuration | Symbols | Includes |
+|---|---|---|
+| Debug / Release (bundled) | none | Client/ + Server/ + Shared/ — one DLL ships to both deploy targets |
+| Server | `SERVER_BUILD` | Server/ + Shared/ (Client/ excluded by `#if !SERVER_BUILD` at top of each file) |
+| Client | `CLIENT_BUILD` | Client/ + Shared/ (Server/ excluded by `#if !CLIENT_BUILD` at top of each file) |
+
+New files must follow this convention: anything in `src/Server/` opens with `#if !CLIENT_BUILD` and closes with `#endif`; anything in `src/Client/` opens with `#if !SERVER_BUILD`. Shared files are unconditional.
 
 ## Do Not Regress
 
 - Never listen to `Event_OnBluePlayerPositionsSet` or `Event_OnRedPlayerPositionsSet`.
 - Do not instantiate scene `PlayerPosition` NetworkBehaviours.
-- Default build deploys one DLL to client/server; use runtime guards.
+- Default build deploys one DLL to client/server; use runtime guards. Server-only code must live in `src/Server/` under `#if !CLIENT_BUILD`; client-only UI in `src/Client/` under `#if !SERVER_BUILD`.
+- Shared-folder code that needs to poke server-only systems goes through `ServerHooks`, never through a direct Server/ symbol reference.
 - Warmup must suppress pitch/strike/ball/foul/zone logic.
 - Catcher is goalie only when defending.
 - Strike three uses `batterout`; normal outs use `youreout/out`.
