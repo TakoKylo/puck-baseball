@@ -9,8 +9,6 @@ namespace PuckBaseball
     {
         private const string AssetPath = "assets/puckbaseballui/score_count_ui.png";
 
-        public static bool Enabled = false; // TEMP: disabled for testing
-
         private static ScoreCountUI instance;
 
         private GameObject canvasGo;
@@ -62,8 +60,6 @@ namespace PuckBaseball
 
         private void BuildCanvas()
         {
-            if (!Enabled) return;
-
             Sprite bg = LoadSprite();
             if (bg == null)
             {
