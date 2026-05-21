@@ -595,12 +595,54 @@ namespace PuckBaseball
                         ForceSetPosition(player.OwnerClientId, newTeam, baseballPos);
                         Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: auto-claimed baseball position {baseballPos} for {player.Username.Value}");
                     }
+                    return;
+                }
+
+                // No native Puck slot available — but baseball still has outfield
+                // positions (LF/CF/RF) that aren't backed by scene PlayerPositions.
+                // Pick the first unclaimed baseball position and assign via the
+                // surrogate slot path so this player doesn't fall through to the
+                // default Puck spawn (which is the pitcher mound after MoveSlots).
+                BaseballPosition spareBaseballPos = FindFirstUnclaimedBaseballPosition(newTeam);
+                if (spareBaseballPos != BaseballPosition.None)
+                {
+                    ForceSetPosition(player.OwnerClientId, newTeam, spareBaseballPos);
+                    PlayerRole role = GetRoleForPosition(spareBaseballPos, newTeam);
+                    EnsurePuckPositionReference(player, role);
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: assigned overflow player {player.Username.Value} to {spareBaseballPos} on {newTeam}");
+                }
+                else
+                {
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] PositionManager: no positions left on {newTeam} for {player.Username.Value}; will spawn at fallback bench");
                 }
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[{Plugin.MOD_NAME}] PositionManager: auto-claim error: {ex.Message}");
             }
+        }
+
+        private static BaseballPosition FindFirstUnclaimedBaseballPosition(PlayerTeam team)
+        {
+            if (!teamClaims.TryGetValue(team, out var claims)) return BaseballPosition.None;
+
+            // Prefer outfield first since infield is normally covered by Puck slots.
+            BaseballPosition[] preferred =
+            {
+                BaseballPosition.LeftField,
+                BaseballPosition.CenterField,
+                BaseballPosition.RightField,
+                BaseballPosition.Catcher,
+                BaseballPosition.Pitcher,
+                BaseballPosition.FirstBase,
+                BaseballPosition.SecondBase,
+                BaseballPosition.Shortstop,
+                BaseballPosition.ThirdBase,
+            };
+            foreach (var pos in preferred)
+                if (!claims.ContainsKey(pos))
+                    return pos;
+            return BaseballPosition.None;
         }
     }
 }
