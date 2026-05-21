@@ -1,0 +1,43 @@
+"workshopitem"
+{
+	"appid"			"2994020"
+	"contentfolder"		"C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\puck-baseball"
+	"previewfile"		"C:\Users\Amiki\OneDrive\Desktop\Desk\Development\SteamCMD\puck-baseball.png"
+	"visibility"		"2"
+	"title"			"Puck Baseball"
+	"description"		"[h1]Puck Baseball[/h1]
+
+Wii Sports Baseball-style gameplay in a custom stadium, built on top of Puck. Step onto the field as a batter, pitcher, fielder or runner, and play a real inning with real outs.
+
+[hr][/hr]
+
+[h2]Features[/h2]
+[list]
+[*][b]Full 9-position lineups[/b] — Pitcher, Catcher, 1B, 2B, SS, 3B, LF, CF, RF for each team
+[*][b]Strike zone detection[/b] — balls, called strikes, swinging strikes, fouls
+[*][b]Hit-then-decide foul system[/b] — fair / foul decided by where the batted ball actually lands
+[*][b]Base running[/b] — force outs, tag outs, pickoffs at base, tag-up enforcement on caught flies, doubled-off rule
+[*][b]Walks[/b] — bases-loaded walks force every runner ahead, scoring runs walked in
+[*][b]Bots in every position[/b] — auto-fills the roster, bots pitch, swing, field, run bases, and catch fly balls; bots yield positions to real players who claim them
+[*][b]Stadium replacement[/b] — full baseball field replaces the rink while keeping Puck's physics and movement
+[*][b]9-inning games with extras on ties[/b] — standard baseball innings and outs
+[/list]
+
+[hr][/hr]
+
+[h2]How to play[/h2]
+[list]
+[*]Press [b]P[/b] to open the position-select UI and claim a spot. Bots holding the position will yield to you.
+[*]At bat: swing your stick toward the pitcher's mound when the ball is near the plate. Early swings are ignored.
+[*]After a fair hit: run the bases. Touch each bag in order. Returns and tag-ups are enforced.
+[*]On a caught fly: get back to your bag or you'll be doubled off.
+[*]No stealing — base advancement requires the ball to be in play.
+[/list]
+
+[hr][/hr]
+
+[h3]Compatibility[/h3]
+Works with [b]CompetitiveAdjustments[/b]."
+	"changenote"		"Initial release: full 9-position lineups, walks, force / tag / pickoff / tag-up outs."
+	"tags"			"B323, Mod, Server-sided, Client-sided, Game Mode"
+}
