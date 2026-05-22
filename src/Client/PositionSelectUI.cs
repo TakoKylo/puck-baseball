@@ -97,7 +97,7 @@ namespace PuckBaseball
                 int realPlayers = 0;
                 foreach (var player in pm.GetPlayers(false))
                 {
-                    if (player == null || DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) continue;
+                    if (player == null || BotIdentity.IsFakeClientId(player.OwnerClientId)) continue;
                     realPlayers++;
                 }
                 playerCount = realPlayers;

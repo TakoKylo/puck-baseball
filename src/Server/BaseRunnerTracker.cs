@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
 using System.Linq;
 using Unity.Netcode;
@@ -54,6 +55,12 @@ namespace PuckBaseball
             EventManager.AddEventListener(
                 "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
 
+            // Wire the Shared/ServerHooks indirection so shared-folder callers
+            // (BatterManager, InningManager) can query/clear runners without
+            // referencing the server-only BaseRunnerTracker symbol directly.
+            ServerHooks.IsLiveRunner = id => liveRunners.Contains(id);
+            ServerHooks.ClearBases   = ClearBases;
+
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker initialized");
         }
@@ -68,6 +75,9 @@ namespace PuckBaseball
                     "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
             }
             catch { }
+
+            ServerHooks.IsLiveRunner = _ => false;
+            ServerHooks.ClearBases   = () => { };
 
             ClearBases();
 
@@ -392,6 +402,13 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return;
 
+            // Wii Baseball has no stealing — advances only count during InPlay.
+            // The exception is a forced runner whose force target matches the next
+            // base: the walked batter (and any cascade-forced runners) must still be
+            // allowed to walk to their forced base during PrePitch so the walk
+            // resolves cleanly.
+            bool inPlay = GameStateManager.CurrentState == BaseballState.InPlay;
+
             foreach (ulong id in liveRunners.ToArray())
             {
                 var player = pm.GetPlayerByClientId(id);
@@ -403,6 +420,10 @@ namespace PuckBaseball
 
                 if (Vector3.Distance(pos, Bases[next]) > BASE_RADIUS) continue;
                 if (IsBaseOccupiedByOtherRunner(id, next, pm)) continue;
+
+                bool forcedHere = forcedRunners.TryGetValue(id, out int forcedTarget)
+                                  && forcedTarget == next;
+                if (!inPlay && !forcedHere) continue;
 
                 runnerLastBase[id] = next;
                 forcedRunners.Remove(id); // arrived safely — force obligation fulfilled
@@ -664,3 +685,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using Unity.Netcode;
 using UnityEngine;
 
@@ -56,6 +57,12 @@ namespace PuckBaseball
             {
                 Reset();
                 Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: ignored pitch fire during warmup");
+                return;
+            }
+
+            if (pitchActive)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] StrikeZone: OnPitchFired called while already active; ignoring");
                 return;
             }
 
@@ -247,6 +254,7 @@ namespace PuckBaseball
 
         private static void Resolve()
         {
+            if (!pitchActive) return;
             pitchActive = false;
 
             // Pending swing without a registered contact = swinging strike.
@@ -272,3 +280,4 @@ namespace PuckBaseball
         }
     }
 }
+#endif

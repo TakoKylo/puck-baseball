@@ -79,6 +79,18 @@ namespace PuckBaseball
             return Mathf.Clamp(index, 0, 8);
         }
 
+        // Deterministic bench slot for a player without any baseball position.
+        // Used so 7th+ players on a team don't all stack at Puck's default
+        // spawn (which sits on the pitcher's mound after MoveSlots).
+        public static Vector3 GetOverflowBenchSpawn(Player player)
+        {
+            if (player == null) return Vector3.zero;
+            PlayerTeam team = player.Team;
+            if (team != PlayerTeam.Red && team != PlayerTeam.Blue) return Vector3.zero;
+            int slot = (int)(player.OwnerClientId % 9);
+            return GetBenchPosition(team, slot);
+        }
+
         private static readonly Vector3 HomePlate   = new Vector3(-0.257f, 0f,  0.253f);
         private static readonly Vector3 PitcherPos  = new Vector3(-13.576f, 0f, 13.581f);
         private static readonly Vector3 FieldViewTarget = new Vector3(-13.576f, 0f, 13.581f);
@@ -284,7 +296,9 @@ namespace PuckBaseball
 
             CleanupOutfieldPositions();
 
-            var outfield = new[] { BaseballPosition.Catcher, BaseballPosition.LeftField, BaseballPosition.CenterField, BaseballPosition.RightField };
+            // Catcher is already represented by the scene's Goalie slot — adding it here
+            // would render two Catcher circles per team on the position-select UI.
+            var outfield = new[] { BaseballPosition.LeftField, BaseballPosition.CenterField, BaseballPosition.RightField };
             foreach (var team in new[] { PlayerTeam.Blue, PlayerTeam.Red })
             {
                 foreach (var pos in outfield)
@@ -369,8 +383,13 @@ namespace PuckBaseball
             var pos = PositionManager.GetPositionForPlayer(player);
             if (pos == BaseballPosition.None)
             {
-                BaseballSpawnDiagnostics.Log($"GetSpawnPositionForPlayer none id={player?.OwnerClientId} name={player?.Username.Value}");
-                return Vector3.zero;
+                // Overflow player with no baseball position — park them on a
+                // bench slot derived from clientId hash so multiple unclaimed
+                // players don't stack at Puck's default spawn (the moved
+                // pitcher PlayerPosition transform).
+                Vector3 fallback = GetOverflowBenchSpawn(player);
+                BaseballSpawnDiagnostics.Log($"GetSpawnPositionForPlayer overflow-bench id={player?.OwnerClientId} name={player?.Username.Value} target={fallback}");
+                return fallback;
             }
             if (pos == BaseballPosition.Pitcher)
             {
@@ -412,6 +431,7 @@ namespace PuckBaseball
                 body.Rigidbody.angularVelocity = Vector3.zero;
             }
             body.Server_Unfreeze();
+            BatterManager.ResetUprightPose(body);
 
             Stick stick = player.Stick;
             if (stick?.Rigidbody != null)
@@ -543,7 +563,7 @@ namespace PuckBaseball
                     if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) continue;
                     if (onlyTeam != PlayerTeam.None && player.Team != onlyTeam) continue;
 
-                    PositionManager.ApplyCurrentRoleForHalf(player);
+                    ServerHooks.ApplyRoleForHalf(player);
 
                     Vector3 spawnPos = GetSpawnPositionForPlayer(player);
                     if (spawnPos == Vector3.zero)

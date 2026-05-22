@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
 using System.Linq;
 using Unity.Collections;
@@ -140,7 +141,7 @@ namespace PuckBaseball
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
-            if (DebugCommandHandler.IsFakeClientId(batterId)) return;
+            if (BotIdentity.IsFakeClientId(batterId)) return;
 
             foreach (var stick in cooldowns.Keys.ToArray())
             {
@@ -209,3 +210,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

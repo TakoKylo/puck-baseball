@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -220,7 +221,7 @@ namespace PuckBaseball
         {
             var ctx = new DiagnosticContext("bot_batter_swing");
             ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
-            if (batterId == ulong.MaxValue || !DebugCommandHandler.IsFakeClientId(batterId))
+            if (batterId == ulong.MaxValue || !BotIdentity.IsFakeClientId(batterId))
             {
                 ctx.Note("skipped no active bot batter");
                 return ctx.ToResult();
@@ -372,7 +373,7 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return 0;
             return pm.GetPlayers().Count(p => p != null
-                                           && !DebugCommandHandler.IsFakeClientId(p.OwnerClientId)
+                                           && !BotIdentity.IsFakeClientId(p.OwnerClientId)
                                            && (p.Team == PlayerTeam.Blue || p.Team == PlayerTeam.Red));
         }
 
@@ -380,7 +381,9 @@ namespace PuckBaseball
         {
             var pm = PlayerManager.Instance;
             if (pm == null) return 0;
-            return pm.GetPlayers().Count(p => p != null && DebugCommandHandler.IsFakeClientId(p.OwnerClientId));
+            return pm.GetPlayers().Count(p => p != null && BotIdentity.IsFakeClientId(p.OwnerClientId));
         }
     }
 }
+
+#endif

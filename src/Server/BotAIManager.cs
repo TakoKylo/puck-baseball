@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
@@ -54,7 +55,9 @@ namespace PuckBaseball
         private const float BOT_SWING_FINISH_X = 40f;
         private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
-        private const float HUMAN_PITCHER_FALLBACK_DELAY = 10f; // fallback when human pitcher faces bot batters
+        private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
+        private static float lastPitchClockBroadcast = -1f;
+        private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
         // Bot batter realism
         private const float BOT_SWING_ZONE_LIMIT  = 1.5f;  // normalized zone-radius beyond which bot always takes the pitch
@@ -235,7 +238,7 @@ namespace PuckBaseball
 
             ulong? pitcherId = GetFieldingTeamPitcher();
             if (!pitcherId.HasValue) return;
-            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+            if (!BotIdentity.IsFakeClientId(pitcherId.Value)) return;
 
             pitcherHitProtectUntil = Time.time + PITCHER_HIT_PROTECT_SECONDS;
             Player pitcher = GetPlayerByClientId(pitcherId.Value);
@@ -259,7 +262,7 @@ namespace PuckBaseball
             foreach (var kvp in BaseRunnerTracker.GetForcedRunners())
             {
                 ulong runnerId = kvp.Key;
-                if (!DebugCommandHandler.IsFakeClientId(runnerId)) continue;
+                if (!BotIdentity.IsFakeClientId(runnerId)) continue;
 
                 QueueBotRunnerToBase(runnerId, kvp.Value);
                 holdingRunnerTargets.Remove(runnerId);
@@ -374,8 +377,13 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return;
 
-            // Ball is "active" during a foul arc OR during InPlay state
-            bool ballActive = FoulDetector.BallInPlay
+            // Ball is "active" once the pitch is live (Pitching), during a foul
+            // arc, or during InPlay. Including IsPitchActive lets human fielders
+            // start reacting the moment the pitch is thrown instead of waiting for
+            // contact — players in the multiplayer test reported being locked in
+            // place during the pitch itself.
+            bool ballActive = StrikeZone.IsPitchActive
+                           || FoulDetector.BallInPlay
                            || GameStateManager.CurrentState == BaseballState.InPlay;
 
             ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
@@ -387,12 +395,12 @@ namespace PuckBaseball
 
                 bool isRunner  = BaseRunnerTracker.IsLiveRunner(player.OwnerClientId);
                 bool isBatter  = player.OwnerClientId == batterId;
-                bool isBotBatter = isBatter && DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
+                bool isBotBatter = isBatter && BotIdentity.IsFakeClientId(player.OwnerClientId);
                 bool isFielder = player.Team == InningManager.FieldingTeam;
                 bool isHumanPitcher = player.OwnerClientId == pitcherId
-                                   && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId);
+                                   && !BotIdentity.IsFakeClientId(player.OwnerClientId);
                 bool isProtectedPitcher = player.OwnerClientId == pitcherId
-                                       && DebugCommandHandler.IsFakeClientId(player.OwnerClientId)
+                                       && BotIdentity.IsFakeClientId(player.OwnerClientId)
                                        && IsPitcherHitProtected();
                 bool isBench   = player.Team == InningManager.BattingTeam
                                && !isBatter && !isRunner;
@@ -410,7 +418,7 @@ namespace PuckBaseball
                 else                 shouldLock = true;
 
                 bool keepStickFree = isBatter
-                                  || (isFielder && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+                                  || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId));
                 SetPlayerLocked(player, shouldLock, keepStickFree);
                 if (isProtectedPitcher)
                     ZeroPlayerMotion(player);
@@ -465,7 +473,7 @@ namespace PuckBaseball
 
             ulong? pitcherId = GetFieldingTeamPitcher();
             if (!pitcherId.HasValue) return;
-            if (!DebugCommandHandler.IsFakeClientId(pitcherId.Value)) return;
+            if (!BotIdentity.IsFakeClientId(pitcherId.Value)) return;
 
             Player pitcher = GetPlayerByClientId(pitcherId.Value);
             if (pitcher == null) return;
@@ -496,28 +504,67 @@ namespace PuckBaseball
             if (GameStateManager.CurrentState != BaseballState.PrePitch)
             {
                 prePitchTimer = 0f;
+                BroadcastPitchClock(0, visible: false);
                 return;
             }
 
             ulong? pitcherId = GetFieldingTeamPitcher();
-            if (!pitcherId.HasValue) return;
+            if (!pitcherId.HasValue)
+            {
+                BroadcastPitchClock(0, visible: false);
+                return;
+            }
 
-            bool isBotPitcher = DebugCommandHandler.IsFakeClientId(pitcherId.Value);
-            bool isBotBatter  = BatterManager.CurrentBatterClientId.HasValue
-                             && DebugCommandHandler.IsFakeClientId(BatterManager.CurrentBatterClientId.Value);
+            bool isBotPitcher = BotIdentity.IsFakeClientId(pitcherId.Value);
 
-            // Bot pitcher always auto-pitches. Human pitcher auto-pitches as fallback when facing
-            // bot batters so the game doesn't stall — gives the human time to pitch manually first.
-            if (!isBotPitcher && !isBotBatter) return;
-
+            // Bot pitcher uses a short auto-pitch delay. Human pitcher always runs the
+            // pitch clock — auto-pitches at HUMAN_PITCHER_FALLBACK_DELAY so the game
+            // can't stall on an idle player, and broadcasts the countdown to clients
+            // so the human sees how long they have left.
             float delay = isBotPitcher ? AUTO_PITCH_DELAY : HUMAN_PITCHER_FALLBACK_DELAY;
             prePitchTimer += Time.deltaTime;
+
+            if (!isBotPitcher)
+            {
+                int remaining = Mathf.Clamp(Mathf.CeilToInt(delay - prePitchTimer), 0, 255);
+                BroadcastPitchClock((byte)remaining, visible: true);
+            }
+            else
+            {
+                BroadcastPitchClock(0, visible: false);
+            }
+
             if (prePitchTimer >= delay)
             {
                 prePitchTimer = 0f;
-                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher} botBatter={isBotBatter})");
+                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher})");
+                BroadcastPitchClock(0, visible: false);
                 if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
                     BallManager.Server_Pitch();
+            }
+        }
+
+        // Pushes the current pitch-clock state to every client. Throttled to
+        // PITCH_CLOCK_BROADCAST_INTERVAL so it doesn't flood the named-message
+        // channel; the special "hide" broadcast always goes out so clients
+        // clear the UI promptly when the pitch fires or state leaves PrePitch.
+        private static void BroadcastPitchClock(byte remainingSeconds, bool visible)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            var messaging = NetworkManager.Singleton.CustomMessagingManager;
+            if (messaging == null) return;
+
+            float now = Time.time;
+            if (visible && lastPitchClockBroadcast >= 0f && now - lastPitchClockBroadcast < PITCH_CLOCK_BROADCAST_INTERVAL)
+                return;
+            lastPitchClockBroadcast = visible ? now : -1f;
+
+            foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
+            {
+                using var writer = new Unity.Netcode.FastBufferWriter(2, Unity.Collections.Allocator.Temp);
+                writer.WriteByte(visible ? (byte)1 : (byte)0);
+                writer.WriteByte(remainingSeconds);
+                messaging.SendNamedMessage(PitchClockProtocol.MessageName, clientId, writer);
             }
         }
 
@@ -860,7 +907,7 @@ namespace PuckBaseball
         private static bool IsEligibleBotFielder(Player player)
         {
             if (player?.PlayerBody == null || player.PlayerInput == null) return false;
-            if (!DebugCommandHandler.IsFakeClientId(player.OwnerClientId)) return false;
+            if (!BotIdentity.IsFakeClientId(player.OwnerClientId)) return false;
             if (player.Team != InningManager.FieldingTeam) return false;
             if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
             if (BatterManager.CurrentBatterClientId == player.OwnerClientId) return false;
@@ -1038,7 +1085,7 @@ namespace PuckBaseball
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
-            if (!DebugCommandHandler.IsFakeClientId(batterId)) return;
+            if (!BotIdentity.IsFakeClientId(batterId)) return;
 
             var ball = BallManager.CurrentBall;
             if (ball == null) return;
@@ -1103,7 +1150,7 @@ namespace PuckBaseball
         {
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
-            if (!DebugCommandHandler.IsFakeClientId(batterId)) return;
+            if (!BotIdentity.IsFakeClientId(batterId)) return;
             if (GameStateManager.CurrentState != BaseballState.PrePitch && !StrikeZone.IsPitchActive) return;
 
             Player batter = GetPlayerByClientId(batterId);
@@ -1728,3 +1775,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

@@ -29,6 +29,16 @@ namespace PuckBaseball
         private Coroutine playCoroutine;
         private bool loggedRenderingDisabled;
 
+        // Tiny queue so two splashes that fire back-to-back (e.g. STRIKE then
+        // OUT on a strikeout) both render instead of the second canceling the
+        // first mid-animation.
+        private const int QueueCap = 2;
+        // Use a List as a tiny FIFO (Queue<T> ambiguates between System and
+        // mscorlib in the Unity reference set we're built against).
+        private readonly System.Collections.Generic.List<BaseballResultSplashType> pending =
+            new System.Collections.Generic.List<BaseballResultSplashType>();
+        private float nextHandlerRetry;
+
         public static void Initialize()
         {
             if (instance != null) return;
@@ -59,6 +69,17 @@ namespace PuckBaseball
         {
             LoadSprites();
             BuildCanvas();
+        }
+
+        // Periodically retry handler registration in case NetworkManager wasn't
+        // ready when Event_Everyone_OnLevelSpawned first fired. Without this,
+        // a missed registration silently swallows every later splash broadcast.
+        private void Update()
+        {
+            if (BaseballResultSplash.IsHandlerRegistered) return;
+            if (Time.unscaledTime < nextHandlerRetry) return;
+            nextHandlerRetry = Time.unscaledTime + 1f;
+            BaseballResultSplash.EnsureHandlerRegistered();
         }
 
         private void OnDestroy()
@@ -227,19 +248,31 @@ namespace PuckBaseball
                 return;
             }
 
-            if (!TryGetSprite(type, out Sprite sprite))
+            if (!TryGetSprite(type, out _))
             {
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] ResultSplashUI: no sprite for {type}");
                 return;
             }
 
+            // Queue rather than cancel the currently-playing splash. A second
+            // splash arriving mid-animation used to StopCoroutine the first
+            // before its fade-in/out tween completed, which sometimes left the
+            // canvas at alpha 0 if the second sprite lookup failed afterwards.
+            if (playCoroutine != null)
+            {
+                if (pending.Count < QueueCap) pending.Add(type);
+                return;
+            }
+
+            playCoroutine = StartCoroutine(PlayAnimation(type));
+        }
+
+        private void ApplySprite(BaseballResultSplashType type)
+        {
+            if (!TryGetSprite(type, out Sprite sprite)) return;
             image.sprite = sprite;
             image.SetNativeSize();
             FitToMaxSize(imageRect, 430f, 125f);
-
-            if (playCoroutine != null)
-                StopCoroutine(playCoroutine);
-            playCoroutine = StartCoroutine(PlayAnimation());
         }
 
         private bool TryGetSprite(BaseballResultSplashType type, out Sprite sprite)
@@ -265,8 +298,10 @@ namespace PuckBaseball
             rect.sizeDelta = size * scale;
         }
 
-        private IEnumerator PlayAnimation()
+        private IEnumerator PlayAnimation(BaseballResultSplashType type)
         {
+            ApplySprite(type);
+
             // Animation y values are offsets from the anchor (lower quarter of screen).
             // The splash rises slightly during intro and outro; the settled rest position
             // sits right at the anchor (y=0).
@@ -276,7 +311,19 @@ namespace PuckBaseball
             yield return Animate(1.0f, 0.95f, 0f, 30f, 1f, 0f, OutroSeconds);
 
             canvasGroup.alpha = 0f;
-            playCoroutine = null;
+
+            // Drain the queue so the next splash plays immediately instead of
+            // requiring another network broadcast to wake us up.
+            if (pending.Count > 0)
+            {
+                BaseballResultSplashType next = pending[0];
+                pending.RemoveAt(0);
+                playCoroutine = StartCoroutine(PlayAnimation(next));
+            }
+            else
+            {
+                playCoroutine = null;
+            }
         }
 
         private IEnumerator Animate(

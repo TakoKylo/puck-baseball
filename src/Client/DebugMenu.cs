@@ -16,8 +16,8 @@ namespace PuckBaseball
         private Vector2 scrollPos = Vector2.zero;
         private int selectedTab = 0;
 
-        private const string MSG_CMD      = "baseball:debug";
-        private const string MSG_RESPONSE = "baseball:debugResponse";
+        // Message names live in Shared/DebugProtocol.cs so the client (this menu)
+        // and server (DebugCommandHandler) reference the same literal.
 
         private InputAction toggleAction;
         private InputAction pitchAction;
@@ -57,7 +57,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             NetworkManager.Singleton.CustomMessagingManager
-                .RegisterNamedMessageHandler(MSG_RESPONSE, OnResponseReceived);
+                .RegisterNamedMessageHandler(DebugProtocol.ResponseMessageName, OnResponseReceived);
         }
 
         public static void Shutdown()
@@ -79,7 +79,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    ?.UnregisterNamedMessageHandler(MSG_RESPONSE);
+                    ?.UnregisterNamedMessageHandler(DebugProtocol.ResponseMessageName);
             }
             catch { }
 
@@ -142,7 +142,7 @@ namespace PuckBaseball
             writer.WriteValueSafe(cmd);
             writer.WriteValueSafe(args);
             NetworkManager.Singleton.CustomMessagingManager
-                .SendNamedMessage(MSG_CMD, NetworkManager.ServerClientId, writer);
+                .SendNamedMessage(DebugProtocol.CommandMessageName, NetworkManager.ServerClientId, writer);
             Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: sent {cmd}");
         }
 
@@ -327,6 +327,10 @@ namespace PuckBaseball
                 GUILayout.Label("Camera.main not found");
             }
 
+            // Server-side state — only visible in builds that include the server
+            // managers (default bundled build or Server build). Pure-Client
+            // deploys see "n/a" because the types are excluded by !CLIENT_BUILD.
+#if !CLIENT_BUILD
             GUILayout.Space(8);
             GUILayout.Label("=== PITCH RECORDING ===", Bold());
             GUILayout.Label(PitchRecorder.IsRecording
@@ -343,6 +347,12 @@ namespace PuckBaseball
             GUILayout.Label($"Total Swings: {SwingDetector.TotalSwings}");
             GUILayout.Label($"Last Swing:   {SwingDetector.LastSwing}");
             GUILayout.Label($"Threshold:    {SwingDetector.SWING_THRESHOLD} rad/s");
+#else
+            GUILayout.Space(8);
+            GUILayout.Label("=== AT-BAT ===", Bold());
+            GUILayout.Label($"Count: {AtBatManager.Balls} balls  {AtBatManager.Strikes} strikes");
+            GUILayout.Label("(server-only diagnostics excluded from Client build)");
+#endif
 
             GUILayout.Space(8);
             GUILayout.Label("=== SERVER ===", Bold());

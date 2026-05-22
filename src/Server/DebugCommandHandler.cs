@@ -1,3 +1,4 @@
+#if !CLIENT_BUILD
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -16,8 +17,8 @@ namespace PuckBaseball
         private static List<Player> fakePlayers = new List<Player>();
         private static int botIndex = 0;
 
-        private const string MSG_CMD      = "baseball:debug";
-        private const string MSG_RESPONSE = "baseball:debugResponse";
+        // Message names live in Shared/DebugProtocol.cs so the client (DebugMenu)
+        // and server (this handler) reference the same literal.
 
         private static readonly BaseballPosition[] AllPositions = new[]
         {
@@ -68,7 +69,7 @@ namespace PuckBaseball
             try
             {
                 NetworkManager.Singleton?.CustomMessagingManager
-                    ?.UnregisterNamedMessageHandler(MSG_CMD);
+                    ?.UnregisterNamedMessageHandler(DebugProtocol.CommandMessageName);
             }
             catch { }
 
@@ -85,7 +86,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             NetworkManager.Singleton.CustomMessagingManager
-                .RegisterNamedMessageHandler(MSG_CMD, OnCommandReceived);
+                .RegisterNamedMessageHandler(DebugProtocol.CommandMessageName, OnCommandReceived);
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: registered command handler");
         }
 
@@ -179,7 +180,7 @@ namespace PuckBaseball
                 writer.WriteValueSafe(success);
                 writer.WriteValueSafe(message);
                 NetworkManager.Singleton.CustomMessagingManager
-                    .SendNamedMessage(MSG_RESPONSE, clientId, writer);
+                    .SendNamedMessage(DebugProtocol.ResponseMessageName, clientId, writer);
             }
             catch { }
         }
@@ -577,7 +578,7 @@ namespace PuckBaseball
             if (playerManager == null) return;
 
             int realPlayers = playerManager.GetPlayers(false)
-                .Count(player => player != null && !DebugCommandHandler.IsFakeClientId(player.OwnerClientId));
+                .Count(player => player != null && !BotIdentity.IsFakeClientId(player.OwnerClientId));
 
             int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
             if (votesNeeded != adjustedVotesNeeded)
@@ -588,3 +589,5 @@ namespace PuckBaseball
         }
     }
 }
+
+#endif

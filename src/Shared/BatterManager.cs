@@ -52,7 +52,7 @@ namespace PuckBaseball
             if (player.Team != InningManager.BattingTeam) return false;
             if (CurrentBatterClientId.HasValue && player.OwnerClientId == CurrentBatterClientId.Value)
                 return false;
-            if (BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) return false;
+            if (ServerHooks.IsLiveRunner(player.OwnerClientId)) return false;
             return true;
         }
 
@@ -254,7 +254,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: configuring half-inning {InningManager.Inning} {(InningManager.Half == 0 ? "TOP" : "BOT")} for batting {battingTeam}");
             BuildLineup(battingTeam);
             BuildBotQueue(battingTeam);
-            PositionManager.RefreshAllPlayerRolesForCurrentHalf();
+            ServerHooks.RefreshRolesForHalf();
             PositionBattingTeam(battingTeam);
         }
 
@@ -265,7 +265,7 @@ namespace PuckBaseball
             var pm = PlayerManager.Instance;
             if (pm == null) return;
             foreach (var p in pm.GetPlayers()
-                .Where(p => p != null && p.Team == team && DebugCommandHandler.IsFakeClientId(p.OwnerClientId))
+                .Where(p => p != null && p.Team == team && BotIdentity.IsFakeClientId(p.OwnerClientId))
                 .OrderBy(p => SpawnPointManager.GetSlotIndex(PositionManager.GetPositionForPlayer(p))))
             {
                 botBatterQueue.Add(p.OwnerClientId);
@@ -316,7 +316,7 @@ namespace PuckBaseball
             var players = pm.GetPlayers()
                 .Where(p => p != null
                          && p.Team == team
-                         && !DebugCommandHandler.IsFakeClientId(p.OwnerClientId))
+                         && !BotIdentity.IsFakeClientId(p.OwnerClientId))
                 .OrderBy(p => p.Number.Value)
                 .Select(p => p.OwnerClientId)
                 .ToList();
@@ -350,7 +350,7 @@ namespace PuckBaseball
                     if (announce)
                     {
                         GameChat.Send($"[BATTER] {player.Username.Value} is up to bat");
-                        if (!DebugCommandHandler.IsFakeClientId(lineup[slot]))
+                        if (!BotIdentity.IsFakeClientId(lineup[slot]))
                             GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
                     }
                 }
@@ -375,7 +375,7 @@ namespace PuckBaseball
                 if (lineupSet.Contains(player.OwnerClientId)) continue;
 
                 // No real batter — promote first bot to batter's box
-                if (lineup.Count == 0 && botBatterId == 0 && DebugCommandHandler.IsFakeClientId(player.OwnerClientId))
+                if (lineup.Count == 0 && botBatterId == 0 && BotIdentity.IsFakeClientId(player.OwnerClientId))
                 {
                     botBatterId = player.OwnerClientId;
                     CurrentBatterClientId = botBatterId;
@@ -417,7 +417,7 @@ namespace PuckBaseball
                     for (int offset = 1; offset < lineup.Count; offset++)
                     {
                         ulong id = lineup[(currentIndex + offset) % lineup.Count];
-                        if (!BaseRunnerTracker.IsLiveRunner(id))
+                        if (!ServerHooks.IsLiveRunner(id))
                             return id;
                     }
                 }
@@ -429,7 +429,7 @@ namespace PuckBaseball
             {
                 ulong id = botBatterQueue[(botBatterIndex + attempts) % botBatterQueue.Count];
                 if (CurrentBatterClientId.HasValue && id == CurrentBatterClientId.Value) continue;
-                if (!BaseRunnerTracker.IsLiveRunner(id))
+                if (!ServerHooks.IsLiveRunner(id))
                     return id;
             }
 
@@ -608,7 +608,7 @@ namespace PuckBaseball
             {
                 int slot = (index + i) % lineup.Count;
                 ulong id = lineup[slot];
-                if (!BaseRunnerTracker.IsLiveRunner(id))
+                if (!ServerHooks.IsLiveRunner(id))
                 {
                     SetIndex(team, slot);
                     return id;
@@ -621,7 +621,7 @@ namespace PuckBaseball
             {
                 ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
                 botBatterIndex++;
-                if (!BaseRunnerTracker.IsLiveRunner(botId))
+                if (!ServerHooks.IsLiveRunner(botId))
                     return botId;
             }
 
@@ -644,7 +644,7 @@ namespace PuckBaseball
             Vector3    pos = SpawnPointManager.GetBatterSpawnForPlayer(player);
             Quaternion rot = BatterBoxRotation(pos);
             BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username.Value} target={pos}");
-            PositionManager.ApplyCurrentRoleForHalf(player);
+            ServerHooks.ApplyRoleForHalf(player);
             sticklessRunners.Remove(player.OwnerClientId);
             tossedStickStates.Remove(player.OwnerClientId);
             EnsureStickSpawned(player);
@@ -662,7 +662,7 @@ namespace PuckBaseball
                 }
                 // Only freeze bots — human batters stay free so they don't experience
                 // a brief lock at start-of-at-bat while UpdatePlayerLocks catches up.
-                if (DebugCommandHandler.IsFakeClientId(player.OwnerClientId))
+                if (BotIdentity.IsFakeClientId(player.OwnerClientId))
                     LockPlayerBody(player.PlayerBody, keepStickFree: true);
             }
             else
@@ -680,7 +680,7 @@ namespace PuckBaseball
             var batter = pm?.GetPlayerByClientId(CurrentBatterClientId.Value);
             if (batter?.PlayerBody != null)
             {
-                if (DebugCommandHandler.IsFakeClientId(CurrentBatterClientId.Value))
+                if (BotIdentity.IsFakeClientId(CurrentBatterClientId.Value))
                     LockPlayerBody(batter.PlayerBody, keepStickFree: true);
                 else
                     UnlockPlayerBody(batter.PlayerBody);
@@ -697,8 +697,8 @@ namespace PuckBaseball
             ulong id = CurrentBatterClientId.Value;
             // Don't yank a batter who's already become a runner (walk path before
             // AdvanceBatter runs).
-            if (BaseRunnerTracker.IsLiveRunner(id)) return;
-            bool isBot = DebugCommandHandler.IsFakeClientId(id);
+            if (ServerHooks.IsLiveRunner(id)) return;
+            bool isBot = BotIdentity.IsFakeClientId(id);
 
             var pm = PlayerManager.Instance;
             var batter = pm?.GetPlayerByClientId(id);
@@ -1091,7 +1091,7 @@ namespace PuckBaseball
         {
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username.Value} target={bench}");
-            PositionManager.ApplyCurrentRoleForHalf(player);
+            ServerHooks.ApplyRoleForHalf(player);
             EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {
@@ -1147,6 +1147,7 @@ namespace PuckBaseball
                 body.Rigidbody.angularVelocity = Vector3.zero;
             }
             body.Server_Unfreeze();
+            ResetUprightPose(body);
 
             Stick stick = body.Stick;
             if (stick?.Rigidbody != null)
@@ -1157,6 +1158,19 @@ namespace PuckBaseball
                 stick.Rigidbody.angularVelocity = Vector3.zero;
                 stick.Server_Unfreeze();
             }
+        }
+
+        // Clears slide / extend / slipped / fallen state and snaps KeepUpright
+        // back to a balanced pose. Without this, freezing a player mid-slip or
+        // mid-fall leaves them visually face-down or sideways on the bench.
+        public static void ResetUprightPose(PlayerBody body)
+        {
+            if (body == null) return;
+            try { body.OnStandUp(); } catch { }
+            if (body.KeepUpright != null) body.KeepUpright.Balance = 1f;
+            body.IsSliding.Value = false;
+            body.IsExtendedLeft.Value = false;
+            body.IsExtendedRight.Value = false;
         }
 
         private static void LockPlayerBody(PlayerBody body, bool keepStickFree)

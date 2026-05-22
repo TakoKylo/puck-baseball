@@ -69,7 +69,20 @@
       "PowerShell(.\\\\tools\\\\regression_check.ps1 -SkipBuild)",
       "PowerShell(dotnet build *)",
       "Bash(grep -v \"//.*LevelManager\")",
-      "Bash(grep -v \"\\\\.ai$\\\\|\\\\.png$\")"
+      "Bash(grep -v \"\\\\.ai$\\\\|\\\\.png$\")",
+      "Bash(git fetch *)",
+      "Bash(git pull *)",
+      "Bash(.\\\\tools\\\\regression_check.ps1 *)",
+      "PowerShell(.\\\\tools\\\\regression_check.ps1 2>&1)",
+      "PowerShell(.\\\\tools\\\\regression_check.ps1 -DeployBuild 2>&1)",
+      "Bash(grep -v \"obj\\\\\\\\\")",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(gh api *)",
+      "Bash(xargs grep -l \"TopLeft\\\\|TopRight\\\\|top_left\\\\|top_right\\\\|CornerUI\\\\|corner\")",
+      "PowerShell(.\\\\tools\\\\regression_check.ps1 -SkipBuild:$false 2>&1 | Select-Object -Last 30)",
+      "Bash(powershell -command 'Add-Type -Path '\\\\''Puck.dll'\\\\''; [GameManager].GetMembers\\(\\) | Where-Object { $_.Name -like '\\\\''*Phase*'\\\\'' } | Select-Object Name, MemberType')"
     ]
   }
 }
