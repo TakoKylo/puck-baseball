@@ -84,5 +84,18 @@
       "PowerShell(.\\\\tools\\\\regression_check.ps1 -SkipBuild:$false 2>&1 | Select-Object -Last 30)",
       "Bash(powershell -command 'Add-Type -Path '\\\\''Puck.dll'\\\\''; [GameManager].GetMembers\\(\\) | Where-Object { $_.Name -like '\\\\''*Phase*'\\\\'' } | Select-Object Name, MemberType')"
     ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dotnet build puck-baseball.csproj --verbosity quiet",
+            "statusMessage": "Building puck-baseball.dll..."
+          }
+        ]
+      }
+    ]
   }
 }

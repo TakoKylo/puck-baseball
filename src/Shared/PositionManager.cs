@@ -60,6 +60,7 @@ namespace PuckBaseball
         // by the C# partial-method rules (private void, no out params).
         static partial void RegisterServerClaimHandler();
         static partial void HandlePlayerTeamChanged(System.Collections.Generic.Dictionary<string, object> message);
+        static partial void HandlePlayerRemoved(System.Collections.Generic.Dictionary<string, object> message);
 
         // ── Lifecycle ───────────────────────────────────────────────────────
 
@@ -69,6 +70,8 @@ namespace PuckBaseball
 
             EventManager.AddEventListener(
                 "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
             EventManager.AddEventListener(
                 "Event_Everyone_OnLevelSpawned", OnLevelStarted);
 
@@ -84,6 +87,8 @@ namespace PuckBaseball
             {
                 EventManager.RemoveEventListener(
                     "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
                 EventManager.RemoveEventListener(
                     "Event_Everyone_OnLevelSpawned", OnLevelStarted);
             }
@@ -124,6 +129,11 @@ namespace PuckBaseball
         private static void OnPlayerTeamChanged(Dictionary<string, object> message)
         {
             HandlePlayerTeamChanged(message);
+        }
+
+        private static void OnPlayerRemoved(Dictionary<string, object> message)
+        {
+            HandlePlayerRemoved(message);
         }
 
         // ── Public read API (works on both sides) ───────────────────────────

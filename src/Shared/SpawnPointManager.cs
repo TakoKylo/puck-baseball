@@ -837,4 +837,30 @@ namespace PuckBaseball
             }
         }
     }
+
+    // Dedicated clients receive PlayerPosition NetworkObjects asynchronously
+    // after the level loads — so when Event_Everyone_OnLevelSpawned fires, the
+    // first MovePlayerPositions() finds 0 slots and the position-select UI is
+    // left with Puck's default slot names ("Center", "Left Wing", ...). Clicks
+    // then map to BaseballPosition.None and the patch falls through to Puck's
+    // hockey handler, breaking baseball position-select on dedicated.
+    //
+    // Postfixing OnNetworkSpawn re-runs MovePlayerPositions as each slot
+    // replicates in, so the slot's Name lands on its baseball label as soon as
+    // it exists locally. Server-side this is a redundant idempotent rename;
+    // client-side it's the only path that ever assigns the names.
+    [HarmonyPatch]
+    public static class PlayerPositionSpawnPatch
+    {
+        [HarmonyPatch(typeof(PlayerPosition), "OnNetworkSpawn")]
+        [HarmonyPostfix]
+        public static void OnNetworkSpawn_Postfix()
+        {
+            try { SpawnPointManager.MovePlayerPositions(); }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] PlayerPositionSpawnPatch: {ex.Message}");
+            }
+        }
+    }
 }

@@ -58,8 +58,9 @@ namespace PuckBaseball
             // Wire the Shared/ServerHooks indirection so shared-folder callers
             // (BatterManager, InningManager) can query/clear runners without
             // referencing the server-only BaseRunnerTracker symbol directly.
-            ServerHooks.IsLiveRunner = id => liveRunners.Contains(id);
-            ServerHooks.ClearBases   = ClearBases;
+            ServerHooks.IsLiveRunner          = id => liveRunners.Contains(id);
+            ServerHooks.ClearBases            = ClearBases;
+            ServerHooks.RecycleRunnerAsBatter = RecycleRunnerAsBatter;
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker initialized");
@@ -76,8 +77,9 @@ namespace PuckBaseball
             }
             catch { }
 
-            ServerHooks.IsLiveRunner = _ => false;
-            ServerHooks.ClearBases   = () => { };
+            ServerHooks.IsLiveRunner          = _ => false;
+            ServerHooks.ClearBases            = () => { };
+            ServerHooks.RecycleRunnerAsBatter = _ => { };
 
             ClearBases();
 
@@ -639,6 +641,61 @@ namespace PuckBaseball
                 string name = player.Username.Value.ToString();
                 RecordOut(id, $"doubled off at {BaseNames[baseIdx]} ({reason}): {name}", transitionState: false);
             }
+        }
+
+        // Lineup-exhaustion bailout: short rosters (HCBB-style with only
+        // pitcher + 3 OFs) can hit a state where every batter is on base and
+        // there's no one left to take the box. BatterManager calls this on
+        // the next-in-order runner to drop their base claim so they can
+        // re-enter the batter's box. Silent — no chat / no out / no result
+        // splash; this is a mechanical cycle, not a play.
+        private static void RecycleRunnerAsBatter(ulong runnerId)
+        {
+            if (!liveRunners.Contains(runnerId)) return;
+            liveRunners.Remove(runnerId);
+            forcedRunners.Remove(runnerId);
+            runnerLastBase.Remove(runnerId);
+            // Safe no-op if the runner has no tossed-stick state. Skipping it
+            // would leave a runner-from-a-fair-hit holding their tossed stick
+            // when they step back into the batter's box.
+            BatterManager.RestoreStickForPlayerId(runnerId);
+            BotAIManager.StopRunnerMovement(runnerId, brake: false);
+            // Recompute the force chain: removing a runner from the bases can
+            // un-force the runners behind them (e.g. 1B empties → runner on
+            // 2B is no longer forced). Without this, CheckForceOuts could
+            // record a phantom force-out against a runner whose forced-target
+            // base is now unreachable in the chain.
+            RecomputeForcedRunners();
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{runnerId} recycled to batter (lineup exhausted)");
+        }
+
+        // A runner on base N is forced iff every base 1..N is occupied — the
+        // chain back to home plate (where the next batter stands) must be
+        // unbroken. Called after RecycleRunnerAsBatter so the remaining
+        // runners' forced state matches reality. RegisterBatterAsRunner does
+        // its own rebuild on the next walk/fair-hit, so this only has to
+        // bridge the window between recycle and that next event.
+        private static void RecomputeForcedRunners()
+        {
+            ulong? base1Id = null, base2Id = null, base3Id = null;
+            foreach (var kvp in runnerLastBase)
+            {
+                if (!liveRunners.Contains(kvp.Key)) continue;
+                switch (kvp.Value)
+                {
+                    case 1: base1Id = kvp.Key; break;
+                    case 2: base2Id = kvp.Key; break;
+                    case 3: base3Id = kvp.Key; break;
+                }
+            }
+
+            forcedRunners.Clear();
+            if (base1Id.HasValue)
+                forcedRunners[base1Id.Value] = 2;
+            if (base1Id.HasValue && base2Id.HasValue)
+                forcedRunners[base2Id.Value] = 3;
+            if (base1Id.HasValue && base2Id.HasValue && base3Id.HasValue)
+                forcedRunners[base3Id.Value] = 0; // home
         }
 
         private static void RecordOut(ulong runnerId, string reason, bool transitionState = true)

@@ -20,14 +20,13 @@ namespace PuckBaseball
         // Message names live in Shared/DebugProtocol.cs so the client (DebugMenu)
         // and server (this handler) reference the same literal.
 
-        private static readonly BaseballPosition[] AllPositions = new[]
+        // HCBB-style: bots only fill the pitcher's mound and the three outfield
+        // spots. Infielders (Catcher, 1B, 2B, SS, 3B) are intentionally left
+        // unmanned — human players must claim them, otherwise plays through
+        // those bases have no defender.
+        private static readonly BaseballPosition[] BotFillablePositions = new[]
         {
             BaseballPosition.Pitcher,
-            BaseballPosition.Catcher,
-            BaseballPosition.FirstBase,
-            BaseballPosition.SecondBase,
-            BaseballPosition.Shortstop,
-            BaseballPosition.ThirdBase,
             BaseballPosition.LeftField,
             BaseballPosition.CenterField,
             BaseballPosition.RightField,
@@ -47,6 +46,7 @@ namespace PuckBaseball
                 "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
             EventManager.AddEventListener(
                 "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
+            GameStateManager.OnStateChanged += OnBaseballStateChanged;
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler initialized");
         }
@@ -63,6 +63,7 @@ namespace PuckBaseball
                     "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
                 EventManager.RemoveEventListener(
                     "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
+                GameStateManager.OnStateChanged -= OnBaseballStateChanged;
             }
             catch { }
 
@@ -111,11 +112,20 @@ namespace PuckBaseball
             }
         }
 
+        // Single flag for the entire bot-spawn pipeline (initial FaceOff
+        // auto-fill + per-PrePitch top-off). FillBots has a check-then-spawn
+        // gap per slot — without this guard, two concurrent invocations could
+        // both see an empty slot and double-spawn bots into it.
+        private static bool botFillInProgress = false;
+
         private static IEnumerator AutoFillBots()
         {
             if (CountRealPlayers() == 0)
                 yield break;
+            if (botFillInProgress)
+                yield break;
 
+            botFillInProgress = true;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-filling bot positions");
             PositionManager.ReconcileActivePlayerClaims();
             yield return instance.StartCoroutine(FillBots(ulong.MaxValue)); // ulong.MaxValue = no client response
@@ -123,6 +133,49 @@ namespace PuckBaseball
             BatterManager.ForceRefreshHalfInning();
             SpawnPointManager.TeleportFieldingTeamToSpawns();
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-fill complete, {fakePlayers.Count} bots active");
+            botFillInProgress = false;
+        }
+
+        // PrePitch top-off: respawn bots at any Pitcher/OF slot that's gone
+        // empty since the match started (real player evicted a bot and then
+        // left, disconnect during play, etc.). Bots are HCBB-only roles, so
+        // missing them is what causes "no pitcher / no outfielder half the
+        // time" between pitches.
+        private static void OnBaseballStateChanged(BaseballState prev, BaseballState next)
+        {
+            if (next != BaseballState.PrePitch) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            if (botFillInProgress) return;
+            if (CountRealPlayers() == 0) return;
+
+            // Skip during warmup — the warmup guard in BallManager etc. expects
+            // no bot churn there, and AutoFillBots already handles the first
+            // FaceOff after warmup ends.
+            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            if (gm != null && gm.GameState.Value.Phase == GamePhase.Warmup) return;
+
+            if (!AnyBotSlotMissing()) return;
+
+            instance?.StartCoroutine(TopOffBots());
+        }
+
+        private static bool AnyBotSlotMissing()
+        {
+            foreach (var team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
+                foreach (var pos in BotFillablePositions)
+                    if (!PositionManager.IsTeamPositionClaimed(team, pos))
+                        return true;
+            return false;
+        }
+
+        private static IEnumerator TopOffBots()
+        {
+            if (botFillInProgress) yield break;
+            botFillInProgress = true;
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: PrePitch top-off — filling missing bot slots");
+            PositionManager.ReconcileActivePlayerClaims();
+            yield return instance.StartCoroutine(FillBots(ulong.MaxValue));
+            botFillInProgress = false;
         }
 
         // ── Command dispatcher ────────────────────────────────────────────────
@@ -307,7 +360,7 @@ namespace PuckBaseball
 
             foreach (PlayerTeam team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
             {
-                foreach (var pos in AllPositions)
+                foreach (var pos in BotFillablePositions)
                 {
                     if (PositionManager.IsTeamPositionClaimed(team, pos))
                     {

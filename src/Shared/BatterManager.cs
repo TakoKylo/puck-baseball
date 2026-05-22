@@ -616,13 +616,44 @@ namespace PuckBaseball
             }
 
             // 2. All real players are on base — cycle through bot queue
-            if (botBatterQueue.Count == 0) return null;
-            for (int attempts = 0; attempts < botBatterQueue.Count; attempts++)
+            if (botBatterQueue.Count > 0)
             {
-                ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
-                botBatterIndex++;
-                if (!ServerHooks.IsLiveRunner(botId))
-                    return botId;
+                for (int attempts = 0; attempts < botBatterQueue.Count; attempts++)
+                {
+                    ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
+                    botBatterIndex++;
+                    if (!ServerHooks.IsLiveRunner(botId))
+                        return botId;
+                }
+            }
+
+            // 3. Lineup exhausted — every batter on this team is currently on base.
+            //    Recycle the next-in-order runner back to the box (HCBB-style) so
+            //    short rosters don't softlock with bases loaded. Their base claim
+            //    is dropped silently.
+            for (int i = 1; i <= lineup.Count; i++)
+            {
+                int slot = (index + i) % lineup.Count;
+                ulong id = lineup[slot];
+                if (ServerHooks.IsLiveRunner(id))
+                {
+                    SetIndex(team, slot);
+                    ServerHooks.RecycleRunnerAsBatter(id);
+                    return id;
+                }
+            }
+            if (botBatterQueue.Count > 0)
+            {
+                for (int attempts = 0; attempts < botBatterQueue.Count; attempts++)
+                {
+                    ulong botId = botBatterQueue[botBatterIndex % botBatterQueue.Count];
+                    botBatterIndex++;
+                    if (ServerHooks.IsLiveRunner(botId))
+                    {
+                        ServerHooks.RecycleRunnerAsBatter(botId);
+                        return botId;
+                    }
+                }
             }
 
             return null;

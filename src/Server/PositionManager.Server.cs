@@ -38,6 +38,22 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: registered server claim handler");
         }
 
+        // Disconnect cleanup: when any player is removed, reconcile so the
+        // stale claim doesn't permanently block other players from picking
+        // that position. ReconcileActivePlayerClaims already scans the live
+        // PlayerManager roster and prunes claims for anyone no longer
+        // present, so we don't need to parse the event payload — we just
+        // need a trigger that fires on player removal.
+        static partial void HandlePlayerRemoved(Dictionary<string, object> message)
+        {
+            if (!NetworkManager.Singleton.IsServer) return;
+            try { ReconcileActivePlayerClaims(); }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] PositionManager: error reconciling on player removal: {ex.Message}");
+            }
+        }
+
         static partial void HandlePlayerTeamChanged(Dictionary<string, object> message)
         {
             if (!NetworkManager.Singleton.IsServer) return;
