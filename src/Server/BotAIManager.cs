@@ -406,7 +406,15 @@ namespace PuckBaseball
                                && !isBatter && !isRunner;
 
                 bool shouldLock;
-                if (isRunner)        shouldLock = false;                        // always free
+                if (isRunner)
+                {
+                    // Wii Baseball has no stealing — runners are frozen between
+                    // pitches. Exception: forced runners (the walked batter and
+                    // any cascaded forced runners) need freedom during PrePitch
+                    // to walk to their forced base.
+                    bool isForcedRunner = BaseRunnerTracker.TryGetForcedBase(player.OwnerClientId, out _);
+                    shouldLock = !ballActive && !isForcedRunner;
+                }
                 else if (isBench)    shouldLock = true;                         // always frozen
                 else if (isBotBatter) shouldLock = true;                         // body locked, stick controlled by AI
                 else if (isBatter)   shouldLock = false;                         // human batter always free
