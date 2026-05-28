@@ -518,11 +518,11 @@ namespace PuckBaseball
         }
     }
 
-    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_CreateVote))]
+    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_AddVote))]
     public static class VoteManagerFakePlayerPatch
     {
         [HarmonyPrefix]
-        public static void IgnoreFakePlayersInVoteThreshold(ref int votesNeeded)
+        public static void IgnoreFakePlayersInVoteThreshold(ref int requiredVotes)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -533,10 +533,10 @@ namespace PuckBaseball
                 .Count(player => player != null && !BotIdentity.IsFakeClientId(player.OwnerClientId));
 
             int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
-            if (votesNeeded != adjustedVotesNeeded)
+            if (requiredVotes != adjustedVotesNeeded)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {votesNeeded} -> {adjustedVotesNeeded} (ignoring bots)");
-                votesNeeded = adjustedVotesNeeded;
+                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {requiredVotes} -> {adjustedVotesNeeded} (ignoring bots)");
+                requiredVotes = adjustedVotesNeeded;
             }
         }
     }

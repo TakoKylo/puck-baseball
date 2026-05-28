@@ -13,7 +13,7 @@ References:
 
 ## Required Checks
 
-Run the regression harness before handoff:
+Run the regression harness before handoff. **The default now runs a full build and deploys the DLL to both `Puck\Plugins\puck-baseball\` and the dedicated server.** Don't claim a change is done unless this has been run.
 
 ```powershell
 .\tools\regression_check.ps1
@@ -22,10 +22,36 @@ Run the regression harness before handoff:
 Options:
 
 ```powershell
-.\tools\regression_check.ps1 -SkipBuild
-.\tools\regression_check.ps1 -ScanLogs
-.\tools\regression_check.ps1 -DeployBuild
+.\tools\regression_check.ps1 -CompileOnly                # fast iteration — DOES NOT deploy
+.\tools\regression_check.ps1 -SkipBuild                  # checks only, skip dotnet entirely
+.\tools\regression_check.ps1 -ScanLogs                   # also tail client + server logs
+.\tools\regression_check.ps1 -DeployRemote                             # iteration loop: push to the Linux test server + restart it
+.\tools\regression_check.ps1 -PublishWorkshop                          # release loop: ship to Steam Workshop
 ```
+
+**Two distinct loops:**
+
+- **Iteration (95% of dev time)**: `-DeployRemote` builds locally + pushes the bundled DLL straight to the remote test server via scp/ssh and restarts `puck@server1`. Bypasses Steam entirely — bits land in seconds.
+- **Release (occasional)**: `-PublishWorkshop` uploads the local content folder to the Workshop item. Subscribers pick it up on Steam's schedule.
+
+The deployed DLL is bundled — one DLL for client + server, server-only methods runtime-guard on `IsServer`, client-only UI is inert on the dedicated server.
+
+All settings resolve from environment variables (so they stay out of shell history). Set once persistently via `[Environment]::SetEnvironmentVariable(...)`:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `STEAM_LOGIN` | Steam account username (required for `-PublishWorkshop`) | — |
+| `STEAMCMD` | Path to `steamcmd.exe` | `C:\steamcmd\steamcmd.exe` |
+| `WORKSHOP_VDF` | Path to the workshop `.vdf` | `workshop\puck-baseball.vdf` |
+| `PUCK_REMOTE_HOST` | `user@host` for the Linux dev server (required for `-DeployRemote`) | — |
+| `PUCK_REMOTE_PATH` | Absolute plugin dir on the Linux server | `/srv/puck/server1/Plugins/puck-baseball/` |
+| `PUCK_REMOTE_PASSWORD` | Password for non-interactive deploys (uses PuTTY's `pscp`/`plink`) | unset → falls back to OpenSSH + one prompt |
+
+CLI flags (`-SteamLogin`, `-SteamCmd`, `-WorkshopVdf`, `-RemoteHost`, `-RemotePath`) override env vars.
+
+`-DeployRemote` with `PUCK_REMOTE_PASSWORD` set requires PuTTY (`pscp.exe`/`plink.exe` on PATH — `winget install -e --id=PuTTY.PuTTY`). First time only: run `plink.exe -pw <pw> <host> exit` once to cache the host key. Without `PUCK_REMOTE_PASSWORD`, the script falls back to OpenSSH and prompts once per deploy.
+
+`-DeployBuild` is kept as a silent alias for the default in case old commands or muscle memory still use it.
 
 Run the dedicated-server smoke test when runtime server behavior changed:
 
@@ -33,15 +59,52 @@ Run the dedicated-server smoke test when runtime server behavior changed:
 .\tools\autonomous_smoke.ps1
 ```
 
-Default is compile-only and does not deploy into Puck. Deploy manually only when needed:
+Per-config builds (manual, rarely needed):
 
 ```powershell
-dotnet build puck-baseball.csproj --verbosity quiet
 dotnet build puck-baseball.csproj -c Client --verbosity quiet
 dotnet build puck-baseball.csproj -c Server --verbosity quiet
 ```
 
 Do not modify `puck-baseball.csproj` unless explicitly asked.
+
+## Remote VPS (puck-server)
+
+Host: `root@216.128.157.212` — credentials in `PUCK_REMOTE_HOST` / `PUCK_REMOTE_PASSWORD` env vars.
+
+**Deploy mod** (normal dev loop):
+```powershell
+.\tools\regression_check.ps1 -DeployRemote
+```
+
+**Check service status:**
+```powershell
+plink.exe -pw $env:PUCK_REMOTE_PASSWORD -batch root@216.128.157.212 "systemctl status puck@server1 --no-pager"
+```
+
+**Tail live server logs:**
+```powershell
+plink.exe -pw $env:PUCK_REMOTE_PASSWORD -batch root@216.128.157.212 "journalctl -u puck@server1 -f --no-pager"
+```
+
+**Restart server:**
+```powershell
+plink.exe -pw $env:PUCK_REMOTE_PASSWORD -batch root@216.128.157.212 "systemctl restart puck@server1"
+```
+
+**Update Puck Dedicated Server binary** (when the game updates and the VPS binary is behind):
+```powershell
+plink.exe -pw $env:PUCK_REMOTE_PASSWORD -batch root@216.128.157.212 "systemctl stop puck@server1 && steamcmd +force_install_dir /srv/puck/server1 +login anonymous +app_update 3481440 validate +quit"
+```
+Then redeploy the mod with `-DeployRemote`. Check the server buildid via:
+```powershell
+plink.exe -pw $env:PUCK_REMOTE_PASSWORD -batch root@216.128.157.212 "grep buildid /srv/puck/server1/steamapps/appmanifest_3481440.acf"
+```
+
+**When the Puck game updates** — decompile the new client binary, put it in `Puck_B<build>/`, update our code for any API breaks, then update the VPS binary with the command above before deploying.
+
+Plugin dir on VPS: `/srv/puck/server1/Plugins/puck-baseball/`
+Server logs on VPS: `journalctl -u puck@server1`
 
 ## Logs
 
@@ -83,4 +146,4 @@ New files must follow this convention: anything in `src/Server/` opens with `#if
 - Strike three uses `batterout`; normal outs use `youreout/out`.
 - Bot batter must use `StickRaycastOriginAngleInput`, not kinematic blade `MovePosition`.
 - Human fielders keep stick control when unlocked.
-- Run `.\tools\regression_check.ps1` before final response on code changes.
+- Run `.\tools\regression_check.ps1` (no flag — deploy is the default) before final response on code changes. Past failures came from running compile-only and assuming the DLL had been deployed.

@@ -1,10 +1,42 @@
 param(
     [switch]$SkipBuild,
-    [switch]$DeployBuild,
+    [switch]$CompileOnly,
+    [switch]$DeployBuild,      # silent alias for backwards compatibility; default now deploys
+    [switch]$PublishWorkshop,
+    [switch]$DeployRemote,
     [switch]$ScanLogs,
+    [string]$SteamCmd = "",
+    [string]$SteamLogin = "",
+    [string]$WorkshopVdf = "",
+    [string]$RemoteHost = "",
+    [string]$RemotePath = "",
     [string]$ClientLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck\Logs\Puck.log",
     [string]$ServerLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Logs\Puck.log"
 )
+
+# Default = deploy. -CompileOnly opts into the fast path. -DeployBuild kept as a
+# silent alias so old muscle memory still works.
+$DoDeploy = -not $CompileOnly
+
+# Workshop publish settings resolve from CLI params first, then environment
+# variables. Keeps Steam credentials out of shell history and lets a user set
+# them once per shell (or persistently via [Environment]::SetEnvironmentVariable).
+#   STEAM_LOGIN     — Steam account username (required for -PublishWorkshop)
+#   STEAMCMD        — full path to steamcmd.exe (defaults to C:\steamcmd\steamcmd.exe)
+#   WORKSHOP_VDF    — path to the .vdf (defaults to workshop\puck-baseball.vdf)
+if ([string]::IsNullOrWhiteSpace($SteamLogin)  -and $env:STEAM_LOGIN)  { $SteamLogin  = $env:STEAM_LOGIN }
+if ([string]::IsNullOrWhiteSpace($SteamCmd)    -and $env:STEAMCMD)     { $SteamCmd    = $env:STEAMCMD }
+if ([string]::IsNullOrWhiteSpace($SteamCmd))                            { $SteamCmd    = "C:\steamcmd\steamcmd.exe" }
+if ([string]::IsNullOrWhiteSpace($WorkshopVdf) -and $env:WORKSHOP_VDF) { $WorkshopVdf = $env:WORKSHOP_VDF }
+
+# Remote deploy settings - same precedence pattern.
+#   PUCK_REMOTE_HOST     - user@host for scp/ssh (no default; required if -DeployRemote)
+#   PUCK_REMOTE_PATH     - absolute plugin directory on the remote box
+#   PUCK_REMOTE_PASSWORD - password for non-interactive deploys via PuTTY's pscp/plink
+if ([string]::IsNullOrWhiteSpace($RemoteHost) -and $env:PUCK_REMOTE_HOST) { $RemoteHost = $env:PUCK_REMOTE_HOST }
+if ([string]::IsNullOrWhiteSpace($RemotePath) -and $env:PUCK_REMOTE_PATH) { $RemotePath = $env:PUCK_REMOTE_PATH }
+if ([string]::IsNullOrWhiteSpace($RemotePath))                            { $RemotePath = "/srv/puck/server1/Plugins/puck-baseball/" }
+$RemotePassword = $env:PUCK_REMOTE_PASSWORD
 
 $ErrorActionPreference = "Stop"
 
@@ -296,19 +328,21 @@ if (!$SkipBuild) {
     Write-Host "`nBuild gate" -ForegroundColor Cyan
     Push-Location $Root
     try {
-        if ($DeployBuild) {
+        if ($DoDeploy) {
+            # Full build → fires CopyToPlugins (AfterTargets="Build") → DLL ships
+            # to both Puck\Plugins\puck-baseball\ and the dedicated server.
             & dotnet build puck-baseball.csproj --verbosity quiet
         } else {
             & dotnet msbuild puck-baseball.csproj "/t:ResolveReferences;CoreCompile" /p:Configuration=Debug /verbosity:quiet
         }
         if ($LASTEXITCODE -eq 0) {
-            if ($DeployBuild) {
-                Pass "dotnet build"
+            if ($DoDeploy) {
+                Pass "dotnet build + deploy"
             } else {
-                Pass "compile-only build"
+                Pass "compile-only build (DLL not deployed)"
             }
         } else {
-            if ($DeployBuild) {
+            if ($DoDeploy) {
                 Fail "dotnet build" "exit code $LASTEXITCODE"
             } else {
                 Fail "compile-only build" "exit code $LASTEXITCODE"
@@ -319,6 +353,90 @@ if (!$SkipBuild) {
     }
 } else {
     Warn "dotnet build" "skipped by -SkipBuild"
+}
+
+if ($DeployRemote -and $Failures.Count -eq 0) {
+    Write-Host "`nRemote deploy" -ForegroundColor Cyan
+
+    $hasPassword = -not [string]::IsNullOrWhiteSpace($RemotePassword)
+    $localDir = "C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Plugins\puck-baseball"
+    $dll = Join-Path $localDir "puck-baseball.dll"
+    $soundsDir = Join-Path $localDir "sounds"
+
+    if ($SkipBuild) {
+        Fail "remote deploy" "-DeployRemote cannot run with -SkipBuild"
+    } elseif ($CompileOnly) {
+        Fail "remote deploy" "-DeployRemote needs the deploying build; drop -CompileOnly"
+    } elseif ([string]::IsNullOrWhiteSpace($RemoteHost)) {
+        Fail "remote deploy" "PUCK_REMOTE_HOST not set (e.g. root@1.2.3.4)"
+    } elseif (-not (Test-Path -LiteralPath $dll)) {
+        Fail "remote deploy" "bundled DLL not at expected path: $dll (did the default build run?)"
+    } elseif ($hasPassword -and -not (Get-Command pscp.exe -ErrorAction SilentlyContinue)) {
+        Fail "remote deploy" "pscp.exe not found (install PuTTY: winget install -e --id=PuTTY.PuTTY)"
+    } elseif ($hasPassword -and -not (Get-Command plink.exe -ErrorAction SilentlyContinue)) {
+        Fail "remote deploy" "plink.exe not found (install PuTTY: winget install -e --id=PuTTY.PuTTY)"
+    } elseif (-not $hasPassword -and -not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
+        Fail "remote deploy" "ssh.exe not found and PUCK_REMOTE_PASSWORD unset (install OpenSSH or set the password)"
+    } else {
+        if (-not $RemotePath.EndsWith("/")) { $RemotePath = "$RemotePath/" }
+        Push-Location $localDir
+        try {
+            if ($hasPassword) {
+                # Non-interactive path via PuTTY tools. Two ops, both silent.
+                Write-Host "Deploying to ${RemoteHost}:$RemotePath via pscp/plink..." -ForegroundColor DarkGray
+
+                # Ensure remote dir exists.
+                & plink.exe -ssh -pw $RemotePassword -batch $RemoteHost "mkdir -p '$RemotePath'"
+                $mkdirExit = $LASTEXITCODE
+
+                if ($mkdirExit -ne 0) {
+                    Fail "remote deploy" "plink mkdir failed (exit $mkdirExit) - first time? Run: plink -pw PASS $RemoteHost exit  to cache host key"
+                } else {
+                    $pscpArgs = @("-pw", $RemotePassword, "-batch", "-r", "puck-baseball.dll")
+                    if (Test-Path -LiteralPath $soundsDir) { $pscpArgs += "sounds" }
+                    Get-ChildItem -LiteralPath $localDir -Filter "*.bundle" -ErrorAction SilentlyContinue |
+                        ForEach-Object { $pscpArgs += $_.Name }
+                    $pscpArgs += "${RemoteHost}:$RemotePath"
+
+                    & pscp.exe @pscpArgs
+                    $pscpExit = $LASTEXITCODE
+
+                    if ($pscpExit -ne 0) {
+                        Fail "remote deploy" "pscp upload failed (exit $pscpExit)"
+                    } else {
+                        & plink.exe -ssh -pw $RemotePassword -batch $RemoteHost "systemctl restart puck@server1"
+                        $restartExit = $LASTEXITCODE
+                        if ($restartExit -ne 0) {
+                            Fail "remote deploy" "systemctl restart failed (exit $restartExit)"
+                        } else {
+                            Pass "remote deploy + restart (${RemoteHost}:$RemotePath)"
+                        }
+                    }
+                }
+            } else {
+                # Fallback OpenSSH path - one password prompt per deploy.
+                if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
+                    Fail "remote deploy" "tar.exe not found on PATH (built into Windows 10+)"
+                } else {
+                    $tarArgs = @("-cf", "-", "puck-baseball.dll")
+                    if (Test-Path -LiteralPath $soundsDir) { $tarArgs += "sounds" }
+                    Get-ChildItem -LiteralPath $localDir -Filter "*.bundle" -ErrorAction SilentlyContinue |
+                        ForEach-Object { $tarArgs += $_.Name }
+                    $remoteCmd = "set -e; mkdir -p '$RemotePath'; tar -xf - -C '$RemotePath'; systemctl restart puck@server1"
+                    Write-Host "Deploying to ${RemoteHost}:$RemotePath (one password prompt)..." -ForegroundColor DarkGray
+                    & tar.exe @tarArgs | & ssh.exe $RemoteHost $remoteCmd
+                    $deployExit = $LASTEXITCODE
+                    if ($deployExit -ne 0) {
+                        Fail "remote deploy" "tar|ssh pipeline failed (exit $deployExit)"
+                    } else {
+                        Pass "remote deploy + restart (${RemoteHost}:$RemotePath)"
+                    }
+                }
+            }
+        } finally {
+            Pop-Location
+        }
+    }
 }
 
 Write-Host "`nSummary" -ForegroundColor Cyan
@@ -339,6 +457,69 @@ if ($Failures.Count -gt 0) {
         Write-Host "  - $failure" -ForegroundColor Red
     }
     exit 1
+}
+
+if ($PublishWorkshop) {
+    Write-Host "`nWorkshop publish" -ForegroundColor Cyan
+
+    if (-not $DoDeploy) {
+        Write-Host "[ABORT] -PublishWorkshop requires a fresh deploy. Re-run without -CompileOnly." -ForegroundColor Red
+        exit 1
+    }
+    if ($SkipBuild) {
+        Write-Host "[ABORT] -PublishWorkshop refuses to publish without a build. Drop -SkipBuild." -ForegroundColor Red
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $SteamCmd)) {
+        Write-Host "[ABORT] steamcmd not found at: $SteamCmd" -ForegroundColor Red
+        Write-Host "        Set `$env:STEAMCMD, pass -SteamCmd <path>, or install to C:\steamcmd\steamcmd.exe" -ForegroundColor Red
+        exit 1
+    }
+    if ([string]::IsNullOrWhiteSpace($SteamLogin)) {
+        Write-Host "[ABORT] -PublishWorkshop requires a Steam username." -ForegroundColor Red
+        Write-Host "        Set it via environment variable (preferred):" -ForegroundColor DarkYellow
+        Write-Host "          `$env:STEAM_LOGIN = '<your-steam-username>'" -ForegroundColor DarkYellow
+        Write-Host "        Or pass it inline: -SteamLogin <your-steam-username>" -ForegroundColor DarkYellow
+        Write-Host "        Anonymous login cannot upload to Workshop. If this is your first" -ForegroundColor DarkYellow
+        Write-Host "        publish, log in once interactively to cache credentials:" -ForegroundColor DarkYellow
+        Write-Host "          `"$SteamCmd`" +login <username>" -ForegroundColor DarkYellow
+        exit 1
+    }
+
+    if ([string]::IsNullOrWhiteSpace($WorkshopVdf)) {
+        $WorkshopVdf = Join-Path $Root "workshop\puck-baseball.vdf"
+    }
+    if (-not (Test-Path -LiteralPath $WorkshopVdf)) {
+        Write-Host "[ABORT] workshop .vdf not found at: $WorkshopVdf" -ForegroundColor Red
+        exit 1
+    }
+    $WorkshopVdf = (Resolve-Path -LiteralPath $WorkshopVdf).Path
+
+    Write-Host ""
+    Write-Host "About to publish to Steam Workshop:" -ForegroundColor Yellow
+    Write-Host "  vdf:      $WorkshopVdf" -ForegroundColor Yellow
+    Write-Host "  steamcmd: $SteamCmd" -ForegroundColor Yellow
+    Write-Host "  login:    $SteamLogin (must have a cached Steam Guard session)" -ForegroundColor Yellow
+    Write-Host ""
+    $reply = Read-Host "Proceed with Workshop upload? (type 'yes' to confirm)"
+    if ($reply -ne "yes") {
+        Write-Host "[ABORT] publish cancelled (response: '$reply')" -ForegroundColor Yellow
+        exit 1
+    }
+
+    Write-Host "`nInvoking steamcmd..." -ForegroundColor Cyan
+    & $SteamCmd +login $SteamLogin +workshop_build_item $WorkshopVdf +quit
+    $publishExit = $LASTEXITCODE
+    if ($publishExit -eq 0) {
+        Write-Host "`n[PASS] workshop_build_item succeeded" -ForegroundColor Green
+    } else {
+        Write-Host "`n[FAIL] steamcmd exit code $publishExit" -ForegroundColor Red
+        Write-Host "       If this is your first publish, run once interactively to cache" -ForegroundColor DarkYellow
+        Write-Host "       credentials (Steam Guard will prompt):" -ForegroundColor DarkYellow
+        Write-Host "         `"$SteamCmd`" +login $SteamLogin" -ForegroundColor DarkYellow
+        Write-Host "       then re-run -PublishWorkshop." -ForegroundColor DarkYellow
+        exit $publishExit
+    }
 }
 
 exit 0
