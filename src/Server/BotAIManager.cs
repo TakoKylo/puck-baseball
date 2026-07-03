@@ -427,7 +427,18 @@ namespace PuckBaseball
 
                 bool keepStickFree = isBatter
                                   || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId));
+
+                // PlaySequence drives body+stick as kinematic via MovePosition/MoveRotation.
+                // SetPlayerLocked unconditionally clears isKinematic before freeze/unfreeze,
+                // which causes the pitcher to drop under physics every 0.1s, breaking playback.
+                if (PitchRecorder.IsPlaying && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId)
+                    continue;
+
                 SetPlayerLocked(player, shouldLock, keepStickFree);
+                // Runners standing on base should only be position-locked, not rotation-locked.
+                // Override the FreezeAll constraint from Server_Freeze to FreezePosition only.
+                if (isRunner && shouldLock && player.PlayerBody?.Rigidbody != null)
+                    player.PlayerBody.Rigidbody.constraints = RigidbodyConstraints.FreezePosition;
                 if (isProtectedPitcher)
                     ZeroPlayerMotion(player);
             }

@@ -295,6 +295,7 @@ namespace PuckBaseball
                 if (settledTimer >= SETTLED_REQUIRED)
                 {
                     settledTimer = 0f;
+                    SnapNonForcedRunnersToBase();
                     Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: all runners settled, ending play");
                     GameStateManager.TransitionTo(BaseballState.PlayDead);
                     FlushPendingBatterResult();

@@ -626,7 +626,12 @@ namespace PuckBaseball
         private static void LoadSequences()
         {
             sequences.Clear();
-            if (!Directory.Exists(RecordingsDir)) return;
+            Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder: recordings dir = {RecordingsDir}");
+            if (!Directory.Exists(RecordingsDir))
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] PitchRecorder: recordings dir not found, no sequences loaded");
+                return;
+            }
 
             foreach (var file in Directory.GetFiles(RecordingsDir, "pitch_*.json").OrderBy(f => f))
             {

@@ -10,6 +10,7 @@ param(
     [string]$WorkshopVdf = "",
     [string]$RemoteHost = "",
     [string]$RemotePath = "",
+    [string]$RemoteRecordingsPath = "",
     [string]$ClientLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck\Logs\Puck.log",
     [string]$ServerLog = "C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Logs\Puck.log"
 )
@@ -33,10 +34,16 @@ if ([string]::IsNullOrWhiteSpace($WorkshopVdf) -and $env:WORKSHOP_VDF) { $Worksh
 #   PUCK_REMOTE_HOST     - user@host for scp/ssh (no default; required if -DeployRemote)
 #   PUCK_REMOTE_PATH     - absolute plugin directory on the remote box
 #   PUCK_REMOTE_PASSWORD - password for non-interactive deploys via PuTTY's pscp/plink
-if ([string]::IsNullOrWhiteSpace($RemoteHost) -and $env:PUCK_REMOTE_HOST) { $RemoteHost = $env:PUCK_REMOTE_HOST }
-if ([string]::IsNullOrWhiteSpace($RemotePath) -and $env:PUCK_REMOTE_PATH) { $RemotePath = $env:PUCK_REMOTE_PATH }
-if ([string]::IsNullOrWhiteSpace($RemotePath))                            { $RemotePath = "/srv/puck/server1/Plugins/puck-baseball/" }
+if ([string]::IsNullOrWhiteSpace($RemoteHost) -and $env:PUCK_REMOTE_HOST)              { $RemoteHost          = $env:PUCK_REMOTE_HOST }
+if ([string]::IsNullOrWhiteSpace($RemotePath) -and $env:PUCK_REMOTE_PATH)              { $RemotePath          = $env:PUCK_REMOTE_PATH }
+if ([string]::IsNullOrWhiteSpace($RemotePath))                                         { $RemotePath          = "/srv/puck/server1/Plugins/puck-baseball/" }
+if ([string]::IsNullOrWhiteSpace($RemoteRecordingsPath) -and $env:PUCK_REMOTE_RECORDINGS_PATH) { $RemoteRecordingsPath = $env:PUCK_REMOTE_RECORDINGS_PATH }
+if ([string]::IsNullOrWhiteSpace($RemoteRecordingsPath))                               { $RemoteRecordingsPath = "/home/puck/.config/unity3d/NS7/Puck/pitch_recordings/" }
 $RemotePassword = $env:PUCK_REMOTE_PASSWORD
+
+# Local pitch recordings (produced by the in-game recorder)
+$LocalLow = Join-Path (Split-Path ([Environment]::GetFolderPath("LocalApplicationData"))) "LocalLow"
+$LocalRecordingsDir = Join-Path $LocalLow "NS7\Puck\pitch_recordings"
 
 $ErrorActionPreference = "Stop"
 
@@ -404,6 +411,17 @@ if ($DeployRemote -and $Failures.Count -eq 0) {
                     if ($pscpExit -ne 0) {
                         Fail "remote deploy" "pscp upload failed (exit $pscpExit)"
                     } else {
+                        # Deploy pitch recordings if present locally
+                        if (Test-Path -LiteralPath $LocalRecordingsDir) {
+                            & plink.exe -ssh -pw $RemotePassword -batch $RemoteHost "mkdir -p '$RemoteRecordingsPath'"
+                            & pscp.exe -pw $RemotePassword -batch -r "${LocalRecordingsDir}\*" "${RemoteHost}:$RemoteRecordingsPath"
+                            if ($LASTEXITCODE -eq 0) {
+                                Write-Host "  Pitch recordings deployed to $RemoteRecordingsPath" -ForegroundColor DarkGray
+                            } else {
+                                Write-Host "  Warning: pitch recordings upload failed (non-fatal)" -ForegroundColor Yellow
+                            }
+                        }
+
                         & plink.exe -ssh -pw $RemotePassword -batch $RemoteHost "systemctl restart puck@server1"
                         $restartExit = $LASTEXITCODE
                         if ($restartExit -ne 0) {
@@ -429,6 +447,16 @@ if ($DeployRemote -and $Failures.Count -eq 0) {
                     if ($deployExit -ne 0) {
                         Fail "remote deploy" "tar|ssh pipeline failed (exit $deployExit)"
                     } else {
+                        # Deploy pitch recordings if present locally (separate scp, may prompt again)
+                        if (Test-Path -LiteralPath $LocalRecordingsDir) {
+                            & ssh.exe $RemoteHost "mkdir -p '$RemoteRecordingsPath'"
+                            & scp.exe -r "${LocalRecordingsDir}\*" "${RemoteHost}:$RemoteRecordingsPath" 2>$null
+                            if ($LASTEXITCODE -eq 0) {
+                                Write-Host "  Pitch recordings deployed to $RemoteRecordingsPath" -ForegroundColor DarkGray
+                            } else {
+                                Write-Host "  Warning: pitch recordings upload failed (non-fatal)" -ForegroundColor Yellow
+                            }
+                        }
                         Pass "remote deploy + restart (${RemoteHost}:$RemotePath)"
                     }
                 }

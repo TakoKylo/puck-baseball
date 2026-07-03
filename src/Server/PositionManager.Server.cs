@@ -333,8 +333,23 @@ namespace PuckBaseball
 
             if (claims.TryGetValue(requestedPos, out ulong ownerId) && ownerId != senderClientId)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {senderClientId}");
-                return;
+                if (!BotIdentity.IsFakeClientId(ownerId))
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} claimed by human {ownerId}, rejecting {senderClientId}");
+                    return;
+                }
+
+                // Human displacing a bot — relocate the bot to the next unclaimed position
+                Player botPlayer = playerManager.GetPlayerByClientId(ownerId);
+                ClearPlayerClaimAcrossTeams(ownerId);
+
+                BaseballPosition newBotPos = FindFirstUnclaimedBaseballPosition(team);
+                if (newBotPos != BaseballPosition.None && botPlayer != null)
+                {
+                    ForceSetPosition(ownerId, team, newBotPos);
+                    TransitionPlayerToPlay(botPlayer, team, newBotPos);
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: displaced bot {ownerId} from {requestedPos} to {newBotPos}");
+                }
             }
 
             ClearPlayerClaim(senderClientId, team);
