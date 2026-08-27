@@ -1025,7 +1025,7 @@ namespace PuckBaseball
 
             stick.Rigidbody.isKinematic = false;
             stick.Rigidbody.constraints = RigidbodyConstraints.None;
-            stick.Teleport(stickPos, stickRot);
+            stick.Server_Teleport(stickPos, stickRot);
             stick.Rigidbody.isKinematic = state.WasKinematic;
             stick.Rigidbody.constraints = state.Constraints;
             stick.Server_Unfreeze();

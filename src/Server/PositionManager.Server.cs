@@ -352,21 +352,39 @@ namespace PuckBaseball
             // take over. A real-player conflict is rejected with a chat hint.
             if (claims.TryGetValue(requestedPos, out ulong ownerId) && ownerId != senderClientId)
             {
-                if (BotIdentity.IsFakeClientId(ownerId))
-                {
-                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: bot id:{ownerId} yields {requestedPos} on {team} to {player.Username.Value}");
-                    // EvictBot calls ClearPlayerClaimAcrossTeams which removes the
-                    // bot's entry from this same teamClaims dictionary, so the
-                    // claims reference below sees the post-eviction state.
-                    DebugCommandHandler.EvictBot(ownerId);
-                }
-                else
+                if (!BotIdentity.IsFakeClientId(ownerId))
                 {
                     var occupant = playerManager.GetPlayerByClientId(ownerId);
                     string occupantName = occupant?.Username.Value.ToString() ?? $"id:{ownerId}";
                     Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {senderClientId}");
                     GameChat.Send($"[POS] {requestedPos} on {team} is taken by {occupantName}");
                     return;
+                }
+
+                // Human displacing a bot. Relocate rather than despawn, but only
+                // into another HCBB-legal bot slot — the generic unclaimed search
+                // would park the bot at catcher or an infield spot, which that
+                // scheme leaves unmanned on purpose.
+                Player botPlayer = playerManager.GetPlayerByClientId(ownerId);
+
+                // Search before clearing the bot's claim: clearing first frees
+                // requestedPos and the search would hand it straight back.
+                BaseballPosition newBotPos = DebugCommandHandler.FindFirstUnclaimedBotPosition(team);
+
+                if (newBotPos != BaseballPosition.None && botPlayer != null)
+                {
+                    ClearPlayerClaimAcrossTeams(ownerId);
+                    ForceSetPosition(ownerId, team, newBotPos);
+                    TransitionPlayerToPlay(botPlayer, team, newBotPos);
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: displaced bot {ownerId} from {requestedPos} to {newBotPos} on {team}");
+                }
+                else
+                {
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: bot id:{ownerId} yields {requestedPos} on {team} to {player.Username.Value} (no free bot slot)");
+                    // EvictBot calls ClearPlayerClaimAcrossTeams which removes the
+                    // bot's entry from this same teamClaims dictionary, so the
+                    // claims reference below sees the post-eviction state.
+                    DebugCommandHandler.EvictBot(ownerId);
                 }
             }
 

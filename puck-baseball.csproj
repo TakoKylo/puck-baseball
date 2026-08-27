@@ -24,6 +24,8 @@
 
   <ItemGroup>
     <Compile Remove="Puck\**\*.cs" />
+    <Compile Remove="Puck_B323\**\*.cs" />
+    <Compile Remove="Puck_B897\**\*.cs" />
 
     <PuckManagedLibs Include="$(PuckManagedDir)\*.dll"
                      Exclude="$(PuckManagedDir)\System*.dll" />

@@ -4,7 +4,9 @@ obj/
 .vs/
 build-errors.log
 Puck/
+Puck_B*/
 Puck.sln
+workshop/
 
 # Blender
 blender/

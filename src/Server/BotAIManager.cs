@@ -406,7 +406,15 @@ namespace PuckBaseball
                                && !isBatter && !isRunner;
 
                 bool shouldLock;
-                if (isRunner)        shouldLock = false;                        // always free
+                if (isRunner)
+                {
+                    // Wii Baseball has no stealing — runners are frozen between
+                    // pitches. Exception: forced runners (the walked batter and
+                    // any cascaded forced runners) need freedom during PrePitch
+                    // to walk to their forced base.
+                    bool isForcedRunner = BaseRunnerTracker.TryGetForcedBase(player.OwnerClientId, out _);
+                    shouldLock = !ballActive && !isForcedRunner;
+                }
                 else if (isBench)    shouldLock = true;                         // always frozen
                 else if (isBotBatter) shouldLock = true;                         // body locked, stick controlled by AI
                 else if (isBatter)   shouldLock = false;                         // human batter always free
@@ -419,7 +427,18 @@ namespace PuckBaseball
 
                 bool keepStickFree = isBatter
                                   || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId));
+
+                // PlaySequence drives body+stick as kinematic via MovePosition/MoveRotation.
+                // SetPlayerLocked unconditionally clears isKinematic before freeze/unfreeze,
+                // which causes the pitcher to drop under physics every 0.1s, breaking playback.
+                if (PitchRecorder.IsPlaying && player.OwnerClientId == PitchRecorder.PlaybackPitcherClientId)
+                    continue;
+
                 SetPlayerLocked(player, shouldLock, keepStickFree);
+                // Runners standing on base should only be position-locked, not rotation-locked.
+                // Override the FreezeAll constraint from Server_Freeze to FreezePosition only.
+                if (isRunner && shouldLock && player.PlayerBody?.Rigidbody != null)
+                    player.PlayerBody.Rigidbody.constraints = RigidbodyConstraints.FreezePosition;
                 if (isProtectedPitcher)
                     ZeroPlayerMotion(player);
             }

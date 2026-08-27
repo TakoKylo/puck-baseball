@@ -41,6 +41,11 @@ namespace PuckBaseball
         private float settledTimer  = 0f;
         private const float CHECK_INTERVAL   = 0.1f;
         private const float SETTLED_REQUIRED = 1.5f; // seconds all runners must be on bases to end play
+        // When a runner-out and a batter-advance fire on the same play, the out
+        // announcer hits the serial channel and the hit announcer hits the SFX
+        // channel — without an offset they layer and sound terrible. ~1.2s lines
+        // up with typical "youreout" clip length so the hit lands cleanly after.
+        private const float HIT_AFTER_OUT_DELAY = 1.2f;
 
         // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -387,6 +392,7 @@ namespace PuckBaseball
                 if (settledTimer >= SETTLED_REQUIRED)
                 {
                     settledTimer = 0f;
+                    SnapNonForcedRunnersToBase();
                     Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: all runners settled, ending play");
                     GameStateManager.TransitionTo(BaseballState.PlayDead);
                     FlushPendingBatterResult();
@@ -489,31 +495,61 @@ namespace PuckBaseball
                 pendingBatterResultBase = baseIdx;
         }
 
-        private static void FlushPendingBatterResult()
+        private static void FlushPendingBatterResult(float audioDelaySeconds = 0f)
         {
             if (pendingBatterRunnerId == ulong.MaxValue) return;
 
             if (pendingBatterScored)
             {
-                BaseballResultSplash.Broadcast(BaseballResultSplashType.HomeRun);
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.HomeRun, audioDelaySeconds);
             }
             else
             {
                 switch (pendingBatterResultBase)
                 {
                     case 1:
-                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Single);
+                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Single, audioDelaySeconds);
                         break;
                     case 2:
-                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Double);
+                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Double, audioDelaySeconds);
                         break;
                     case 3:
-                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Triple);
+                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Triple, audioDelaySeconds);
                         break;
                 }
             }
 
             ClearPendingBatterResult();
+        }
+
+        // Snap any live, non-forced runner whose body is off their last-touched
+        // base back onto the bag when a play ends. Prevents mid-run runners from
+        // getting frozen between bases by the BotAIManager runner lock.
+        private static void SnapNonForcedRunnersToBase()
+        {
+            var pm = PlayerManager.Instance;
+            if (pm == null) return;
+
+            foreach (ulong id in liveRunners)
+            {
+                if (forcedRunners.ContainsKey(id)) continue;
+                var player = pm.GetPlayerByClientId(id);
+                if (player?.PlayerBody == null) continue;
+                if (!runnerLastBase.TryGetValue(id, out int baseIdx)) continue;
+
+                Vector3 basePos = Bases[baseIdx];
+                Vector3 current = player.PlayerBody.transform.position;
+                if (Vector3.Distance(current, basePos) <= BASE_RADIUS) continue;
+
+                // Preserve current Y so we don't fling the body through the ground.
+                player.PlayerBody.transform.position = new Vector3(basePos.x, current.y, basePos.z);
+                var rb = player.PlayerBody.Rigidbody;
+                if (rb != null)
+                {
+                    rb.linearVelocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
+            }
         }
 
         private static void ClearPendingBatterResult()
@@ -713,7 +749,7 @@ namespace PuckBaseball
 
             bool endsHalf = InningManager.Outs + 1 >= 3;
             if (endsHalf)
-                FlushPendingBatterResult();
+                FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
             InningManager.Server_AddOut();
 
             if (!endsHalf)
@@ -732,10 +768,16 @@ namespace PuckBaseball
                 }
                 catch { }
 
+                // Caller (EnforceTagUp) tallies several outs in one pass and
+                // drives the state change itself. Returning before the snap is
+                // required: snapping mid-loop would put runners the tag-up check
+                // hasn't reached yet back on their bags, so they'd read as
+                // tagged up and escape being doubled off.
                 if (!transitionState) return;
 
+                SnapNonForcedRunnersToBase();
                 GameStateManager.TransitionTo(BaseballState.PlayDead);
-                FlushPendingBatterResult();
+                FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
                 BallManager.Server_RespawnBall();
             }
             // If endsHalf, InningManager.AdvanceHalfInning → ClearBases benches remaining runners

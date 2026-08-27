@@ -725,6 +725,11 @@ namespace PuckBaseball
             {
                 var slot = slots[i];
                 if (slot == null) continue;
+                // Skip fake client-only GOs (no NetworkObject) — they position
+                // themselves via Spawns[] in CreateOutfieldPositions and must not
+                // consume an attackerIdx entry here, which would misalign all
+                // subsequent native Puck slots.
+                if (slot.GetComponent<NetworkObject>() == null) continue;
 
                 BaseballPosition target;
                 if (slot.Role == PlayerRole.Goalie)

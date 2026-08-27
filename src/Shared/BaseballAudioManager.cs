@@ -269,8 +269,10 @@ namespace PuckBaseball
 
         // Plays a random announcer call for the hit alongside the matching jingle on
         // top of each other. Both ride the sfx pipeline so they layer instead of
-        // serializing through the queued announcer channel.
-        public static void PlayHitResult(BaseballResultSplashType type)
+        // serializing through the queued announcer channel. The optional delay lets
+        // a caller push the whole pair past an in-flight announcer clip (e.g. after
+        // a runner-out on the same play).
+        public static void PlayHitResult(BaseballResultSplashType type, float delay = 0f)
         {
             string announcerGroup;
             string jingleGroup;
@@ -296,8 +298,8 @@ namespace PuckBaseball
                     return;
             }
 
-            PlaySfxGroupForEveryone(announcerGroup, HIT_ANNOUNCER_VOLUME);
-            PlaySfxGroupForEveryone(jingleGroup,    HIT_JINGLE_VOLUME);
+            PlaySfxGroupForEveryone(announcerGroup, HIT_ANNOUNCER_VOLUME, delay);
+            PlaySfxGroupForEveryone(jingleGroup,    HIT_JINGLE_VOLUME,    delay);
         }
 
         public static void PlayBatterOut(ulong? batterClientId)
@@ -711,24 +713,24 @@ namespace PuckBaseball
                 PlaySfxClipForEveryone(clipName, volume);
         }
 
-        private static void PlaySfxGroupForEveryone(string groupName, float volume = 1f)
+        private static void PlaySfxGroupForEveryone(string groupName, float volume = 1f, float delay = 0f)
         {
             string clipName = PickClip(groupName);
             if (clipName == null) return;
-            PlaySfxClipForEveryone(clipName, volume);
+            PlaySfxClipForEveryone(clipName, volume, delay);
         }
 
-        private static void PlaySfxClipForEveryone(string clipName, float volume)
+        private static void PlaySfxClipForEveryone(string clipName, float volume, float delay = 0f)
         {
             var nm = NetworkManager.Singleton;
             if (nm == null || nm.CustomMessagingManager == null || !nm.IsServer)
             {
-                PlaySfxLocal(clipName, volume);
+                ScheduleSfxLocal(clipName, volume, delay);
                 return;
             }
 
             foreach (ulong clientId in nm.ConnectedClientsIds)
-                PlaySfxClipForClient(clipName, clientId, volume);
+                PlaySfxClipForClient(clipName, clientId, volume, delay);
         }
 
         private static void PlaySfxClipForClient(string clipName, ulong clientId, float volume, float delay = 0f)

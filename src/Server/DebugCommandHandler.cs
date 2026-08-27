@@ -159,6 +159,18 @@ namespace PuckBaseball
             instance?.StartCoroutine(TopOffBots());
         }
 
+        // First HCBB-legal slot (pitcher + outfield) with no claim on it, or
+        // None if the bot roles are full. PositionManager uses this to relocate
+        // a bot a human just displaced — the generic unclaimed-position search
+        // would hand it an infield spot this scheme leaves unmanned on purpose.
+        public static BaseballPosition FindFirstUnclaimedBotPosition(PlayerTeam team)
+        {
+            foreach (var pos in BotFillablePositions)
+                if (!PositionManager.IsTeamPositionClaimed(team, pos))
+                    return pos;
+            return BaseballPosition.None;
+        }
+
         private static bool AnyBotSlotMissing()
         {
             foreach (var team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
@@ -619,11 +631,11 @@ namespace PuckBaseball
         }
     }
 
-    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_CreateVote))]
+    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_AddVote))]
     public static class VoteManagerFakePlayerPatch
     {
         [HarmonyPrefix]
-        public static void IgnoreFakePlayersInVoteThreshold(ref int votesNeeded)
+        public static void IgnoreFakePlayersInVoteThreshold(ref int requiredVotes)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -634,10 +646,10 @@ namespace PuckBaseball
                 .Count(player => player != null && !BotIdentity.IsFakeClientId(player.OwnerClientId));
 
             int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
-            if (votesNeeded != adjustedVotesNeeded)
+            if (requiredVotes != adjustedVotesNeeded)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {votesNeeded} -> {adjustedVotesNeeded} (ignoring bots)");
-                votesNeeded = adjustedVotesNeeded;
+                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {requiredVotes} -> {adjustedVotesNeeded} (ignoring bots)");
+                requiredVotes = adjustedVotesNeeded;
             }
         }
     }

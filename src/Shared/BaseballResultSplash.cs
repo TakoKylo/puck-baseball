@@ -33,6 +33,8 @@ namespace PuckBaseball
 
             EventManager.AddEventListener(
                 "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            EventManager.AddEventListener(
+                "Event_Everyone_OnLevelDespawned", OnLevelDespawned);
             initialized = true;
         }
 
@@ -44,6 +46,8 @@ namespace PuckBaseball
             {
                 EventManager.RemoveEventListener(
                     "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                EventManager.RemoveEventListener(
+                    "Event_Everyone_OnLevelDespawned", OnLevelDespawned);
             }
             catch { }
 
@@ -51,19 +55,35 @@ namespace PuckBaseball
             initialized = false;
         }
 
-        public static void Broadcast(BaseballResultSplashType type)
+        public static void Broadcast(BaseballResultSplashType type, float audioDelaySeconds = 0f)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
+            var nm = NetworkManager.Singleton;
+            if (nm?.IsServer != true) return;
 
-            var messaging = NetworkManager.Singleton.CustomMessagingManager;
+            var messaging = nm.CustomMessagingManager;
             if (messaging == null) return;
 
-            foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
+            int sent = 0;
+            foreach (ulong clientId in nm.ConnectedClientsIds)
             {
+                // SendNamedMessage doesn't loop back to the host's own client, so
+                // dispatch the splash directly when this iteration is the host.
+                // Mirrors the LocalClientId guard used by BaseballAudioManager's
+                // PlayClipForClient / PlaySfxClipForClient.
+                if (nm.IsClient && clientId == nm.LocalClientId)
+                {
+#if !SERVER_BUILD
+                    ResultSplashUI.Show(type);
+#endif
+                    continue;
+                }
+
                 using var writer = new FastBufferWriter(1, Allocator.Temp);
                 writer.WriteByte((byte)type);
                 messaging.SendNamedMessage(MessageName, clientId, writer);
+                sent++;
             }
+            Debug.Log($"[{Plugin.MOD_NAME}] ResultSplash: broadcast {type} to {sent} client(s)");
 
             // Hits get a layered announcer call + jingle that fires alongside the
             // visual splash. Other splash types use their own audio paths upstream.
@@ -72,7 +92,7 @@ namespace PuckBaseball
              || type == BaseballResultSplashType.Triple
              || type == BaseballResultSplashType.HomeRun)
             {
-                BaseballAudioManager.PlayHitResult(type);
+                BaseballAudioManager.PlayHitResult(type, audioDelaySeconds);
             }
         }
 
@@ -81,6 +101,15 @@ namespace PuckBaseball
 #if !SERVER_BUILD
             RegisterHandler();
 #endif
+        }
+
+        // Reset handler state on despawn so the next level start re-registers with
+        // the fresh CustomMessagingManager. Without this, NM.Shutdown() clears all
+        // named-message handlers while handlerRegistered stays true, silently
+        // swallowing every splash broadcast in the following session.
+        private static void OnLevelDespawned(Dictionary<string, object> _)
+        {
+            UnregisterHandler();
         }
 
 #if !SERVER_BUILD
@@ -108,7 +137,9 @@ namespace PuckBaseball
         private static void OnResultMessageReceived(ulong _, FastBufferReader reader)
         {
             reader.ReadByte(out byte value);
-            ResultSplashUI.Show((BaseballResultSplashType)value);
+            var type = (BaseballResultSplashType)value;
+            Debug.Log($"[{Plugin.MOD_NAME}] ResultSplash: received {type}");
+            ResultSplashUI.Show(type);
         }
 #else
         private static void RegisterHandler() { }
