@@ -45,12 +45,12 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<SwingDetector>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnStickSpawned", OnStickSpawned);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnStickDespawned", OnStickDespawned);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<StickSpawned>(OnStickSpawned);
+            ModeEvents.Subscribe<StickDespawned>(OnStickDespawned);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+
+            // Players may be on the ice already when the mode starts.
+            foreach (var stick in PlayerRegistry.GetSticks()) instance.Track(stick);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector initialized (threshold={SWING_THRESHOLD} rad/s)");
@@ -62,12 +62,9 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnStickSpawned", OnStickSpawned);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnStickDespawned", OnStickDespawned);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<StickSpawned>(OnStickSpawned);
+                ModeEvents.Unsubscribe<StickDespawned>(OnStickDespawned);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             }
             catch { }
 
@@ -93,7 +90,7 @@ namespace PuckBaseball
 
         // ── Level started — register client message handler ─────────────────
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             if (NetworkManager.Singleton?.IsServer != true)
@@ -115,22 +112,25 @@ namespace PuckBaseball
 
         // ── Stick tracking ───────────────────────────────────────────────────
 
-        private static void OnStickSpawned(System.Collections.Generic.Dictionary<string, object> msg)
+        private static void OnStickSpawned(StickSpawned msg)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
 
-            var stick = msg["stick"] as Stick;
-            if (stick != null && !instance.cooldowns.ContainsKey(stick))
-                instance.cooldowns[stick] = -999f;
+            instance.Track(msg.Stick);
         }
 
-        private static void OnStickDespawned(System.Collections.Generic.Dictionary<string, object> msg)
+        private static void OnStickDespawned(StickDespawned msg)
         {
             if (instance == null) return;
-            var stick = msg["stick"] as Stick;
-            if (stick != null)
-                instance.cooldowns.Remove(stick);
+            if (msg.Stick != null)
+                instance.cooldowns.Remove(msg.Stick);
+        }
+
+        private void Track(Stick stick)
+        {
+            if (stick != null && !cooldowns.ContainsKey(stick))
+                cooldowns[stick] = -999f;
         }
 
         // ── Per-frame detection ──────────────────────────────────────────────
@@ -166,7 +166,7 @@ namespace PuckBaseball
 
         private static void RegisterSwing(Stick stick, float velocity)
         {
-            string playerName = stick.Player?.Username.Value.ToString() ?? "unknown";
+            string playerName = stick.Player?.Username ?? "unknown";
             PlayerTeam team   = stick.Player?.Team ?? PlayerTeam.None;
 
             TotalSwings++;

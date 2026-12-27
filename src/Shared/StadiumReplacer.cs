@@ -16,7 +16,7 @@ namespace PuckBaseball
         private GameObject stadiumPrefab;
         private GameObject stadiumInstance;
         private string modDir;
-        private int appliedSceneHandle = -1;
+        private UnityEngine.SceneManagement.Scene appliedScene;
 
         private readonly List<RendererRecord> hiddenRenderers = new List<RendererRecord>();
         private readonly List<ColliderRecord> disabledColliders = new List<ColliderRecord>();
@@ -29,20 +29,11 @@ namespace PuckBaseball
             modDir = GetModDirectory();
             TryLoadBundleAndPrefab();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned",
-                Event_Everyone_OnLevelSpawned
-            );
+            ModeEvents.Subscribe<LevelSpawned>(Event_Everyone_OnLevelSpawned);
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelDespawned",
-                Event_Everyone_OnLevelDespawned
-            );
+            ModeEvents.Subscribe<LevelDespawned>(Event_Everyone_OnLevelDespawned);
 
-            EventManager.AddEventListener(
-                "Event_OnSceneLoaded",
-                Event_OnSceneLoaded
-            );
+            ModeEvents.Subscribe<SceneLoaded>(Event_OnSceneLoaded);
 
             TryApplyExistingLevel("enable");
 
@@ -51,24 +42,18 @@ namespace PuckBaseball
 
         public void Disable()
         {
-            EventManager.RemoveEventListener(
-                "Event_Everyone_OnLevelSpawned",
-                Event_Everyone_OnLevelSpawned
-            );
+            ModeEvents.Unsubscribe<LevelSpawned>(Event_Everyone_OnLevelSpawned);
 
-            EventManager.RemoveEventListener(
-                "Event_Everyone_OnLevelDespawned",
-                Event_Everyone_OnLevelDespawned
-            );
+            ModeEvents.Unsubscribe<LevelDespawned>(Event_Everyone_OnLevelDespawned);
 
-            EventManager.RemoveEventListener(
-                "Event_OnSceneLoaded",
-                Event_OnSceneLoaded
-            );
+            ModeEvents.Unsubscribe<SceneLoaded>(Event_OnSceneLoaded);
 
             RestoreOriginalArena();
+            SkyDriver.Remove();
 
-            try { bundle?.Unload(false); } catch { }
+            // Also the loaded assets: nothing uses them once the stadium is gone, and they would pile
+            // up with every switch to baseball.
+            try { bundle?.Unload(true); } catch { }
 
             bundle = null;
             stadiumPrefab = null;
@@ -76,7 +61,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer disabled.");
         }
 
-        private void Event_Everyone_OnLevelSpawned(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelSpawned(LevelSpawned message)
         {
             if (stadiumPrefab == null)
             {
@@ -84,14 +69,14 @@ namespace PuckBaseball
                 return;
             }
 
-            var level = message != null && message.TryGetValue("level", out var levelObj)
-                ? levelObj as Level
-                : null;
+            // Already there when the mode starts in a running session.
+            if (stadiumInstance != null && message.Level != null && appliedScene == message.Level.gameObject.scene)
+                return;
 
-            ApplyCustomStadium(level);
+            ApplyCustomStadium(message.Level);
         }
 
-        private void Event_Everyone_OnLevelDespawned(Dictionary<string, object> message)
+        private void Event_Everyone_OnLevelDespawned(LevelDespawned message)
         {
 #if !CLIENT_BUILD
             ZoneDetector.Reset();
@@ -99,7 +84,7 @@ namespace PuckBaseball
             RestoreOriginalArena();
         }
 
-        private void Event_OnSceneLoaded(Dictionary<string, object> message)
+        private void Event_OnSceneLoaded(SceneLoaded message)
         {
             TryApplyExistingLevel("sceneLoaded");
         }
@@ -122,7 +107,7 @@ namespace PuckBaseball
                     continue;
 
                 selectedLevel = level;
-                if (scene.handle == activeScene.handle)
+                if (scene == activeScene)
                     break;
             }
 
@@ -130,7 +115,7 @@ namespace PuckBaseball
                 return false;
 
             var selectedScene = selectedLevel.gameObject.scene;
-            if (stadiumInstance != null && appliedSceneHandle == selectedScene.handle)
+            if (stadiumInstance != null && appliedScene == selectedScene)
                 return false;
 
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: applying to existing level from {reason}.");
@@ -158,7 +143,7 @@ namespace PuckBaseball
                 levelScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
 
             GameObject[] rootObjects = levelScene.GetRootGameObjects();
-            appliedSceneHandle = levelScene.handle;
+            appliedScene = levelScene;
             Debug.Log($"[{Plugin.MOD_NAME}] StadiumReplacer: targeting scene '{levelScene.name}' with {rootObjects.Length} root objects");
 
             string[] keepKeywords = new string[]
@@ -342,7 +327,8 @@ namespace PuckBaseball
         /// </summary>
         private void FixMaterials()
         {
-            if (stadiumInstance == null) return;
+            // A dedicated server has no shaders, and nothing to show.
+            if (stadiumInstance == null || SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) return;
 
             // Puck uses URP — Standard/Unlit are not available. Try URP shaders in priority order.
             Shader urpLit       = Shader.Find("Universal Render Pipeline/Lit");
@@ -489,27 +475,42 @@ namespace PuckBaseball
                 }
 
                 // Defer parenting to Camera.main until it exists.
-                if (skyDriver == null)
-                {
-                    var go = new GameObject("BaseballSkyDriver");
-                    UnityEngine.Object.DontDestroyOnLoad(go);
-                    skyDriver = go.AddComponent<SkyDriver>();
-                }
-                skyDriver.AttachToCamera(renderer.transform);
+                SkyDriver.Follow(renderer.transform);
             }
         }
 
-        private static SkyDriver skyDriver;
-
         private sealed class SkyDriver : MonoBehaviour
         {
+            private static SkyDriver instance;
+
+            private readonly Dictionary<Camera, (float Far, CameraClearFlags Clear)> changedCameras
+                = new Dictionary<Camera, (float Far, CameraClearFlags Clear)>();
             private Transform sky;
             private Camera attachedCamera;
 
-            public void AttachToCamera(Transform skyTransform)
+            public static void Follow(Transform skyTransform)
             {
-                sky = skyTransform;
-                attachedCamera = null;
+                if (instance == null)
+                {
+                    var go = new GameObject("BaseballSkyDriver");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    instance = go.AddComponent<SkyDriver>();
+                }
+                instance.sky = skyTransform;
+                instance.attachedCamera = null;
+            }
+
+            public static void Remove()
+            {
+                if (instance == null) return;
+                foreach (var camera in instance.changedCameras)
+                {
+                    if (camera.Key == null) continue;
+                    camera.Key.farClipPlane = camera.Value.Far;
+                    camera.Key.clearFlags = camera.Value.Clear;
+                }
+                UnityEngine.Object.Destroy(instance.gameObject);
+                instance = null;
             }
 
             private void LateUpdate()
@@ -522,6 +523,7 @@ namespace PuckBaseball
                 if (cam != attachedCamera)
                 {
                     attachedCamera = cam;
+                    if (!changedCameras.ContainsKey(cam)) changedCameras[cam] = (cam.farClipPlane, cam.clearFlags);
                     cam.farClipPlane = Mathf.Max(cam.farClipPlane, 5000f);
                     if (cam.clearFlags == CameraClearFlags.SolidColor)
                         cam.clearFlags = CameraClearFlags.Skybox;
@@ -857,7 +859,7 @@ namespace PuckBaseball
                 stadiumInstance = null;
             }
 
-            appliedSceneHandle = -1;
+            appliedScene = default;
 
             foreach (var record in hiddenRenderers)
             {

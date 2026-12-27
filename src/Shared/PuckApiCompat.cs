@@ -8,72 +8,25 @@ namespace PuckBaseball
     internal static class PuckApiCompat
     {
         public static bool TryGetGamePhaseChange(
-            Dictionary<string, object> message,
+            GameStateChanged message,
             out GamePhase oldPhase,
             out GamePhase newPhase)
         {
-            oldPhase = GamePhase.None;
-            newPhase = GamePhase.None;
-
-            if (message == null) return false;
-
-            if (message.TryGetValue("oldGamePhase", out var oldPhaseObj) &&
-                message.TryGetValue("newGamePhase", out var newPhaseObj) &&
-                oldPhaseObj is GamePhase legacyOldPhase &&
-                newPhaseObj is GamePhase legacyNewPhase)
-            {
-                oldPhase = legacyOldPhase;
-                newPhase = legacyNewPhase;
-                return true;
-            }
-
-            if (!message.TryGetValue("oldGameState", out var oldStateObj) ||
-                !message.TryGetValue("newGameState", out var newStateObj) ||
-                !(oldStateObj is GameState oldState) ||
-                !(newStateObj is GameState newState))
-            {
-                return false;
-            }
-
-            oldPhase = oldState.Phase;
-            newPhase = newState.Phase;
+            oldPhase = message.OldGameState.Phase;
+            newPhase = message.NewGameState.Phase;
             return oldPhase != newPhase;
         }
 
         public static bool TryGetPlayerTeamChange(
-            Dictionary<string, object> message,
+            PlayerGameStateChanged message,
             out Player player,
             out PlayerTeam oldTeam,
             out PlayerTeam newTeam)
         {
-            player = null;
-            oldTeam = PlayerTeam.None;
-            newTeam = PlayerTeam.None;
-
-            if (message == null) return false;
-            if (message.TryGetValue("player", out var playerObj))
-                player = playerObj as Player;
-            if (player == null) return false;
-
-            if (message.TryGetValue("oldTeam", out var oldTeamObj) &&
-                oldTeamObj is PlayerTeam legacyOldTeam)
-            {
-                oldTeam = legacyOldTeam;
-                newTeam = player.Team;
-                return oldTeam != newTeam;
-            }
-
-            if (!message.TryGetValue("oldGameState", out var oldStateObj) ||
-                !message.TryGetValue("newGameState", out var newStateObj) ||
-                !(oldStateObj is PlayerGameState oldState) ||
-                !(newStateObj is PlayerGameState newState))
-            {
-                return false;
-            }
-
-            oldTeam = oldState.Team;
-            newTeam = newState.Team;
-            return oldTeam != newTeam;
+            player = message.Player;
+            oldTeam = message.OldGameState.Team;
+            newTeam = message.NewGameState.Team;
+            return player != null && !player.IsReplay && oldTeam != newTeam;
         }
 
         public static void SetPlayerGameState(
@@ -89,7 +42,7 @@ namespace PuckBaseball
         {
             if (player == null) return;
 
-            BaseballSpawnDiagnostics.Log($"RespawnCharacter start id={player.OwnerClientId} name={player.Username.Value} requested={position} role={role} currentRole={player.Role} phase={player.Phase} body={(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F2") : "null")} stick={(player.Stick != null)}");
+            BaseballSpawnDiagnostics.Log($"RespawnCharacter start id={player.OwnerClientId} name={player.Username} requested={position} role={role} currentRole={player.Role} phase={player.Phase} body={(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F2") : "null")} stick={(player.Stick != null)}");
 
             if (IsCharacterPartiallySpawned(player))
             {
@@ -146,14 +99,12 @@ namespace PuckBaseball
         public static List<PlayerPosition> GetPlayerPositions(PlayerTeam team)
         {
             // Sort by a stable key. We rename PlayerPosition.Name in SpawnPointManager
-            // so any sort that touches Name reshuffles the list across calls, causing
-            // a player whose PlayerPositionReference pins a specific slot to end up at a
-            // different slot's transform on the next respawn (Wii-style change-sides stack
-            // at home plate). InstanceID is stable for the GameObject's lifetime.
+            // so any sort that touches Name reshuffles the list across calls. The
+            // network id is also the same on the server and every client.
             return Object.FindObjectsByType<PlayerPosition>(FindObjectsSortMode.None)
                 .Where(position => position != null && position.Team == team)
                 .OrderBy(position => position.Role == PlayerRole.Goalie ? 0 : 1)
-                .ThenBy(position => position.GetInstanceID())
+                .ThenBy(position => position.NetworkObjectId)
                 .ToList();
         }
 

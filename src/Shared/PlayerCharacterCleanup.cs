@@ -50,7 +50,7 @@ namespace PuckBaseball
             if (duplicates > 0)
             {
                 Debug.LogWarning(
-                    $"[{Plugin.MOD_NAME}] PlayerBodyDuplicateCleanup: removed {duplicates} duplicate body/bodies for {player.Username.Value} ({player.OwnerClientId})");
+                    $"[{Plugin.MOD_NAME}] PlayerBodyDuplicateCleanup: removed {duplicates} duplicate body/bodies for {player.Username} ({player.OwnerClientId})");
             }
         }
 

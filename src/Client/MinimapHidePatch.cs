@@ -1,28 +1,14 @@
+#if !SERVER_BUILD
 using HarmonyLib;
-using UnityEngine;
 
 namespace PuckBaseball
 {
-    [HarmonyPatch(typeof(UIMinimap), nameof(UIMinimap.Initialize))]
-    public static class MinimapInitializeHidePatch
+    // The minimap shows a hockey rink. The game asks this every frame, so it comes back by itself.
+    [HarmonyPatch(typeof(UIMinimap), "ShouldBeVisible", MethodType.Getter)]
+    public static class MinimapHidePatch
     {
         [HarmonyPostfix]
-        public static void Postfix(UIMinimap __instance)
-        {
-            if (Application.isBatchMode) return;
-            __instance.Hide();
-        }
-    }
-
-    [HarmonyPatch(typeof(UIMinimap), nameof(UIMinimap.Show))]
-    public static class MinimapShowHidePatch
-    {
-        [HarmonyPrefix]
-        public static bool Prefix(UIMinimap __instance)
-        {
-            if (Application.isBatchMode) return false;
-            __instance.Hide();
-            return false;
-        }
+        public static void Postfix(ref bool __result) => __result = false;
     }
 }
+#endif

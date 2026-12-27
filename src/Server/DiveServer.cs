@@ -35,8 +35,7 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<DiveServer>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
 
             initialized = true;
             RegisterMessageHandler();
@@ -49,8 +48,7 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             }
             catch { }
 
@@ -73,7 +71,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DiveServer shutdown");
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             RegisterMessageHandler();
         }
@@ -97,15 +95,12 @@ namespace PuckBaseball
         {
             if (slideHoldUntil.Count == 0) return;
 
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
             float now = Time.time;
             var toRemove = new List<ulong>();
             foreach (var kvp in slideHoldUntil)
             {
                 ulong clientId = kvp.Key;
-                Player player = pm.GetPlayerByClientId(clientId);
+                Player player = PuckPlayers.ByClientId(clientId);
                 if (player?.PlayerInput == null || player.PlayerBody == null || now >= kvp.Value)
                 {
                     if (player?.PlayerInput != null)
@@ -115,7 +110,7 @@ namespace PuckBaseball
                 }
 
                 player.PlayerInput.SlideInput.ServerValue = true;
-                player.PlayerBody.IsSliding.Value = true;
+                player.PlayerBody.Server_SetSliding(true);
             }
 
             foreach (ulong clientId in toRemove)
@@ -129,7 +124,7 @@ namespace PuckBaseball
 
         private void TryDive(ulong clientId)
         {
-            Player player = PlayerManager.Instance?.GetPlayerByClientId(clientId);
+            Player player = PuckPlayers.ByClientId(clientId);
             PlayerBody body = player?.PlayerBody;
             Rigidbody rb = body?.Rigidbody;
             if (player == null || body == null || rb == null) return;
@@ -141,10 +136,10 @@ namespace PuckBaseball
                 && now - lastTime < COOLDOWN_SECONDS)
                 return;
 
-            if (body.Stamina.Value < STAMINA_COST) return;
+            if (body.Stamina < STAMINA_COST) return;
 
             lastDiveTimes[clientId] = now;
-            body.Stamina.Value = Mathf.Max(0f, body.Stamina.Value - STAMINA_COST);
+            body.Server_SetStamina(Mathf.Max(0f, body.Stamina - STAMINA_COST));
 
             Vector3 forward = HorizontalForward(body);
             rb.constraints = RigidbodyConstraints.None;
@@ -161,7 +156,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return false;
             if (body.Rigidbody.isKinematic) return false;
             if (body.Rigidbody.constraints == RigidbodyConstraints.FreezeAll) return false;
-            if (player.IsReplay.Value) return false;
+            if (player.IsReplay) return false;
 
             bool isBatter = BatterManager.CurrentBatterClientId.HasValue
                          && BatterManager.CurrentBatterClientId.Value == player.OwnerClientId;
@@ -174,7 +169,7 @@ namespace PuckBaseball
             if (player.PlayerInput != null)
                 player.PlayerInput.SlideInput.ServerValue = true;
 
-            body.IsSliding.Value = true;
+            body.Server_SetSliding(true);
             instance.slideHoldUntil[player.OwnerClientId] = Time.time + GROUND_SLIDE_SECONDS;
 
             Vector3 velocity = rb.linearVelocity;
@@ -182,7 +177,7 @@ namespace PuckBaseball
             Vector3 targetHorizontal = forward * Mathf.Max(GROUND_SLIDE_SPEED, Vector3.Dot(horizontal, forward));
             rb.linearVelocity = new Vector3(targetHorizontal.x, velocity.y, targetHorizontal.z);
             rb.AddForce(forward * 2.0f, ForceMode.VelocityChange);
-            body.OnSlip();
+            body.Server_Slip();
             if (body.KeepUpright != null)
                 body.KeepUpright.Balance = Mathf.Min(body.KeepUpright.Balance, 0.15f);
             rb.AddTorque(-body.transform.right * GROUND_SLIDE_PITCH_TORQUE, ForceMode.VelocityChange);
@@ -191,7 +186,7 @@ namespace PuckBaseball
                 rb.worldCenterOfMass + body.transform.up * 0.6f,
                 ForceMode.VelocityChange);
 
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {player.Username.Value} slide");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {player.Username} slide");
         }
 
         private static void ApplyAirDive(PlayerBody body, Rigidbody rb, Vector3 forward)
@@ -201,10 +196,10 @@ namespace PuckBaseball
             Vector3 targetHorizontal = forward * Mathf.Max(AIR_DIVE_SPEED, Vector3.Dot(horizontal, forward));
             rb.linearVelocity = new Vector3(targetHorizontal.x, Mathf.Max(velocity.y, AIR_DIVE_UP_SPEED), targetHorizontal.z);
 
-            body.OnSlip();
+            body.Server_Slip();
             rb.AddTorque(-body.transform.right * AIR_DIVE_PITCH_TORQUE, ForceMode.VelocityChange);
 
-            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {body.Player?.Username.Value} air dive");
+            Debug.Log($"[{Plugin.MOD_NAME}] DiveServer: {body.Player?.Username} air dive");
         }
 
         private static Vector3 HorizontalForward(PlayerBody body)

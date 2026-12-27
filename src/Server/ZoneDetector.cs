@@ -15,7 +15,7 @@ namespace PuckBaseball
         public ZoneType Zone;
 
         private const float MIN_BALL_SPEED     = 2f;
-        private const float AIRBORNE_THRESHOLD = 0.8f;
+        private const float FENCE_HEIGHT       = 3f;
 
         // Module-wide cooldown — after any zone fires, suppress all detectors briefly
         // so the post-respawn ball can't immediately re-trigger.
@@ -42,35 +42,35 @@ namespace PuckBaseball
             var puck = other.GetComponent<Puck>() ?? other.GetComponentInParent<Puck>();
             if (puck == null || puck != BallManager.CurrentBall) return;
 
-            if (puck.Rigidbody.linearVelocity.magnitude < MIN_BALL_SPEED) return;
+            // Not the puck's own speed: the game has already slowed it down for hitting a net.
+            float speed = collision.relativeVelocity.magnitude;
+            if (speed < MIN_BALL_SPEED || BallManager.IsWarmupPhase()) return;
 
             Vector3 pos = puck.transform.position;
-            Debug.Log($"[{Plugin.MOD_NAME}] ZoneDetector: {Zone} HIT at {pos} speed={puck.Rigidbody.linearVelocity.magnitude:F1}");
+            Debug.Log($"[{Plugin.MOD_NAME}] ZoneDetector: {Zone} HIT at {pos} speed={speed:F1}");
+            globalCooldown = 1f;
 
-            globalCooldown = 3f;
-
-            switch (Zone)
+            // Straight off the bat: a home run or a foul
+            if (FoulDetector.BallInPlay)
             {
-                case ZoneType.HomeRun:
-                    if (pos.y >= AIRBORNE_THRESHOLD)
-                    {
-                        GameChat.Send("[HOME RUN!] Ball cleared the fence!");
-                        BaseballResultSplash.Broadcast(BaseballResultSplashType.HomeRun);
-                    }
-                    else
-                    {
-                        GameChat.Send("[Ground Rule Double] Ball bounced over the fence.");
-                        BaseballResultSplash.Broadcast(BaseballResultSplashType.Double);
-                    }
-                    BallManager.Server_RespawnBall();
-                    break;
-
-                case ZoneType.FoulOOB:
-                    GameChat.Send("[FOUL OOB] Ball out of bounds — respawning.");
-                    BaseballResultSplash.Broadcast(BaseballResultSplashType.Foul);
-                    BallManager.Server_RespawnBall();
-                    break;
+                FoulDetector.OnZoneHit(Zone, pos);
+                return;
             }
+
+            if (GameStateManager.CurrentState == BaseballState.InPlay)
+            {
+                // Bounced over the fence. Anything else just comes back off the wall.
+                if (Zone == ZoneType.HomeRun && pos.y > FENCE_HEIGHT && BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam)
+                {
+                    GameChat.Send("[GROUND RULE DOUBLE] The ball bounced over the fence. Everyone gets two bases.");
+                    BaseRunnerTracker.AwardBases(2, "ground rule double");
+                }
+                return;
+            }
+
+            // Knocked away between pitches
+            if (GameStateManager.CurrentState == BaseballState.PrePitch && !FoulDetector.FoulDead)
+                BallManager.Server_RespawnBall();
         }
     }
 }

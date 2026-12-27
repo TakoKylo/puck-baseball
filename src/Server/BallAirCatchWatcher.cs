@@ -1,5 +1,6 @@
 #if !CLIENT_BUILD
 using System.Collections;
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -14,6 +15,7 @@ namespace PuckBaseball
         private const float MIN_CATCH_SPEED = 3f;
         private const float HOLD_SECONDS = 1f;
         private const float DROP_BEFORE_OUT_SECONDS = 0.25f;
+        private const float THROW_CLEAR_SECONDS = 0.4f;
 
         private static bool battedAirCatchable;
         private static string currentBatterName = "";
@@ -92,19 +94,59 @@ namespace PuckBaseball
             if (watcher == null || watcher.holding) return false;
 
             string batterName = currentBatterName;
-            string fielderName = stick.Player.Username.Value.ToString();
+            string fielderName = stick.Player.Username;
             battedAirCatchable = false;
             BallManager.RegisterStickControl(stick, "bot-fly-catch");
-            FoulDetector.ClearBallInPlay();
-            GameStateManager.TransitionTo(BaseballState.PlayDead);
-
             Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: bot fly out by {fielderName}");
+            bool outAfterHold = CallFlyOut(batterName, fielderName);
+
             watcher.holdCoroutine = watcher.StartCoroutine(watcher.HoldAtStickThenDrop(
                 stick,
                 targetPuck.transform.position,
-                true,
+                outAfterHold,
                 batterName,
                 fielderName));
+            return true;
+        }
+
+        // For a moment after a throw the ball goes through the thrower, who would stop it otherwise.
+        public static void PassThrower(Puck ball, Stick stick)
+        {
+            Attach(ball);
+            var watcher = ball.GetComponent<BallAirCatchWatcher>();
+            watcher.CancelHold();
+            watcher.StartCoroutine(watcher.IgnoreThrower(stick));
+        }
+
+        private IEnumerator IgnoreThrower(Stick stick)
+        {
+            Collider[] own = GetComponentsInChildren<Collider>();
+            var thrower = new List<Collider>(stick.GetComponentsInChildren<Collider>());
+            if (stick.PlayerBody != null) thrower.AddRange(stick.PlayerBody.GetComponentsInChildren<Collider>());
+            SetIgnored(own, thrower, true);
+            yield return new WaitForSeconds(THROW_CLEAR_SECONDS);
+            SetIgnored(own, thrower, false);
+        }
+
+        private static void SetIgnored(Collider[] own, List<Collider> others, bool ignored)
+        {
+            foreach (Collider a in own)
+                foreach (Collider b in others)
+                    if (a != null && b != null) Physics.IgnoreCollision(a, b, ignored);
+        }
+
+        // Runners on base may tag up as soon as the ball is caught, so the batter is out right away.
+        // Returns true if nothing else can happen: the out is then called after the fielder has shown
+        // the catch.
+        private static bool CallFlyOut(string batterName, string fielderName)
+        {
+            FoulDetector.ClearBallInPlay();
+            if (BaseRunnerTracker.HasRunners && InningManager.Outs + 1 < 3)
+            {
+                AtBatManager.OnFlyOut(batterName, fielderName);
+                return false;
+            }
+            GameStateManager.TransitionTo(BaseballState.PlayDead);
             return true;
         }
 
@@ -148,7 +190,9 @@ namespace PuckBaseball
             if (!IsPuckComingIntoStick(collision)) return;
 
             bool flyOutCatch = battedAirCatchable;
+            // Bots take a teammate's throw in BotAIManager.
             bool passCatch = !flyOutCatch
+                && !BotIdentity.IsFakeClientId(stick.Player.OwnerClientId)
                 && GameStateManager.CurrentState == BaseballState.InPlay
                 && BallManager.PuckLastTouchedByTeam == InningManager.FieldingTeam;
             if (!flyOutCatch && !passCatch) return;
@@ -158,22 +202,17 @@ namespace PuckBaseball
             battedAirCatchable = false;
             BallManager.RegisterStickControl(stick, flyOutCatch ? "fly-catch" : "pass-catch");
 
-            if (flyOutCatch)
-            {
-                FoulDetector.ClearBallInPlay();
-                GameStateManager.TransitionTo(BaseballState.PlayDead);
-            }
-
-            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: {(flyOutCatch ? "fly out" : "pass catch")} by {stick.Player.Username.Value}");
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: {(flyOutCatch ? "fly out" : "pass catch")} by {stick.Player.Username}");
+            bool outAfterHold = flyOutCatch && CallFlyOut(batterName, stick.Player.Username);
             holdCoroutine = StartCoroutine(HoldAtStickThenDrop(
                 stick,
                 holdPosition,
-                flyOutCatch,
+                outAfterHold,
                 batterName,
-                stick.Player.Username.Value.ToString()));
+                stick.Player.Username));
         }
 
-        private IEnumerator HoldAtStickThenDrop(Stick stick, Vector3 holdPosition, bool flyOutCatch, string batterName, string fielderName)
+        private IEnumerator HoldAtStickThenDrop(Stick stick, Vector3 holdPosition, bool outAfterHold, string batterName, string fielderName)
         {
             holding = true;
 
@@ -226,7 +265,7 @@ namespace PuckBaseball
             holding = false;
             holdCoroutine = null;
 
-            if (!flyOutCatch) yield break;
+            if (!outAfterHold) yield break;
 
             yield return new WaitForSeconds(DROP_BEFORE_OUT_SECONDS);
             if (puck == null || puck != BallManager.CurrentBall) yield break;

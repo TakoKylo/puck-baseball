@@ -40,6 +40,16 @@ namespace PuckBaseball
 
         public static bool IsPitchActive => pitchActive;
 
+        // Across and up from the middle of the zone: 1 is the edge.
+        public static Vector3 PointAt(float across, float up) =>
+            Center + Quaternion.Inverse(InvRot) * new Vector3(across * HalfExtents.x, up * HalfExtents.y, 0f);
+
+        public static Vector2 Fractions(Vector3 world)
+        {
+            Vector3 local = InvRot * (world - Center);
+            return new Vector2(local.x / HalfExtents.x, local.y / HalfExtents.y);
+        }
+
         // True once the live pitch's ball is close enough to the plate that a
         // swing could plausibly make contact. Returns false during the wind-up
         // and early flight, so very early swings can be ignored.
@@ -84,6 +94,8 @@ namespace PuckBaseball
                 : (ball?.Rigidbody != null ? ball.Rigidbody.linearVelocity.magnitude : 0f);
             BaseballAudioManager.PlayPitchForEveryone(pitchSpeed);
             GameStateManager.TransitionTo(BaseballState.Pitching);
+            BaseRunnerTracker.OnPitch();
+            SpawnPointManager.RememberFieldersAtPitch();
             BotAIManager.OnPitchFired();
             // Snap a wandering batter back to the box so the strike/ball call always
             // judges a pitch with a real batter at the plate.

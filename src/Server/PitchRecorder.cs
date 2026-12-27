@@ -222,8 +222,7 @@ namespace PuckBaseball
             RecordingPitcherClientId = pitcherClientId;
 
             // Teleport recording player to pitcher spawn
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(pitcherClientId);
             if (pitcher != null)
             {
                 var pos = SpawnPointManager.GetSpawnPosition(BaseballPosition.Pitcher);
@@ -270,8 +269,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return false;
             if (sequences.Count == 0) return false;
 
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(pitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return false;
 
             var seq = sequences[nextSeqIndex % sequences.Count];
@@ -528,8 +526,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsRecording) return;
 
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(RecordingPitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(RecordingPitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return;
 
             var ball = BallManager.CurrentBall;

@@ -4,7 +4,7 @@ Concise guidance for coding agents working in this repo.
 
 ## Project
 
-`puck-baseball` is a Puck mod that turns the hockey rink into a Wii Baseball-style stadium/game mode. Puck is Unity/Netcode-based, mouse + keyboard only.
+`puck-baseball` is a Puck mod that adds a `baseball` game mode with its own stadium. Running, stealing and the bots are modelled on Roblox HCBB; the rules are listed in `CLAUDE.md`. It must change nothing while another mode is played. Puck is Unity/Netcode-based, mouse + keyboard only.
 
 Authoritative references:
 - Decompiled Puck source: `C:\Users\kyle\Developer\PuckMods\Puck\`
@@ -24,16 +24,16 @@ Useful variants:
 ```powershell
 .\tools\regression_check.ps1 -SkipBuild
 .\tools\regression_check.ps1 -ScanLogs
-.\tools\regression_check.ps1 -DeployBuild
+.\tools\regression_check.ps1 -CompileOnly
 ```
 
-Runtime smoke test when server behavior changed:
+Runtime smoke test when server behavior changed (the server needs `"gameMode": "baseball"`):
 
 ```powershell
 .\tools\autonomous_smoke.ps1
 ```
 
-Default regression check uses compile-only MSBuild so it does not deploy into a running Puck install. Use deploy builds only when you need to copy the DLL/assets:
+The default regression check builds and deploys into the Puck install. `-CompileOnly` only compiles, `-SkipBuild` only checks the source. Plain builds deploy too:
 
 ```powershell
 dotnet build puck-baseball.csproj --verbosity quiet
@@ -53,10 +53,11 @@ Use `[puck-baseball]` in logs.
 
 ## Source Map
 
-- `src/Plugin.cs`: entry point, Harmony patching, system init/shutdown.
-- `src/Client`: debug/position UI and client-only UI patches.
-- `src/Server/DebugCommandHandler.cs`: debug/admin commands, bot fill/cleanup.
-- `src/Shared`: gameplay systems for stadium, positions, ball, batting, strikes, foul/fair, runners, inning state, audio, AI, diving, air catches.
+- `src/Plugin.cs`: entry point, registers the game mode.
+- `src/Shared/BaseballMode.cs`: starts and stops all systems with the mode.
+- `src/Client`: UI (position select, score, pitch clock, result splash, debug menu) and client-only patches.
+- `src/Server`: rules and AI - game mode, ball, strike zone, foul/fair, runners, bots, diving, air catches, debug/admin commands, bot fill/cleanup.
+- `src/Shared`: stadium, positions, spawn points, inning/at-bat state, audio, network protocols, mode switching.
 - `assets/sounds`: announcer/SFX assets.
 - `tools/regression_check.ps1`: automated regression harness.
 - `tools/autonomous_smoke.ps1`: dedicated-server diagnostic smoke runner.

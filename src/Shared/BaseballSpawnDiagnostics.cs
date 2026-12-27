@@ -29,8 +29,7 @@ namespace PuckBaseball
         {
             try
             {
-                var pm = PlayerManager.Instance;
-                var players = pm != null ? pm.GetPlayers().Where(p => p != null).ToList() : new List<Player>();
+                var players = PuckPlayers.All;
                 var bodies = Object.FindObjectsByType<PlayerBody>(FindObjectsInactive.Include, FindObjectsSortMode.None);
                 Debug.Log($"[{Plugin.MOD_NAME}] [spawn-diag] SNAPSHOT {label}: players={players.Count} bodies={bodies.Length} inning={InningManager.Inning} half={(InningManager.Half == 0 ? "TOP" : "BOT")} batting={InningManager.BattingTeam} fielding={InningManager.FieldingTeam} currentBatter={BatterManager.CurrentBatterClientId?.ToString() ?? "none"}");
 
@@ -68,13 +67,13 @@ namespace PuckBaseball
             string puckSlot = player.PlayerPosition != null ? $"{player.PlayerPosition.Name}/{player.PlayerPosition.Role}" : "null";
             string phase = player.Phase.ToString();
 
-            Debug.Log($"[{Plugin.MOD_NAME}] [spawn-diag] player id={player.OwnerClientId} name={player.Username.Value} team={player.Team} role={player.Role} phase={phase} baseball={baseballPos} puckSlot={puckSlot} currentBody={bodyPos} stick={stick} bodyCount={bodyCount} spawn={Vec(spawn)} battingSpawn={battingSpawn}:{Vec(battingTarget)}");
+            Debug.Log($"[{Plugin.MOD_NAME}] [spawn-diag] player id={player.OwnerClientId} name={player.Username} team={player.Team} role={player.Role} phase={phase} baseball={baseballPos} puckSlot={puckSlot} currentBody={bodyPos} stick={stick} bodyCount={bodyCount} spawn={Vec(spawn)} battingSpawn={battingSpawn}:{Vec(battingTarget)}");
         }
 
         private static string BodySummary(PlayerBody body)
         {
             if (body == null) return "null";
-            string player = body.Player != null ? body.Player.Username.Value.ToString() : "no-player";
+            string player = body.Player != null ? body.Player.Username : "no-player";
             return $"{player}@{Vec(body.transform.position)} spawned={(body.NetworkObject != null && body.NetworkObject.IsSpawned)}";
         }
 

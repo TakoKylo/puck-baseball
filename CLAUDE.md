@@ -4,7 +4,9 @@ Concise guidance for Claude Code in this repo.
 
 ## Project
 
-`puck-baseball` is a Unity/Netcode Puck mod that implements Wii Baseball-style gameplay in a custom stadium.
+`puck-baseball` is a Unity/Netcode Puck mod that adds a baseball game mode with a custom stadium. Running, stealing and the bots are modelled on Roblox HCBB.
+
+Baseball is a normal Puck game mode called `baseball`: a server plays it when `gameMode` in `server_config.json` says so, and a mode switcher can turn it on and off at runtime. While another mode is played the mod must change nothing.
 
 References:
 - Decompiled Puck source: `C:\Users\kyle\Developer\PuckMods\Puck\`
@@ -53,7 +55,7 @@ CLI flags (`-SteamLogin`, `-SteamCmd`, `-WorkshopVdf`, `-RemoteHost`, `-RemotePa
 
 `-DeployBuild` is kept as a silent alias for the default in case old commands or muscle memory still use it.
 
-Run the dedicated-server smoke test when runtime server behavior changed:
+Run the dedicated-server smoke test when runtime server behavior changed (the server needs `"gameMode": "baseball"`):
 
 ```powershell
 .\tools\autonomous_smoke.ps1
@@ -115,10 +117,13 @@ Read logs proactively when debugging. Prefix mod logs with `[puck-baseball]`.
 
 ## Map
 
-- `src/Plugin.cs`: entry point + Harmony setup. Initialize/Shutdown is split into shared / `#if !CLIENT_BUILD` / `#if !SERVER_BUILD` blocks.
+- `src/Plugin.cs`: entry point. Only registers the game mode (server) and listens for the server's mode (client).
+- `src/Shared/BaseballMode.cs`: starts and stops everything else, in order: Harmony patches, stadium, managers, UI. New systems go in its `Parts` list (shared / `#if !CLIENT_BUILD` / `#if !SERVER_BUILD`), and their Shutdown must undo all of their Initialize.
 - `src/Client/*` (`#if !SERVER_BUILD`): all UI — ResultSplashUI, ScoreCountUI, PositionSelectUI, PitchClockUI, DebugMenu, DiveInput, MinimapHidePatch.
-- `src/Server/*` (`#if !CLIENT_BUILD`): server-only managers and patches — BallManager, BallAirCatchWatcher, BallAudioCollisionWatcher, BotAIManager, StrikeZone, FoulDetector, ZoneDetector, BaseRunnerTracker, PitchRecorder, SwingDetector, DiveServer, BaseballDiagnostics, BenchPlayerPosePatch, PuckSpawnPatch, DebugCommandHandler. Also the Server halves of partial managers: `AtBatManager.Server.cs`, `PositionManager.Server.cs`.
-- `src/Shared/*`: data, protocol constants, shared state, and the Shared halves of partial managers — AtBatManager (state + client receiver), PositionManager (state + client receiver), BatterManager, InningManager, SpawnPointManager, BaseballAudioManager, BaseballResultSplash, GameStateManager, StadiumReplacer, PlayerCharacterCleanup, CrowdPatches, NetworkBoundsPatches, StickPositionerAudioPatch, ToasterPerformanceCompat, GameChat, PuckApiCompat, BaseballSpawnDiagnostics.
+- `src/Server/*` (`#if !CLIENT_BUILD`): server-only managers and patches — BallManager, BallAirCatchWatcher, BallAudioCollisionWatcher, BotAIManager (pitcher, batter, fielders) and `BotAIManager.Runners.cs` (base running), StrikeZone, FoulDetector, ZoneDetector, BaseRunnerTracker, PitchRecorder, SwingDetector, DiveServer, BaseballDiagnostics, BenchPlayerPosePatch, DebugCommandHandler. `GameModes` puts baseball in the game's mode list, `BaseballGameMode` answers the game's questions and keeps the hockey rules away, `BaseballConfig` is `baseball_game_mode_config.json`. Also the Server halves of partial managers: `AtBatManager.Server.cs`, `PositionManager.Server.cs`.
+- `src/Shared/*`: data, protocol constants, shared state, and the Shared halves of partial managers — AtBatManager (state + client receiver), PositionManager (state + client receiver), BatterManager, InningManager, SpawnPointManager, BaseballAudioManager, BaseballResultSplash, GameStateManager, StadiumReplacer, PlayerCharacterCleanup, CrowdPatches, NetworkBoundsPatches, StickPositionerAudioPatch, GameChat, PuckApiCompat, BaseballSpawnDiagnostics.
+  - Mode switching: `ModeSync` (tells clients which mode is played), `ModeEvents` (game events, unsubscribed when baseball stops), `ModeRunner` (the one object that lives as long as the mod: next-frame calls and ticks).
+  - `PuckAccess`: the game's managers, players, pucks and bodies in one place. Look here first after a game update.
   - Protocols: `DebugProtocol`, `DiveProtocol`, `PitchClockProtocol`, `PositionProtocol` (constants inside `PositionManager`) — message-name strings that both sides reference without crossing the folder boundary.
   - `ServerHooks`: tiny delegate table that lets Shared-folder code call into server-only systems (RespawnBall, IsLiveRunner, ApplyRoleForHalf, etc.) safely; Client builds keep the defaults and the calls become no-ops.
   - `BotIdentity`, `ZoneType`: small Shared helpers extracted from previously-coupled server files.
@@ -135,6 +140,21 @@ Read logs proactively when debugging. Prefix mod logs with `[puck-baseball]`.
 
 New files must follow this convention: anything in `src/Server/` opens with `#if !CLIENT_BUILD` and closes with `#endif`; anything in `src/Client/` opens with `#if !SERVER_BUILD`. Shared files are unconditional.
 
+## Game Rules
+
+Running, stealing and the bots follow Roblox HCBB where its rules are known, and normal baseball elsewhere. All of it runs on the server (`BaseRunnerTracker`, `BallManager`, `FoulDetector`, `BotAIManager`).
+
+- Runners are never frozen. The ball is live from the moment it is on the mound until the play is over; not between plays, nor after a foul.
+- Up to 6 m off a base is a lead, further is going for the next one. A runner who is going when a pitch ends keeps the ball live, with the count unchanged by the steal.
+- A pitcher can throw to a base instead of pitching (pickoff). The count stays as it is.
+- A ball that comes to rest out of the pitcher's reach (2.7 m from the pitcher, not from the mound) goes back to the mound after 2 s. The ground has no friction, so `SettleOnMound` brakes a slow ball there.
+- Force out: the ball at the base after a fielder touched it. Tag: a slow ball with a fielder near it, next to a runner who is off base. The batter may overrun 1B.
+- On a caught fly runners must tag up, and can be doubled off. No run counts if the third out is a force.
+- Over the fence in the air is a home run, after a bounce two bases for everyone. Into the stands is a foul.
+- An out doesn't end the play. It ends when all runners stand on bases, the ball is back on the mound and nobody is going, or nobody moves for 10 s.
+- People in the field stand where they like in fair territory and go back there after a play. Pitcher, catcher and bots have fixed spots.
+- Bots fill only the pitcher and the outfield. The infield and the catcher are for people.
+
 ## Do Not Regress
 
 - Never listen to `Event_OnBluePlayerPositionsSet` or `Event_OnRedPlayerPositionsSet`.
@@ -144,6 +164,7 @@ New files must follow this convention: anything in `src/Server/` opens with `#if
 - Warmup must suppress pitch/strike/ball/foul/zone logic.
 - Catcher is goalie only when defending.
 - Strike three uses `batterout`; normal outs use `youreout/out`.
+- Never Harmony-patch a struct's instance method that returns a struct (`SynchronizedObjectData.GetPosition`): Unity's Mono swaps the arguments and players end up at (0,0,0). Replace the callers' `call` instead, see `NetworkBoundsPatches`.
 - Bot batter must use `StickRaycastOriginAngleInput`, not kinematic blade `MovePosition`.
 - Human fielders keep stick control when unlocked.
 - Run `.\tools\regression_check.ps1` (no flag — deploy is the default) before final response on code changes. Past failures came from running compile-only and assuming the DLL had been deployed.

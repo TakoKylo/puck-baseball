@@ -6,9 +6,20 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Server-side base runner tracker.
-    // Maintains a set of live runners (players who have left home on a fair hit or walk).
-    // Tracks their circuit progress, force obligations, and resolves force/tag outs during InPlay.
+    // Server-side base running, after Roblox HCBB: runners are free to move whenever the ball is
+    // live, so they can lead off, steal, take an extra base or tag up, and the defence can throw
+    // them out while they are off a base.
+    //
+    //   Force     the batter must reach 1B, and pushes the runners in front of him. The ball at the
+    //             base he has to reach is enough for the out.
+    //   Tag       any other runner is out if a fielder has the ball next to him off a base, or if a
+    //             fielder is waiting with the ball at the base he comes to.
+    //   Fly out   runners who left their base early must touch it again before they can advance, and
+    //             are out if the ball gets there first.
+    //   Foul      dead ball: runners go back to where they were at the pitch.
+    //
+    // A play goes on after an out. It ends when every runner stands on a base, or when the ball is
+    // back on the mound and nobody is running.
     public class BaseRunnerTracker : MonoBehaviour
     {
         // ── Base positions (bag locations, not fielder spawns) ────────────────
@@ -20,32 +31,67 @@ namespace PuckBaseball
         private static readonly Vector3[] Bases     = { PosHome, Pos1B, Pos2B, Pos3B };
         private static readonly string[]  BaseNames = { "Home", "1B", "2B", "3B" };
 
-        private const float BASE_RADIUS = 2.5f; // touching a base
-        private const float TAG_RADIUS  = 2.0f; // ball-to-runner body for tag out
+        public  const float BASE_RADIUS   = 2.5f;  // touching a base
+        public  const float LEAD_LIMIT    = 6f;    // farther from the base than this, a runner is running
+        private const float GOING_SPEED   = 3f;    // m/s towards the next base
+        private const float TAG_RADIUS    = 2.0f;  // ball to runner
+        private const float FIELDER_REACH = 3.0f;  // a fielder this close to a slow ball has it
+        private const float CONTROL_SPEED = 14f;   // a faster ball is a throw passing by
+        private const float OVERRUN_SECONDS  = 4f; // the batter may run through 1B
+        private const float OVERRUN_TURN     = 4f; // ... unless he turns towards 2B
 
-        // ── Runner state ─────────────────────────────────────────────────────
-        // Players explicitly registered as live runners (fair hit or walk batter)
-        private static readonly HashSet<ulong>         liveRunners    = new HashSet<ulong>();
-        // Last base each runner safely touched (0=just left home, 1=1B, 2=2B, 3=3B)
-        private static readonly Dictionary<ulong, int> runnerLastBase = new Dictionary<ulong, int>();
-        // Runner → base they are forced to reach (computed when batter is registered)
-        private static readonly Dictionary<ulong, int> forcedRunners  = new Dictionary<ulong, int>();
-        private static ulong pendingBatterRunnerId = ulong.MaxValue;
-        private static int pendingBatterResultBase = -1;
-        private static bool pendingBatterScored;
-
-        private static BaseRunnerTracker instance;
-        private static bool initialized = false;
-
-        private float checkTimer    = 0f;
-        private float settledTimer  = 0f;
         private const float CHECK_INTERVAL   = 0.1f;
-        private const float SETTLED_REQUIRED = 1.5f; // seconds all runners must be on bases to end play
+        private const float SETTLED_REQUIRED = 1.5f; // everyone on a base
+        private const float MOUND_REQUIRED   = 0.7f; // ball back on the mound
+        private const float CALM_REQUIRED    = 2f;   // no batted ball, and nobody is stealing any more
+        private const float IDLE_LIMIT       = 10f;  // nobody moves
+        private const float PLAY_LIMIT       = 45f;  // no base and no out
         // When a runner-out and a batter-advance fire on the same play, the out
         // announcer hits the serial channel and the hit announcer hits the SFX
         // channel — without an offset they layer and sound terrible. ~1.2s lines
         // up with typical "youreout" clip length so the hit lands cleanly after.
         private const float HIT_AFTER_OUT_DELAY = 1.2f;
+
+        // ── Runner state ─────────────────────────────────────────────────────
+        private static readonly HashSet<ulong>         liveRunners    = new HashSet<ulong>();
+        // Last base each runner safely touched (0=just left home, 1=1B, 2=2B, 3=3B)
+        private static readonly Dictionary<ulong, int> runnerLastBase = new Dictionary<ulong, int>();
+        // The base each runner had when the pitch was thrown
+        private static readonly Dictionary<ulong, int> baseAtPitch    = new Dictionary<ulong, int>();
+        // Runner → base they have to reach. Only filled during a play.
+        private static readonly Dictionary<ulong, int> forcedRunners  = new Dictionary<ulong, int>();
+        // Left before a catch and have to touch their base again
+        private static readonly HashSet<ulong>         mustTagUp      = new HashSet<ulong>();
+        private static readonly HashSet<ulong>         offBase        = new HashSet<ulong>();
+
+        // While a batted ball is in the air nothing counts yet: it may be caught or land foul.
+        private static readonly HashSet<ulong> reachedHomeInAir = new HashSet<ulong>();
+        private static ulong airborneBatterId = ulong.MaxValue;
+        private static int   airborneBatterBase;
+
+        private static ulong overrunId = ulong.MaxValue;
+        private static float overrunUntil;
+
+        private static ulong pendingBatterRunnerId = ulong.MaxValue;
+        private static int   pendingBatterResultBase = -1;
+        private static bool  pendingBatterScored;
+
+        // ── Play state ───────────────────────────────────────────────────────
+        private static bool  stealPlay;          // the play began without a batted ball
+        private static int   runsThisPlay;
+        private static float settledTimer;
+        private static float moundTimer;
+        private static float calmTimer;
+        private static float lastOutTime  = -10f;
+        private static float lastEventTime;      // last base or out
+        private static float lastMoveTime;
+        private static readonly Dictionary<ulong, Vector3> movementMarks = new Dictionary<ulong, Vector3>();
+        // Changes when the bases are cleared, which can happen in the middle of a check
+        private static int epoch;
+
+        private static BaseRunnerTracker instance;
+        private static bool initialized = false;
+        private float checkTimer = 0f;
 
         // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -57,8 +103,7 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BaseRunnerTracker>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
+            ModeEvents.Subscribe<GameStateChanged>(OnPhaseChanged);
 
             // Wire the Shared/ServerHooks indirection so shared-folder callers
             // (BatterManager, InningManager) can query/clear runners without
@@ -77,8 +122,7 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnPhaseChanged);
+                ModeEvents.Unsubscribe<GameStateChanged>(OnPhaseChanged);
             }
             catch { }
 
@@ -98,7 +142,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker shutdown");
         }
 
-        private static void OnPhaseChanged(Dictionary<string, object> msg)
+        private static void OnPhaseChanged(GameStateChanged msg)
         {
             if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
             if (phase == GamePhase.FaceOff || phase == GamePhase.Warmup)
@@ -111,84 +155,71 @@ namespace PuckBaseball
             BatterManager.RestoreAllTossedSticks();
 
             // Send any remaining live runners back to their bench before clearing.
-            var pm = PlayerManager.Instance;
-            if (pm != null && liveRunners.Count > 0)
-            {
-                foreach (ulong id in liveRunners.ToList())
-                {
-                    try
-                    {
-                        var player = pm.GetPlayerByClientId(id);
-                        if (player == null) continue;
-                        var pos   = PositionManager.GetPositionForPlayer(player);
-                        var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
-                        if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
-                    }
-                    catch { }
-                }
-            }
+            foreach (ulong id in liveRunners.ToList())
+                SendToBench(id);
 
             liveRunners.Clear();
             runnerLastBase.Clear();
-            forcedRunners.Clear();
+            baseAtPitch.Clear();
+            airborneBatterId = ulong.MaxValue;
+            airborneBatterBase = 0;
+            reachedHomeInAir.Clear();
+            ClearPlay();
             ClearPendingBatterResult();
-            if (instance != null) instance.settledTimer = 0f;
+            epoch++;
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: bases cleared");
         }
 
-        // ── Public API ───────────────────────────────────────────────────────
-
-        // Called when a batter earns a fair hit or walk — they become a live base runner.
-        // Computes which existing runners are now forced based on current base occupancy.
-        public static void RegisterBatterAsRunner(ulong batterId)
+        private static void ClearPlay()
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
-
-            liveRunners.Add(batterId);
-            runnerLastBase[batterId] = 0; // just left home plate
-            forcedRunners[batterId]  = 1; // batter always forced to 1B
-            pendingBatterRunnerId = batterId;
-            pendingBatterResultBase = -1;
-            pendingBatterScored = false;
-
-            // Find who is currently occupying each base to cascade forced advances
-            ulong runner1B = 0, runner2B = 0, runner3B = 0;
-            bool  has1B    = false, has2B = false, has3B = false;
-
-            foreach (ulong id in liveRunners)
-            {
-                if (id == batterId) continue;
-                if (!runnerLastBase.TryGetValue(id, out int b)) continue;
-                if      (b == 1 && !has1B) { runner1B = id; has1B = true; }
-                else if (b == 2 && !has2B) { runner2B = id; has2B = true; }
-                else if (b == 3 && !has3B) { runner3B = id; has3B = true; }
-            }
-
-            if (has1B)
-            {
-                forcedRunners[runner1B] = 2;
-                if (has2B)
-                {
-                    forcedRunners[runner2B] = 3;
-                    if (has3B)
-                        forcedRunners[runner3B] = 0; // forced to score
-                }
-            }
-
-            string forcedLog = string.Join(", ",
-                forcedRunners.Select(kv => $"id:{kv.Key}→{BaseNames[kv.Value]}"));
-            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{batterId} registered. Forced: [{forcedLog}]");
+            forcedRunners.Clear();
+            mustTagUp.Clear();
+            offBase.Clear();
+            movementMarks.Clear();
+            overrunId = ulong.MaxValue;
+            stealPlay = false;
+            runsThisPlay = 0;
+            settledTimer = 0f;
+            moundTimer = 0f;
+            calmTimer = 0f;
         }
+
+        private static void Forget(ulong id)
+        {
+            liveRunners.Remove(id);
+            runnerLastBase.Remove(id);
+            baseAtPitch.Remove(id);
+            forcedRunners.Remove(id);
+            mustTagUp.Remove(id);
+            offBase.Remove(id);
+            reachedHomeInAir.Remove(id);
+            movementMarks.Remove(id);
+            if (overrunId == id) overrunId = ulong.MaxValue;
+        }
+
+        // ── Queries ──────────────────────────────────────────────────────────
+
+        public static bool HasRunners => liveRunners.Count > 0;
 
         public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId);
 
-        public static List<ulong> GetLiveRunners() => new List<ulong>(liveRunners);
+        // The batter from contact until the ball comes down: running, but not a runner yet.
+        public static bool IsAirborneBatter(ulong clientId) => clientId == airborneBatterId;
+
+        public static ulong AirborneBatterId => airborneBatterId;
+
+        public static int AirborneBatterBase => airborneBatterBase;
+
+        public static bool MustTagUp(ulong clientId) => mustTagUp.Contains(clientId);
 
         public static bool TryGetRunnerLastBase(ulong clientId, out int baseIdx) =>
             runnerLastBase.TryGetValue(clientId, out baseIdx);
 
         public static bool TryGetForcedBase(ulong clientId, out int baseIdx) =>
             forcedRunners.TryGetValue(clientId, out baseIdx);
+
+        public static bool TryGetBaseAtPitch(ulong clientId, out int baseIdx) =>
+            baseAtPitch.TryGetValue(clientId, out baseIdx);
 
         public static Vector3 GetBasePosition(int baseIdx)
         {
@@ -202,127 +233,45 @@ namespace PuckBaseball
             return BaseNames[baseIdx];
         }
 
-        // Returns a snapshot of forced runner assignments: runner clientId → target base index (0-3)
-        public static Dictionary<ulong, int> GetForcedRunners() =>
-            new Dictionary<ulong, int>(forcedRunners);
+        // The runner closest to home first, so that a base is free for the one behind.
+        public static List<ulong> GetLiveRunners() =>
+            liveRunners.OrderByDescending(GetProgress).ToList();
 
-        // Walk handling: teleport every forced runner (the new batter on 1B and any
-        // cascading runners) directly to their forced base. Runners forced home score
-        // immediately. Clears the forced obligation and updates runnerLastBase so the
-        // base-touching pass doesn't re-process them.
-        public static void TeleportForcedRunnersToBases()
+        // 1.5 = halfway between 1B and 2B
+        public static float GetProgress(ulong id)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
-
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            // Vacate the highest-occupied base first so two runners don't briefly share
-            // one base during the cascade. Sort: 3B → 2B → 1B → batter (forced→1).
-            // Scoring (target=0) maps to the highest sort key so it runs first.
-            var snapshot = new List<KeyValuePair<ulong, int>>(forcedRunners);
-            snapshot.Sort((a, b) =>
-            {
-                int aKey = a.Value == 0 ? 100 : a.Value;
-                int bKey = b.Value == 0 ? 100 : b.Value;
-                return bKey.CompareTo(aKey);
-            });
-
-            foreach (var kvp in snapshot)
-            {
-                ulong runnerId = kvp.Key;
-                int targetBase = kvp.Value;
-
-                var player = pm.GetPlayerByClientId(runnerId);
-                if (player == null) continue;
-
-                Vector3 basePos = Bases[targetBase];
-
-                BotAIManager.StopRunnerMovement(runnerId, brake: false);
-
-                if (player.PlayerBody != null)
-                {
-                    Quaternion rot = player.PlayerBody.transform.rotation;
-                    player.PlayerBody.Server_Teleport(basePos, rot);
-                }
-
-                runnerLastBase[runnerId] = targetBase;
-                forcedRunners.Remove(runnerId);
-
-                if (targetBase == 0)
-                {
-                    string username = player.Username.Value.ToString();
-                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{runnerId} walked in to score");
-                    GameChat.Send($"[RUN] {username} walked in!");
-                    InningManager.Server_AddRun();
-                    liveRunners.Remove(runnerId);
-                    runnerLastBase.Remove(runnerId);
-
-                    var benchPos = PositionManager.GetPositionForPlayer(player);
-                    int benchIdx = SpawnPointManager.GetBenchIndexForPosition(benchPos);
-                    Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
-                    if (bench != Vector3.zero)
-                        BatterManager.SendPlayerToBench(player, bench);
-                    BatterManager.KeepPlayerSticklessOnBench(runnerId);
-                }
-                else
-                {
-                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{runnerId} walked to {BaseNames[targetBase]}");
-                    GameChat.Send($"[BASE] {player.Username.Value} walked to {BaseNames[targetBase]}");
-                }
-            }
-
-            // Walks aren't hits — clear the pending batter splash that
-            // RegisterBatterAsRunner set up. Otherwise a subsequent play's
-            // FlushPendingBatterResult would broadcast a stale "Single" for
-            // the walked batter.
-            ClearPendingBatterResult();
+            if (!runnerLastBase.TryGetValue(id, out int last)) return 0f;
+            if (!TryGetPosition(id, out Vector3 pos)) return last;
+            Vector3 segment = Flat(Bases[(last + 1) % 4] - Bases[last]);
+            return last + Mathf.Clamp01(Vector3.Dot(Flat(pos - Bases[last]), segment) / segment.sqrMagnitude);
         }
 
-        // Drop runners whose player or body has disappeared. Runs every tick so stale
-        // entries don't pile up outside the InPlay window.
-        private static void PruneDisconnectedRunners()
+        public static bool IsOnOwnBase(ulong id) =>
+            runnerLastBase.TryGetValue(id, out int last)
+            && TryGetPosition(id, out Vector3 pos)
+            && Touches(pos, last);
+
+        // Past a normal lead, or on the way to the next base.
+        public static bool IsGoing(ulong id)
         {
-            if (liveRunners.Count == 0) return;
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            List<ulong> stale = null;
-            foreach (ulong id in liveRunners)
-            {
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null)
-                    (stale ?? (stale = new List<ulong>())).Add(id);
-            }
-
-            if (stale == null) return;
-
-            foreach (ulong id in stale)
-            {
-                liveRunners.Remove(id);
-                runnerLastBase.Remove(id);
-                forcedRunners.Remove(id);
-                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: pruned disconnected runner id:{id}");
-            }
+            if (!runnerLastBase.TryGetValue(id, out int last) || !TryGetPosition(id, out Vector3 pos)) return false;
+            float distance = Vector3.Distance(pos, Bases[last]);
+            if (distance > LEAD_LIMIT) return true;
+            if (distance <= BASE_RADIUS) return false;
+            Vector3 towardsNext = Flat(Bases[(last + 1) % 4] - Bases[last]).normalized;
+            return Vector3.Dot(GetVelocity(id), towardsNext) >= GOING_SPEED;
         }
 
-        // Returns true when every live runner is standing on the base they last touched.
-        private static bool AllRunnersOnBase()
-        {
-            var pm = PlayerManager.Instance;
-            if (pm == null) return false;
+        public static bool AnyRunnerGoing() => liveRunners.Any(IsGoing);
 
-            foreach (ulong id in liveRunners)
-            {
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
-                runnerLastBase.TryGetValue(id, out int baseIdx);
-                if (Vector3.Distance(player.PlayerBody.transform.position, Bases[baseIdx]) > BASE_RADIUS)
-                    return false;
-            }
+        public static bool IsBeyondLead(ulong id) =>
+            runnerLastBase.TryGetValue(id, out int last)
+            && TryGetPosition(id, out Vector3 pos)
+            && Vector3.Distance(pos, Bases[last]) > LEAD_LIMIT;
 
-            return true;
-        }
+        // A fielder is at this base with the ball under control.
+        public static bool DefenceHoldsBase(int baseIdx) =>
+            BallAtBase(baseIdx) && DefenceHasBall();
 
         public static string GetRunnerStatus()
         {
@@ -335,11 +284,175 @@ namespace PuckBaseball
                 sb.Append($"id:{id}@{BaseNames[b]}");
                 if (forcedRunners.TryGetValue(id, out int forced))
                     sb.Append($"(forced→{BaseNames[forced]})");
+                if (mustTagUp.Contains(id))
+                    sb.Append("(must tag up)");
             }
             return sb.ToString();
         }
 
-        // ── Per-frame checks ─────────────────────────────────────────────────
+        // ── What happens at the plate ────────────────────────────────────────
+
+        // The bases count from here: on a foul or a caught fly runners return to them.
+        public static void OnPitch()
+        {
+            baseAtPitch.Clear();
+            foreach (var kvp in runnerLastBase)
+                baseAtPitch[kvp.Key] = kvp.Value;
+        }
+
+        public static void OnContact(ulong batterId)
+        {
+            airborneBatterId = batterId;
+            airborneBatterBase = 0;
+        }
+
+        public static void OnFoul()
+        {
+            ReturnToBaseAtPitch();
+        }
+
+        // The batter is out. Everyone who is off their base has to go back before they can advance.
+        public static void OnFlyCaught()
+        {
+            ReturnToBaseAtPitch();
+            foreach (ulong id in liveRunners)
+                if (!IsOnOwnBase(id))
+                    mustTagUp.Add(id);
+        }
+
+        private static void ReturnToBaseAtPitch()
+        {
+            BotAIManager.StopRunnerMovement(airborneBatterId);
+            airborneBatterId = ulong.MaxValue;
+            reachedHomeInAir.Clear();
+            foreach (ulong id in liveRunners)
+                if (baseAtPitch.TryGetValue(id, out int origin))
+                    runnerLastBase[id] = origin;
+        }
+
+        // The batter becomes a runner on a fair ball or a walk, and forces the runners in an
+        // unbroken row in front of him.
+        public static void RegisterBatterAsRunner(ulong batterId)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            var byBase = new Dictionary<int, ulong>();
+            foreach (ulong id in liveRunners)
+            {
+                if (!baseAtPitch.TryGetValue(id, out int origin) && !runnerLastBase.TryGetValue(id, out origin)) continue;
+                byBase[origin] = id;
+            }
+
+            int reached = airborneBatterId == batterId ? airborneBatterBase : 0;
+            airborneBatterId = ulong.MaxValue;
+            airborneBatterBase = 0;
+
+            liveRunners.Add(batterId);
+            runnerLastBase[batterId] = reached;
+            baseAtPitch[batterId] = 0;
+            pendingBatterRunnerId = batterId;
+            pendingBatterResultBase = reached > 0 ? reached : -1;
+            pendingBatterScored = false;
+
+            forcedRunners.Clear();
+            if (reached < 1) forcedRunners[batterId] = 1;
+            for (int b = 1; b <= 3 && byBase.TryGetValue(b, out ulong runner); b++)
+                if (runnerLastBase[runner] == b) // not if he has already taken the next base
+                    forcedRunners[runner] = (b + 1) % 4;
+
+            string forcedLog = string.Join(", ",
+                forcedRunners.Select(kv => $"id:{kv.Key}→{BaseNames[kv.Value]}"));
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{batterId} registered. Forced: [{forcedLog}]");
+        }
+
+        // Walk handling: teleport every forced runner (the new batter on 1B and any
+        // cascading runners) directly to their forced base. Runners forced home score
+        // immediately.
+        public static void TeleportForcedRunnersToBases()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            foreach (ulong runnerId in GetLiveRunners())
+            {
+                if (!forcedRunners.TryGetValue(runnerId, out int targetBase)) continue;
+                var player = PuckPlayers.ByClientId(runnerId);
+                if (player == null) continue;
+
+                forcedRunners.Remove(runnerId);
+                if (targetBase == 0)
+                {
+                    Score(runnerId, "walked in!");
+                    continue;
+                }
+
+                runnerLastBase[runnerId] = targetBase;
+                PlaceOnBase(runnerId);
+                GameChat.Send($"[BASE] {player.Username} walked to {BaseNames[targetBase]}");
+            }
+
+            // Walks aren't hits — clear the pending batter splash that
+            // RegisterBatterAsRunner set up. Otherwise a subsequent play's
+            // FlushPendingBatterResult would broadcast a stale "Single" for
+            // the walked batter.
+            ClearPendingBatterResult();
+        }
+
+        // Everyone goes on this many bases from where they were at the pitch, and the play is over:
+        // 4 for a home run, 2 when the ball bounces over the fence.
+        public static void AwardBases(int count, string reason)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            foreach (ulong id in GetLiveRunners())
+            {
+                int origin = baseAtPitch.TryGetValue(id, out int b) ? b : runnerLastBase[id];
+                int target = Mathf.Max(origin + count, runnerLastBase[id]);
+                if (target >= 4)
+                {
+                    Score(id, "scores!");
+                    continue;
+                }
+                runnerLastBase[id] = target;
+                TrackBatterResult(id, target);
+                PlaceOnBase(id);
+            }
+            EndPlay(reason);
+        }
+
+        // Everyone starts running or throwing. Called for a fair ball, and without one when a runner
+        // is stealing as the pitch ends, the pitcher throws to a base, or runners may tag up.
+        public static void BeginPlay(string reason, bool steal)
+        {
+            settledTimer = 0f;
+            moundTimer = 0f;
+            calmTimer = 0f;
+            stealPlay = steal;
+            runsThisPlay = 0;
+            lastEventTime = Time.time;
+            lastMoveTime = Time.time;
+            movementMarks.Clear();
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: play begins ({reason}). {GetRunnerStatus()}");
+
+            // Runners who got home while a fair ball was in the air
+            foreach (ulong id in reachedHomeInAir.ToArray())
+                Score(id, "scores!");
+            reachedHomeInAir.Clear();
+
+            GameStateManager.TransitionTo(BaseballState.InPlay);
+        }
+
+        // For a new ball on the mound: leads are fine, but nobody starts halfway to the next base.
+        public static void ReturnWanderers()
+        {
+            foreach (ulong id in liveRunners)
+            {
+                if (!TryGetPosition(id, out Vector3 pos)) continue;
+                if (Vector3.Distance(pos, Bases[runnerLastBase[id]]) > LEAD_LIMIT)
+                    PlaceOnBase(id);
+            }
+        }
+
+        // ── Checks ───────────────────────────────────────────────────────────
 
         private void Update()
         {
@@ -350,135 +463,336 @@ namespace PuckBaseball
             checkTimer = 0f;
 
             PruneDisconnectedRunners();
+            ShowOccupiedBases();
 
+            if (!BallManager.IsBallLive) return;
+
+            bool inAir  = FoulDetector.BallInPlay;
             bool inPlay = GameStateManager.CurrentState == BaseballState.InPlay;
+            int  before = epoch;
 
-            // Advancing bases requires a live ball. Outside InPlay (PrePitch /
-            // Pitching) a runner who wanders off the bag can't claim the next
-            // base — stealing is disallowed. Walks bypass this by teleporting
-            // through TeleportForcedRunnersToBases.
-            if (liveRunners.Count > 0 && inPlay)
-                CheckBaseTouching();
+            if (inAir) FollowAirborneBatter();
+            CheckBases(inAir);
+            if (epoch != before || inAir) return;
 
-            // Pickoff at base: enforced in any state so a runner who leaves the
-            // bag during PrePitch/Pitching is at risk if a fielder brings the
-            // ball to that bag.
-            if (liveRunners.Count > 0)
-                CheckPickoffOuts();
+            if (!CheckBallAtBase()) CheckTagOuts();
+            if (epoch != before || !inPlay) return;
 
-            if (!inPlay)
-            {
-                settledTimer = 0f;
-                return;
-            }
-
-            CheckForceOuts();
-            CheckTagOuts();
-
-            // All runners scored or put out — play over immediately
-            if (liveRunners.Count == 0)
-            {
-                settledTimer = 0f;
-                GameStateManager.TransitionTo(BaseballState.PlayDead);
-                FlushPendingBatterResult();
-                BallManager.Server_RespawnBall();
-                return;
-            }
-
-            // All remaining runners are safely standing on bases — end play after settle time
-            if (AllRunnersOnBase())
-            {
-                settledTimer += CHECK_INTERVAL;
-                if (settledTimer >= SETTLED_REQUIRED)
-                {
-                    settledTimer = 0f;
-                    SnapNonForcedRunnersToBase();
-                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: all runners settled, ending play");
-                    GameStateManager.TransitionTo(BaseballState.PlayDead);
-                    FlushPendingBatterResult();
-                    BallManager.Server_RespawnBall();
-                }
-            }
-            else
-            {
-                settledTimer = 0f;
-            }
+            CheckPlayEnd();
         }
 
-        private static void CheckBaseTouching()
+        private static void FollowAirborneBatter()
         {
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
+            if (airborneBatterBase >= 3 || !TryGetPosition(airborneBatterId, out Vector3 pos)) return;
+            if (Touches(pos, airborneBatterBase + 1)) airborneBatterBase++;
+        }
 
-            // Wii Baseball has no stealing — advances only count during InPlay.
-            // The exception is a forced runner whose force target matches the next
-            // base: the walked batter (and any cascade-forced runners) must still be
-            // allowed to walk to their forced base during PrePitch so the walk
-            // resolves cleanly.
-            bool inPlay = GameStateManager.CurrentState == BaseballState.InPlay;
-
-            foreach (ulong id in liveRunners.ToArray())
+        private static void CheckBases(bool inAir)
+        {
+            foreach (ulong id in GetLiveRunners())
             {
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
+                if (reachedHomeInAir.Contains(id) || !TryGetPosition(id, out Vector3 pos)) continue;
 
-                Vector3 pos = player.PlayerBody.transform.position;
-                runnerLastBase.TryGetValue(id, out int current);
+                int current = runnerLastBase[id];
+                bool forced = forcedRunners.TryGetValue(id, out int forcedTo);
+
+                if (current != 0 && Touches(pos, current))
+                {
+                    if (offBase.Remove(id))
+                    {
+                        if (!forced && !inAir && overrunId != id && DefenceHoldsBase(current))
+                        {
+                            RecordOut(id, $"{Name(id)} tagged going back to {BaseNames[current]}");
+                            return;
+                        }
+                        if (overrunId == id) overrunId = ulong.MaxValue;
+                    }
+                    mustTagUp.Remove(id);
+                    continue;
+                }
+                if (current != 0) offBase.Add(id);
+
                 int next = (current + 1) % 4;
+                if (mustTagUp.Contains(id) || !Touches(pos, next)) continue;
+                if (next != 0 && IsHeldByOtherRunner(id, next)) continue;
 
-                if (Vector3.Distance(pos, Bases[next]) > BASE_RADIUS) continue;
-                if (IsBaseOccupiedByOtherRunner(id, next, pm)) continue;
-
-                bool forcedHere = forcedRunners.TryGetValue(id, out int forcedTarget)
-                                  && forcedTarget == next;
-                if (!inPlay && !forcedHere) continue;
-
-                runnerLastBase[id] = next;
-                forcedRunners.Remove(id); // arrived safely — force obligation fulfilled
-                TrackBatterResult(id, next);
+                if (!forced && !inAir && DefenceHoldsBase(next))
+                {
+                    RecordOut(id, $"{Name(id)} tagged out at {BaseNames[next]}");
+                    return;
+                }
 
                 if (next == 0)
                 {
-                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} scores!");
-                    GameChat.Send($"[RUN] {player.Username.Value} scores!");
-                    InningManager.Server_AddRun();
-                    BotAIManager.StopRunnerMovement(id, brake: false);
-                    liveRunners.Remove(id);
-                    runnerLastBase.Remove(id);
-                    // Send runner back to bench so they aren't frozen at home plate
-                    var scoredPos = PositionManager.GetPositionForPlayer(player);
-                    int benchIdx  = SpawnPointManager.GetBenchIndexForPosition(scoredPos);
-                    Vector3 bench = SpawnPointManager.GetBenchPosition(InningManager.BattingTeam, benchIdx);
-                    if (bench != Vector3.zero)
-                        BatterManager.SendPlayerToBench(player, bench);
-                    BatterManager.KeepPlayerSticklessOnBench(id);
+                    if (inAir) reachedHomeInAir.Add(id);
+                    else Score(id, stealPlay ? "steals home!" : "scores!");
+                    continue;
                 }
-                else
+
+                runnerLastBase[id] = next;
+                offBase.Remove(id);
+                if (forced && forcedTo == next) forcedRunners.Remove(id);
+                lastEventTime = Time.time;
+                TrackBatterResult(id, next);
+                if (id == pendingBatterRunnerId && next == 1)
                 {
-                    Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} on {BaseNames[next]}");
-                    GameChat.Send($"[BASE] {player.Username.Value} on {BaseNames[next]}");
+                    overrunId = id;
+                    overrunUntil = Time.time + OVERRUN_SECONDS;
                 }
+
+                bool stolen = GameStateManager.CurrentState != BaseballState.InPlay || stealPlay;
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} {(stolen ? "steals" : "on")} {BaseNames[next]}");
+                if (!inAir)
+                    GameChat.Send(stolen
+                        ? $"[STEAL] {Name(id)} steals {BaseNames[next]}!"
+                        : $"[BASE] {Name(id)} on {BaseNames[next]}");
             }
         }
 
-        private static bool IsBaseOccupiedByOtherRunner(ulong runnerId, int baseIdx, PlayerManager pm)
+        // A runner has a right to his base unless he is forced off it or has clearly left.
+        private static bool IsHeldByOtherRunner(ulong runnerId, int baseIdx)
         {
-            if (baseIdx == 0) return false; // home is crossed, not held like an occupied base
-
-            Vector3 basePos = Bases[baseIdx];
             foreach (ulong otherId in liveRunners)
             {
-                if (otherId == runnerId) continue;
-                if (!runnerLastBase.TryGetValue(otherId, out int otherBase)) continue;
-                if (otherBase != baseIdx) continue;
+                if (otherId == runnerId || forcedRunners.ContainsKey(otherId)) continue;
+                if (runnerLastBase[otherId] != baseIdx || !TryGetPosition(otherId, out Vector3 pos)) continue;
+                if (Vector3.Distance(pos, Bases[baseIdx]) <= LEAD_LIMIT) return true;
+            }
+            return false;
+        }
 
-                var other = pm.GetPlayerByClientId(otherId);
-                if (other?.PlayerBody == null) continue;
-                if (Vector3.Distance(other.PlayerBody.transform.position, basePos) <= BASE_RADIUS)
-                    return true;
+        // Force outs, and runners who left before a catch. Returns true if someone is out.
+        private static bool CheckBallAtBase()
+        {
+            foreach (var kvp in forcedRunners)
+            {
+                if (!BallAtBase(kvp.Value)) continue;
+                RecordOut(kvp.Key, $"force out at {BaseNames[kvp.Value]}: {Name(kvp.Key)}");
+                return true;
+            }
+            foreach (ulong id in mustTagUp)
+            {
+                if (!BallAtBase(runnerLastBase[id])) continue;
+                RecordOut(id, $"doubled off at {BaseNames[runnerLastBase[id]]}: {Name(id)}");
+                return true;
+            }
+            return false;
+        }
+
+        private static void CheckTagOuts()
+        {
+            if (liveRunners.Count == 0 || !DefenceHasBall()) return;
+
+            Vector3 ballPos = BallManager.GetBallPosition();
+            foreach (ulong id in liveRunners)
+            {
+                if (!TryGetPosition(id, out Vector3 pos)) continue;
+                if (Vector3.Distance(ballPos, pos) > TAG_RADIUS) continue;
+                if (Touches(pos, runnerLastBase[id]) || IsOverrunningFirst(id, pos)) continue;
+
+                RecordOut(id, $"tag out: {Name(id)}");
+                return;
+            }
+        }
+
+        // The batter can't stop on 1B at full speed, so he may run through it.
+        private static bool IsOverrunningFirst(ulong id, Vector3 pos)
+        {
+            if (id != overrunId) return false;
+            Vector3 towardsSecond = Flat(Pos2B - Pos1B).normalized;
+            if (Time.time <= overrunUntil && Vector3.Dot(Flat(pos - Pos1B), towardsSecond) < OVERRUN_TURN) return true;
+            overrunId = ulong.MaxValue;
+            return false;
+        }
+
+        private static void CheckPlayEnd()
+        {
+            if (liveRunners.Count == 0)
+            {
+                EndPlay("no runners left");
+                return;
             }
 
-            return false;
+            bool unfinished = forcedRunners.Count > 0 || mustTagUp.Count > 0;
+
+            bool settled = !unfinished && liveRunners.All(id =>
+                !TryGetPosition(id, out Vector3 pos) || Touches(pos, runnerLastBase[id]) || IsOverrunningFirst(id, pos));
+            settledTimer = settled ? settledTimer + CHECK_INTERVAL : 0f;
+            if (settledTimer >= SETTLED_REQUIRED)
+            {
+                EndPlay("all runners settled");
+                return;
+            }
+
+            bool calm = !unfinished && !AnyRunnerGoing();
+            calmTimer = calm && stealPlay ? calmTimer + CHECK_INTERVAL : 0f;
+            if (calmTimer >= CALM_REQUIRED)
+            {
+                EndPlay("runners are staying");
+                return;
+            }
+
+            bool onMound = calm && BallManager.IsBallOnMound();
+            moundTimer = onMound ? moundTimer + CHECK_INTERVAL : 0f;
+            if (moundTimer >= MOUND_REQUIRED)
+            {
+                EndPlay("ball back on the mound");
+                return;
+            }
+
+            foreach (ulong id in liveRunners)
+            {
+                if (!TryGetPosition(id, out Vector3 pos)) continue;
+                if (movementMarks.TryGetValue(id, out Vector3 mark) && Vector3.Distance(mark, pos) < 1.5f) continue;
+                movementMarks[id] = pos;
+                lastMoveTime = Time.time;
+            }
+
+            if (Time.time - lastMoveTime >= IDLE_LIMIT)
+            {
+                // A batter or forced runner who just stands there would hold up the game.
+                foreach (var kvp in forcedRunners)
+                {
+                    lastMoveTime = Time.time;
+                    RecordOut(kvp.Key, $"{Name(kvp.Key)} didn't run to {BaseNames[kvp.Value]}");
+                    return;
+                }
+                EndPlay("nobody is moving");
+            }
+            else if (Time.time - lastEventTime >= PLAY_LIMIT)
+            {
+                foreach (var kvp in forcedRunners.OrderBy(kv => kv.Value == 0 ? 0 : 4 - kv.Value).ToArray())
+                {
+                    if (kvp.Value == 0) Score(kvp.Key, "scores!");
+                    else runnerLastBase[kvp.Key] = kvp.Value;
+                }
+                EndPlay("time limit");
+            }
+        }
+
+        private static void EndPlay(string reason)
+        {
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: play over ({reason}). {GetRunnerStatus()}");
+            ResolveSharedBases();
+            ClearPlay();
+            GameStateManager.TransitionTo(BaseballState.PlayDead);
+            FlushPendingBatterResult(Time.time - lastOutTime < HIT_AFTER_OUT_DELAY ? HIT_AFTER_OUT_DELAY : 0f);
+            BallManager.Server_RespawnBall();
+        }
+
+        // Two runners can end up with the same base if the first leaves it and comes back.
+        // It belongs to him, and the one behind goes back one.
+        private static void ResolveSharedBases()
+        {
+            int limit = 4;
+            foreach (ulong id in GetLiveRunners())
+            {
+                int own = Mathf.Min(runnerLastBase[id], limit - 1);
+                if (own < 1) own = 1;
+                limit = own;
+                if (own == runnerLastBase[id]) continue;
+                runnerLastBase[id] = own;
+                PlaceOnBase(id);
+            }
+        }
+
+        private static void ShowOccupiedBases()
+        {
+            int bases = 0;
+            foreach (ulong id in liveRunners)
+                if (runnerLastBase.TryGetValue(id, out int last) && last > 0) bases |= 1 << (last - 1);
+            if (bases == AtBatManager.Bases) return;
+
+            AtBatManager.Bases = bases;
+            AtBatManager.Server_Resend();
+        }
+
+        // Drop runners whose player or body has disappeared. Runs every tick so stale
+        // entries don't pile up outside the InPlay window.
+        private static void PruneDisconnectedRunners()
+        {
+            foreach (ulong id in liveRunners.Where(id => PuckPlayers.ByClientId(id)?.PlayerBody == null).ToArray())
+            {
+                Forget(id);
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: pruned disconnected runner id:{id}");
+            }
+        }
+
+        // ── Results ──────────────────────────────────────────────────────────
+
+        private static void Score(ulong id, string how)
+        {
+            var player = PuckPlayers.ByClientId(id);
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} scores");
+            GameChat.Send($"[RUN] {Name(id)} {how}");
+            TrackBatterResult(id, 0);
+            BotAIManager.StopRunnerMovement(id);
+            Forget(id);
+            runsThisPlay++;
+            lastEventTime = Time.time;
+            InningManager.Server_AddRun();
+
+            if (player == null) return;
+            SendToBench(id);
+            BatterManager.KeepPlayerSticklessOnBench(id);
+        }
+
+        private static void RecordOut(ulong runnerId, string reason)
+        {
+            bool forced = forcedRunners.ContainsKey(runnerId);
+            int origin = baseAtPitch.TryGetValue(runnerId, out int b) ? b : runnerLastBase[runnerId];
+            bool isBatter = runnerId == pendingBatterRunnerId;
+
+            BatterManager.RestoreStickForPlayerId(runnerId);
+            BotAIManager.StopRunnerMovement(runnerId);
+            Forget(runnerId);
+
+            // The runners in front of him no longer have to run.
+            foreach (ulong id in forcedRunners.Keys.ToArray())
+                if (baseAtPitch.TryGetValue(id, out int ahead) && ahead > origin)
+                    forcedRunners.Remove(id);
+
+            GameChat.Send($"[OUT] {reason}");
+            BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: {reason}");
+            BaseballAudioManager.PlayOut();
+            lastOutTime = lastEventTime = Time.time;
+
+            // The batter only reached because another runner was forced out: not a hit.
+            if (forced && !isBatter) ClearPendingBatterResult();
+
+            bool endsHalf = InningManager.Outs + 1 >= 3;
+            if (endsHalf)
+            {
+                if (forced && runsThisPlay > 0)
+                {
+                    InningManager.Server_CancelRuns(runsThisPlay);
+                    GameChat.Send("[RUN] Doesn't count: the inning ended on a force out");
+                }
+                FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
+            }
+            InningManager.Server_AddOut();
+
+            // At the third out InningManager.AdvanceHalfInning → ClearBases benches everyone.
+            if (!endsHalf) SendToBench(runnerId);
+        }
+
+        // Lineup-exhaustion bailout: short rosters (HCBB-style with only
+        // pitcher + 3 OFs) can hit a state where every batter is on base and
+        // there's no one left to take the box. BatterManager calls this on
+        // the next-in-order runner to drop their base claim so they can
+        // re-enter the batter's box. Silent — no chat / no out / no result
+        // splash; this is a mechanical cycle, not a play.
+        private static void RecycleRunnerAsBatter(ulong runnerId)
+        {
+            if (!liveRunners.Contains(runnerId)) return;
+            Forget(runnerId);
+            // Safe no-op if the runner has no tossed-stick state. Skipping it
+            // would leave a runner-from-a-fair-hit holding their tossed stick
+            // when they step back into the batter's box.
+            BatterManager.RestoreStickForPlayerId(runnerId);
+            BotAIManager.StopRunnerMovement(runnerId);
+            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{runnerId} recycled to batter (lineup exhausted)");
         }
 
         private static void TrackBatterResult(ulong runnerId, int baseIdx)
@@ -522,36 +836,6 @@ namespace PuckBaseball
             ClearPendingBatterResult();
         }
 
-        // Snap any live, non-forced runner whose body is off their last-touched
-        // base back onto the bag when a play ends. Prevents mid-run runners from
-        // getting frozen between bases by the BotAIManager runner lock.
-        private static void SnapNonForcedRunnersToBase()
-        {
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            foreach (ulong id in liveRunners)
-            {
-                if (forcedRunners.ContainsKey(id)) continue;
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
-                if (!runnerLastBase.TryGetValue(id, out int baseIdx)) continue;
-
-                Vector3 basePos = Bases[baseIdx];
-                Vector3 current = player.PlayerBody.transform.position;
-                if (Vector3.Distance(current, basePos) <= BASE_RADIUS) continue;
-
-                // Preserve current Y so we don't fling the body through the ground.
-                player.PlayerBody.transform.position = new Vector3(basePos.x, current.y, basePos.z);
-                var rb = player.PlayerBody.Rigidbody;
-                if (rb != null)
-                {
-                    rb.linearVelocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
-                }
-            }
-        }
-
         private static void ClearPendingBatterResult()
         {
             pendingBatterRunnerId = ulong.MaxValue;
@@ -559,228 +843,73 @@ namespace PuckBaseball
             pendingBatterScored = false;
         }
 
-        private static void CheckForceOuts()
+        // ── Helpers ──────────────────────────────────────────────────────────
+
+        private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+        private static string Name(ulong id) => PuckPlayers.ByClientId(id)?.Username ?? $"id:{id}";
+
+        private static bool Touches(Vector3 pos, int baseIdx) =>
+            Vector3.Distance(pos, Bases[baseIdx]) <= BASE_RADIUS;
+
+        private static bool TryGetPosition(ulong id, out Vector3 pos)
         {
-            if (forcedRunners.Count == 0) return;
-
-            var ball = BallManager.CurrentBall;
-            if (ball == null) return;
-            if (BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam) return;
-
-            Vector3 ballPos = ball.transform.position;
-
-            for (int baseIdx = 0; baseIdx <= 3; baseIdx++)
-            {
-                if (Vector3.Distance(ballPos, Bases[baseIdx]) > BASE_RADIUS) continue;
-
-                foreach (var kvp in forcedRunners.ToArray())
-                {
-                    if (kvp.Value != baseIdx) continue;
-
-                    ulong runnerId = kvp.Key;
-                    runnerLastBase.TryGetValue(runnerId, out int runnerBase);
-                    if (baseIdx != 0 && runnerBase >= baseIdx) continue; // already safe at or past this base
-
-                    var pm   = PlayerManager.Instance;
-                    string name = pm?.GetPlayerByClientId(runnerId)?.Username.Value.ToString()
-                                  ?? $"id:{runnerId}";
-                    RecordOut(runnerId, $"force out at {BaseNames[baseIdx]}: {name}");
-                    return; // one out per tick — let the play resolve before checking again
-                }
-            }
+            var body = PuckPlayers.ByClientId(id)?.PlayerBody;
+            pos = body != null ? body.transform.position : Vector3.zero;
+            return body != null;
         }
 
-        private static void CheckTagOuts()
+        private static Vector3 GetVelocity(ulong id)
         {
-            if (liveRunners.Count == 0) return;
-
-            var ball = BallManager.CurrentBall;
-            if (ball == null) return;
-            if (BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam) return;
-
-            Vector3 ballPos = ball.transform.position;
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            foreach (ulong id in liveRunners.ToArray())
-            {
-                if (forcedRunners.ContainsKey(id)) continue; // forced runners use force-out path
-
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
-
-                Vector3 runnerPos = player.PlayerBody.transform.position;
-                if (Vector3.Distance(ballPos, runnerPos) > TAG_RADIUS) continue;
-
-                // Runner is safe if standing on their current base
-                runnerLastBase.TryGetValue(id, out int currentBase);
-                if (Vector3.Distance(runnerPos, Bases[currentBase]) <= BASE_RADIUS) continue;
-
-                RecordOut(id, $"tag out: {player.Username.Value}");
-                return; // one out per tick — let the play resolve before checking again
-            }
+            var rb = PuckPlayers.ByClientId(id)?.PlayerBody?.Rigidbody;
+            return rb != null && !rb.isKinematic ? Flat(rb.linearVelocity) : Vector3.zero;
         }
 
-        // Pickoff: a runner who has stepped off their last-touched base is out
-        // when a fielding-team player brings the ball to that base. This is the
-        // "you have to go back to your bag" rule that makes stealing risky.
-        private static void CheckPickoffOuts()
+        private static bool BallAtBase(int baseIdx) =>
+            BallManager.CurrentBall != null
+            && BallManager.PuckLastTouchedByTeam == InningManager.FieldingTeam
+            && Touches(BallManager.GetBallPosition(), baseIdx);
+
+        // Under control: a slow ball with a fielder next to it.
+        public static bool DefenceHasBall()
         {
             var ball = BallManager.CurrentBall;
-            if (ball == null) return;
-            if (BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam) return;
+            if (ball?.Rigidbody == null || BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam) return false;
+            if (!ball.Rigidbody.isKinematic && ball.Rigidbody.linearVelocity.magnitude > CONTROL_SPEED) return false;
 
-            Vector3 ballPos = ball.transform.position;
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            foreach (ulong id in liveRunners.ToArray())
-            {
-                if (forcedRunners.ContainsKey(id)) continue; // forced runners handled by force-out path
-                if (!runnerLastBase.TryGetValue(id, out int baseIdx)) continue;
-                if (baseIdx == 0) continue; // already scored at home; nothing to pick off
-
-                if (Vector3.Distance(ballPos, Bases[baseIdx]) > BASE_RADIUS) continue;
-
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
-                if (Vector3.Distance(player.PlayerBody.transform.position, Bases[baseIdx]) <= BASE_RADIUS) continue;
-
-                RecordOut(id, $"picked off at {BaseNames[baseIdx]}: {player.Username.Value}");
-                return; // one out per tick — let the play resolve before checking again
-            }
+            return IsFielderNear(ball.transform.position);
         }
 
-        // Tag-up enforcement: called by AtBatManager on a caught fly. Any live
-        // runner who is not standing on their last-touched base is doubled off.
-        // Records outs without transitioning state — the caller drives the play
-        // back to PrePitch once outs are tallied.
-        public static void EnforceTagUp(string reason)
+        public static bool IsFielderNear(Vector3 pos) =>
+            PuckPlayers.All.Any(p => p?.PlayerBody != null
+                && p.Team == InningManager.FieldingTeam
+                && Vector3.Distance(p.PlayerBody.transform.position, pos) <= FIELDER_REACH);
+
+        private static void PlaceOnBase(ulong id)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
-            if (liveRunners.Count == 0) return;
-
-            var pm = PlayerManager.Instance;
-            if (pm == null) return;
-
-            foreach (ulong id in liveRunners.ToArray())
-            {
-                if (!liveRunners.Contains(id)) continue; // half-inning may have ended mid-loop
-                if (!runnerLastBase.TryGetValue(id, out int baseIdx)) continue;
-
-                var player = pm.GetPlayerByClientId(id);
-                if (player?.PlayerBody == null) continue;
-
-                if (Vector3.Distance(player.PlayerBody.transform.position, Bases[baseIdx]) <= BASE_RADIUS)
-                    continue; // standing on their bag — tagged up
-
-                string name = player.Username.Value.ToString();
-                RecordOut(id, $"doubled off at {BaseNames[baseIdx]} ({reason}): {name}", transitionState: false);
-            }
+            var body = PuckPlayers.ByClientId(id)?.PlayerBody;
+            if (body == null) return;
+            BotAIManager.StopRunnerMovement(id);
+            offBase.Remove(id);
+            int own = runnerLastBase[id];
+            Vector3 towardsNext = Flat(Bases[(own + 1) % 4] - Bases[own]);
+            body.Server_Teleport(Bases[own], Quaternion.LookRotation(towardsNext));
         }
 
-        // Lineup-exhaustion bailout: short rosters (HCBB-style with only
-        // pitcher + 3 OFs) can hit a state where every batter is on base and
-        // there's no one left to take the box. BatterManager calls this on
-        // the next-in-order runner to drop their base claim so they can
-        // re-enter the batter's box. Silent — no chat / no out / no result
-        // splash; this is a mechanical cycle, not a play.
-        private static void RecycleRunnerAsBatter(ulong runnerId)
+        private static void SendToBench(ulong id)
         {
-            if (!liveRunners.Contains(runnerId)) return;
-            liveRunners.Remove(runnerId);
-            forcedRunners.Remove(runnerId);
-            runnerLastBase.Remove(runnerId);
-            // Safe no-op if the runner has no tossed-stick state. Skipping it
-            // would leave a runner-from-a-fair-hit holding their tossed stick
-            // when they step back into the batter's box.
-            BatterManager.RestoreStickForPlayerId(runnerId);
-            BotAIManager.StopRunnerMovement(runnerId, brake: false);
-            // Recompute the force chain: removing a runner from the bases can
-            // un-force the runners behind them (e.g. 1B empties → runner on
-            // 2B is no longer forced). Without this, CheckForceOuts could
-            // record a phantom force-out against a runner whose forced-target
-            // base is now unreachable in the chain.
-            RecomputeForcedRunners();
-            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{runnerId} recycled to batter (lineup exhausted)");
-        }
-
-        // A runner on base N is forced iff every base 1..N is occupied — the
-        // chain back to home plate (where the next batter stands) must be
-        // unbroken. Called after RecycleRunnerAsBatter so the remaining
-        // runners' forced state matches reality. RegisterBatterAsRunner does
-        // its own rebuild on the next walk/fair-hit, so this only has to
-        // bridge the window between recycle and that next event.
-        private static void RecomputeForcedRunners()
-        {
-            ulong? base1Id = null, base2Id = null, base3Id = null;
-            foreach (var kvp in runnerLastBase)
+            try
             {
-                if (!liveRunners.Contains(kvp.Key)) continue;
-                switch (kvp.Value)
-                {
-                    case 1: base1Id = kvp.Key; break;
-                    case 2: base2Id = kvp.Key; break;
-                    case 3: base3Id = kvp.Key; break;
-                }
+                var player = PuckPlayers.ByClientId(id);
+                if (player == null) return;
+                var pos = PositionManager.GetPositionForPlayer(player);
+                var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
+                if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
             }
-
-            forcedRunners.Clear();
-            if (base1Id.HasValue)
-                forcedRunners[base1Id.Value] = 2;
-            if (base1Id.HasValue && base2Id.HasValue)
-                forcedRunners[base2Id.Value] = 3;
-            if (base1Id.HasValue && base2Id.HasValue && base3Id.HasValue)
-                forcedRunners[base3Id.Value] = 0; // home
-        }
-
-        private static void RecordOut(ulong runnerId, string reason, bool transitionState = true)
-        {
-            liveRunners.Remove(runnerId);
-            forcedRunners.Remove(runnerId);
-            runnerLastBase.Remove(runnerId);
-            BatterManager.RestoreStickForPlayerId(runnerId);
-            BotAIManager.StopRunnerMovement(runnerId, brake: true);
-
-            GameChat.Send($"[OUT] {reason}");
-            BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
-            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: {reason}");
-            BaseballAudioManager.PlayOut();
-
-            bool endsHalf = InningManager.Outs + 1 >= 3;
-            if (endsHalf)
-                FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
-            InningManager.Server_AddOut();
-
-            if (!endsHalf)
+            catch (System.Exception ex)
             {
-                // Send the retired runner to their bench slot.
-                try
-                {
-                    var pm     = PlayerManager.Instance;
-                    var player = pm?.GetPlayerByClientId(runnerId);
-                    if (player != null)
-                    {
-                        var pos   = PositionManager.GetPositionForPlayer(player);
-                        var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
-                        if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
-                    }
-                }
-                catch { }
-
-                // Caller (EnforceTagUp) tallies several outs in one pass and
-                // drives the state change itself. Returning before the snap is
-                // required: snapping mid-loop would put runners the tag-up check
-                // hasn't reached yet back on their bags, so they'd read as
-                // tagged up and escape being doubled off.
-                if (!transitionState) return;
-
-                SnapNonForcedRunnersToBase();
-                GameStateManager.TransitionTo(BaseballState.PlayDead);
-                FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
-                BallManager.Server_RespawnBall();
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseRunnerTracker: could not bench id:{id}: {ex.Message}");
             }
-            // If endsHalf, InningManager.AdvanceHalfInning → ClearBases benches remaining runners
         }
     }
 }

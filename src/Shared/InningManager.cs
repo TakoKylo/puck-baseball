@@ -23,6 +23,9 @@ namespace PuckBaseball
 
         public static bool GameOver { get; private set; } = false;
 
+        // Set by the server's game mode config.
+        public static int RegulationInnings { get; set; } = 9;
+
         // Events fired on all clients after sync
         public static event Action OnStateChanged;
 
@@ -35,10 +38,8 @@ namespace PuckBaseball
         {
             if (initialized) return;
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+            ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager initialized");
@@ -50,10 +51,8 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
+                ModeEvents.Unsubscribe<GameStateChanged>(OnGamePhaseChanged);
             }
             catch { }
 
@@ -68,7 +67,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager shutdown");
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
 
@@ -85,7 +84,7 @@ namespace PuckBaseball
             }
         }
 
-        private static void OnGamePhaseChanged(Dictionary<string, object> message)
+        private static void OnGamePhaseChanged(GameStateChanged message)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -137,6 +136,21 @@ namespace PuckBaseball
             BroadcastState();
         }
 
+        // Runs scored during a play don't count if it ends the half-inning with a force out.
+        public static void Server_CancelRuns(int count)
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            if (BattingTeam == PlayerTeam.Blue)
+                HomeRuns = Mathf.Max(0, HomeRuns - count);
+            else
+                AwayRuns = Mathf.Max(0, AwayRuns - count);
+
+            Debug.Log($"[{Plugin.MOD_NAME}] InningManager: {count} run(s) taken back (home={HomeRuns} away={AwayRuns})");
+            SyncGameScore();
+            BroadcastState();
+        }
+
         public static void Server_AddRunForTeam(PlayerTeam team)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
@@ -177,9 +191,9 @@ namespace PuckBaseball
                 Inning++;
             }
 
-            // Past 9 innings: end only when there's a winner. A tied score sends us
+            // Past regulation: end only when there's a winner. A tied score sends us
             // to extras instead of ending the game.
-            if (Inning > 9 && HomeRuns != AwayRuns)
+            if (Inning > RegulationInnings && HomeRuns != AwayRuns)
             {
                 GameOver = true;
                 Debug.Log($"[{Plugin.MOD_NAME}] InningManager: game over (home={HomeRuns} away={AwayRuns})");
@@ -198,15 +212,7 @@ namespace PuckBaseball
             BaseballResultSplash.Broadcast(BaseballResultSplashType.ChangeSides);
 
             // Advance period in the game engine so the scoreboard reflects the inning
-            try
-            {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetGameState(GamePhase.FaceOff, null, Inning, null, null, null);
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[{Plugin.MOD_NAME}] InningManager: error advancing period: {ex.Message}");
-            }
+            ServerHooks.StartHalfInning(Inning);
 
             // Always teleport the new fielding team. SpawnPointManager listens for
             // FaceOff phase changes, but if the game was already in FaceOff (e.g. a
@@ -234,22 +240,13 @@ namespace PuckBaseball
             BroadcastState();
         }
 
-        private static void EndGame()
-        {
-            try
-            {
-                // Let the game engine know it's over by setting a very short timer
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetGameState(null, 5, null, null, null, null);
-            }
-            catch { }
-        }
+        private static void EndGame() => ServerHooks.EndGame();
 
         private static void SyncGameScore()
         {
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+                var gm = Managers.Game;
                 if (gm == null) return;
                 // Blue = Home, Red = Away
                 gm.Server_SetGameState(null, null, null, HomeRuns, AwayRuns, null);
@@ -261,6 +258,9 @@ namespace PuckBaseball
         }
 
         // ── Networking ───────────────────────────────────────────────────────
+
+        // For a client that has just joined or switched to baseball.
+        public static void Server_Resend() => BroadcastState();
 
         private static void BroadcastState()
         {

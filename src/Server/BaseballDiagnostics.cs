@@ -176,16 +176,9 @@ namespace PuckBaseball
         private static DiagnosticResult CheckCatcherRoles()
         {
             var ctx = new DiagnosticContext("catcher_roles");
-            var pm = PlayerManager.Instance;
-            if (pm == null)
-            {
-                ctx.Require(false, "PlayerManager missing");
-                return ctx.ToResult();
-            }
-
             int catchers = 0;
             GamePhase phase = GetPhase();
-            foreach (var player in pm.GetPlayers())
+            foreach (var player in PuckPlayers.All)
             {
                 if (player == null) continue;
                 if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) continue;
@@ -194,7 +187,7 @@ namespace PuckBaseball
                 catchers++;
                 PlayerRole expected = PositionManager.GetRoleForPosition(BaseballPosition.Catcher, player.Team);
                 ctx.Require(player.Role == expected,
-                    $"{player.Username.Value} catcher role={player.Role}, expected {expected} (phase={phase}, team={player.Team}, fielding={InningManager.FieldingTeam})");
+                    $"{player.Username} catcher role={player.Role}, expected {expected} (phase={phase}, team={player.Team}, fielding={InningManager.FieldingTeam})");
             }
 
             ctx.Note($"catchers={catchers}");
@@ -227,7 +220,7 @@ namespace PuckBaseball
                 return ctx.ToResult();
             }
 
-            Player batter = PlayerManager.Instance?.GetPlayerByClientId(batterId);
+            Player batter = PuckPlayers.ByClientId(batterId);
             if (batter == null)
             {
                 ctx.Require(false, $"bot batter {batterId} not found");
@@ -243,7 +236,7 @@ namespace PuckBaseball
             }
 
             ctx.Require(batter.PlayerBody?.Rigidbody != null, "bot batter has no body rigidbody");
-            ctx.Note($"batter={batter.Username.Value}, pitchActive={StrikeZone.IsPitchActive}");
+            ctx.Note($"batter={batter.Username}, pitchActive={StrikeZone.IsPitchActive}");
             return ctx.ToResult();
         }
 
@@ -364,24 +357,20 @@ namespace PuckBaseball
 
         private static GamePhase GetPhase()
         {
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-            return gm != null ? gm.GameState.Value.Phase : GamePhase.None;
+            var gm = Managers.Game;
+            return gm != null ? gm.Phase : GamePhase.None;
         }
 
         private static int CountRealPlayers()
         {
-            var pm = PlayerManager.Instance;
-            if (pm == null) return 0;
-            return pm.GetPlayers().Count(p => p != null
+            return PuckPlayers.All.Count(p => p != null
                                            && !BotIdentity.IsFakeClientId(p.OwnerClientId)
                                            && (p.Team == PlayerTeam.Blue || p.Team == PlayerTeam.Red));
         }
 
         private static int CountFakePlayers()
         {
-            var pm = PlayerManager.Instance;
-            if (pm == null) return 0;
-            return pm.GetPlayers().Count(p => p != null && BotIdentity.IsFakeClientId(p.OwnerClientId));
+            return PuckPlayers.All.Count(p => p != null && BotIdentity.IsFakeClientId(p.OwnerClientId));
         }
     }
 }

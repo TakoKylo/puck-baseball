@@ -30,13 +30,12 @@ namespace PuckBaseball
                 GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Strikeout);
                 BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
+                BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
                 InningManager.Server_AddOut();
                 if (!endsHalfInning)
                 {
-                    BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
                     Reset();
-                    GameStateManager.TransitionTo(BaseballState.PrePitch);
-                    BallManager.Server_RespawnBall();
+                    EndPitch();
                 }
                 else
                 {
@@ -50,8 +49,7 @@ namespace PuckBaseball
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Strike);
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
-                BallManager.Server_RespawnBall();
+                EndPitch();
                 BatterManager.LockBatterInBox(); // snap back to box and freeze
             }
         }
@@ -74,12 +72,10 @@ namespace PuckBaseball
                 {
                     BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
                     BaseRunnerTracker.TeleportForcedRunnersToBases();
-                    BotAIManager.QueueForcedBotRunners("walk"); // no-op for teleported runners
                 }
                 BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
-                BallManager.Server_RespawnBall();
+                EndPitch();
             }
             else
             {
@@ -87,10 +83,23 @@ namespace PuckBaseball
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
                 BaseballAudioManager.PlayBall();
                 Broadcast();
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
-                BallManager.Server_RespawnBall();
+                EndPitch();
                 BatterManager.LockBatterInBox();
             }
+        }
+
+        // The ball goes back to the pitcher, unless a runner is stealing: then it stays live and the
+        // catcher can throw him out. The same batter stays up either way.
+        private static void EndPitch()
+        {
+            if (BaseRunnerTracker.AnyRunnerGoing())
+            {
+                BallManager.Server_GiveToFieldingTeam();
+                BaseRunnerTracker.BeginPlay("runner going on the pitch", steal: true);
+                return;
+            }
+            GameStateManager.TransitionTo(BaseballState.PrePitch);
+            BallManager.Server_RespawnBall(afterPlay: false);
         }
 
         // Contact confirmed — defer fair/foul decision to FoulDetector.
@@ -99,17 +108,20 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("hit");
             BatterManager.BeginStickTossWatch();
+            BaseRunnerTracker.OnContact(BatterManager.CurrentBatterClientId ?? ulong.MaxValue);
             BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
             FoulDetector.StartBallInPlay(playerName);
         }
 
+        // With runners on base this is called at the catch, because the ball stays live and they may
+        // tag up. Otherwise a moment later, so that players see the catch before the ball is gone.
         public static void OnFlyOut(string batterName = "", string fielderName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("fly out");
 
             string who = string.IsNullOrEmpty(batterName)
-                ? (BatterManager.GetCurrentBatter()?.Username.Value.ToString() ?? "Batter")
+                ? (BatterManager.GetCurrentBatter()?.Username ?? "Batter")
                 : batterName;
             string caughtBy = string.IsNullOrEmpty(fielderName) ? "" : $" caught by {fielderName}";
             bool endsHalfInning = InningManager.Outs + 1 >= 3;
@@ -119,24 +131,20 @@ namespace PuckBaseball
             GameChat.Send($"[OUT] {who} flies out{caughtBy}!");
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
             BaseballAudioManager.PlayOut();
+            BatterManager.QueueBatterAdvance(retire: true);
             InningManager.Server_AddOut();
             Reset();
+            if (endsHalfInning) return;
 
-            if (!endsHalfInning)
+            BaseRunnerTracker.OnFlyCaught();
+            if (BaseRunnerTracker.HasRunners)
             {
-                // Tag-up: any live runner off their bag at this moment is doubled
-                // off. May add enough outs to end the half itself, in which case
-                // AdvanceHalfInning has already transitioned state and cleared bases.
-                int outsBefore = InningManager.Outs;
-                BaseRunnerTracker.EnforceTagUp("fly out");
-                bool tagUpEndedHalf = InningManager.Outs < outsBefore;
-
-                if (!tagUpEndedHalf)
-                {
-                    BatterManager.QueueBatterAdvance(retire: true);
-                    GameStateManager.TransitionTo(BaseballState.PrePitch);
-                    BallManager.Server_RespawnBall();
-                }
+                BaseRunnerTracker.BeginPlay("fly caught", steal: false);
+            }
+            else
+            {
+                GameStateManager.TransitionTo(BaseballState.PrePitch);
+                BallManager.Server_RespawnBall();
             }
         }
 
@@ -150,11 +158,22 @@ namespace PuckBaseball
             {
                 ulong id = BatterManager.CurrentBatterClientId.Value;
                 BaseRunnerTracker.RegisterBatterAsRunner(id);
-                BotAIManager.QueueForcedBotRunners("fair hit");
             }
-            GameStateManager.TransitionTo(BaseballState.InPlay);
+            BaseRunnerTracker.BeginPlay("fair ball", steal: false);
             BatterManager.QueueBatterAdvance(retire: false); // fires when ball goes out of play
             Reset();
+        }
+
+        // Over the fence without touching the ground. Everyone scores without having to run.
+        public static void OnHomeRun(string playerName = "")
+        {
+            if (!NetworkManager.Singleton.IsServer || !BatterManager.CurrentBatterClientId.HasValue) return;
+            PitchRecorder.CancelPlayback("home run");
+            GameChat.Send($"[HOME RUN!] {(string.IsNullOrEmpty(playerName) ? "The batter" : playerName)} hits it over the fence!");
+            BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
+            BatterManager.QueueBatterAdvance(retire: false);
+            Reset();
+            BaseRunnerTracker.AwardBases(4, "home run");
         }
 
         // Called by FoulDetector when ball lands in foul territory.
@@ -163,6 +182,7 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("foul");
             BatterManager.CancelStickTossWatch(restoreStick: true);
+            BaseRunnerTracker.OnFoul();
             string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
             if (Strikes < 2)
             {
@@ -193,6 +213,7 @@ namespace PuckBaseball
                 using var writer = new FastBufferWriter(8, Allocator.Temp);
                 writer.WriteByte((byte)Balls);
                 writer.WriteByte((byte)Strikes);
+                writer.WriteByte((byte)Bases);
                 mgr.SendNamedMessage(MSG_COUNT, clientId, writer);
             }
 

@@ -20,7 +20,7 @@ namespace PuckBaseball
 
             try
             {
-                var chatManager = NetworkBehaviourSingleton<ChatManager>.Instance;
+                var chatManager = Managers.Chat;
                 if (chatManager != null)
                     chatManager.Server_BroadcastChatMessage(message);
                 else

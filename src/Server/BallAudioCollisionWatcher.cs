@@ -280,7 +280,7 @@ namespace PuckBaseball
             if (player.Role == PlayerRole.Goalie)
                 return true;
 
-            string username = player.Username.Value.ToString();
+            string username = player.Username;
             return username.IndexOf("Catcher", StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }

@@ -1,128 +1,56 @@
 using System;
-using HarmonyLib;
 using UnityEngine;
 
 namespace PuckBaseball
 {
+    // Loading the mod changes nothing in the game yet: it adds baseball to the server's game modes and
+    // listens for the server's mode as a client. BaseballMode does the rest when baseball is played.
     public class Plugin : IPuckPlugin
     {
         public static string MOD_NAME = "puck-baseball";
         public static string MOD_GUID = "com.puck.puck-baseball";
 
-        private StadiumReplacer stadiumReplacer;
-        private static Harmony harmony;
-
         public bool OnEnable()
         {
             Debug.Log($"[{MOD_NAME}] Enabling...");
-
             try
             {
-                harmony = new Harmony(MOD_GUID);
-                harmony.PatchAll();
-                ToasterPerformanceCompat.Initialize(harmony);
-
-                Debug.Log($"[{MOD_NAME}] Harmony patches applied.");
-
-                var patched = harmony.GetPatchedMethods();
-                int count = 0;
-                foreach (var method in patched)
-                {
-                    count++;
-                    Debug.Log($"[{MOD_NAME}] Patched: {method.DeclaringType?.Name}.{method.Name}");
-                }
-                Debug.Log($"[{MOD_NAME}] Total patches applied: {count}");
+                ModeRunner.Create();
+                ModeSync.Initialize();
+#if !CLIENT_BUILD
+                GameModes.Register(BaseballGameMode.ModeName, new BaseballGameMode());
+#endif
+                Debug.Log($"[{MOD_NAME}] Enabled.");
+                return true;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[{MOD_NAME}] CRITICAL: Failed to apply Harmony patches: {ex}");
+                Debug.LogError($"[{MOD_NAME}] Failed to enable: {ex}");
+                OnDisable();
+                return false;
             }
-
-            stadiumReplacer = new StadiumReplacer();
-            stadiumReplacer.Enable();
-
-            // Shared managers (state, data, broadcasts with client receivers)
-            BaseballAudioManager.Initialize(StadiumReplacer.GetModDirectory());
-            CrowdPatches.Initialize();
-            PositionManager.Initialize();
-            SpawnPointManager.Initialize();
-            InningManager.Initialize();
-            GameStateManager.Initialize();
-            AtBatManager.Initialize();
-            BatterManager.Initialize();
-            BaseballResultSplash.Initialize();
-
-#if !CLIENT_BUILD
-            // Server-only managers (excluded from Client deploy)
-            BallManager.Initialize();
-            SwingDetector.Initialize();
-            BaseRunnerTracker.Initialize();
-            PitchRecorder.Initialize();
-            BotAIManager.Initialize();
-            BaseballDiagnostics.Initialize();
-            DiveServer.Initialize();
-            DebugCommandHandler.Initialize();
-#endif
-
-#if !SERVER_BUILD
-            // Client-only UI (excluded from Server deploy)
-            ResultSplashUI.Initialize();
-            ScoreCountUI.Initialize();
-            PositionSelectUI.Initialize();
-            PitchClockUI.Initialize();
-            DiveInput.Initialize();
-            DebugMenu.Initialize();
-#endif
-
-            Debug.Log($"[{MOD_NAME}] Enabled.");
-            return true;
         }
 
         public bool OnDisable()
         {
-#if !SERVER_BUILD
-            DebugMenu.Shutdown();
-            DiveInput.Shutdown();
-            PitchClockUI.Shutdown();
-            PositionSelectUI.Shutdown();
-            ScoreCountUI.Shutdown();
-            ResultSplashUI.Shutdown();
-#endif
-#if !CLIENT_BUILD
-            DebugCommandHandler.Shutdown();
-            DiveServer.Shutdown();
-            BaseballDiagnostics.Shutdown();
-            BotAIManager.Shutdown();
-            PitchRecorder.Shutdown();
-            BaseRunnerTracker.Shutdown();
-            SwingDetector.Shutdown();
-            BallManager.Shutdown();
-#endif
-            BaseballResultSplash.Shutdown();
-            BatterManager.Shutdown();
-            AtBatManager.Shutdown();
-            GameStateManager.Shutdown();
-            InningManager.Shutdown();
-            SpawnPointManager.Shutdown();
-            CrowdPatches.Shutdown();
-            PositionManager.Shutdown();
-            BaseballAudioManager.Shutdown();
-
-            stadiumReplacer?.Disable();
-            stadiumReplacer = null;
-
             try
             {
-                harmony?.UnpatchSelf();
-                Debug.Log($"[{MOD_NAME}] Harmony patches removed.");
+#if !CLIENT_BUILD
+                // Ends a running game of baseball on a server.
+                GameModes.Unregister();
+#endif
+                // And on a client.
+                BaseballMode.Stop();
+                ModeSync.Shutdown();
+                ModeRunner.Remove();
+                Debug.Log($"[{MOD_NAME}] Disabled.");
+                return true;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[{MOD_NAME}] Failed to remove Harmony patches: {ex.Message}");
+                Debug.LogError($"[{MOD_NAME}] Failed to disable: {ex}");
+                return false;
             }
-
-            Debug.Log($"[{MOD_NAME}] Disabled.");
-            return true;
         }
     }
 }

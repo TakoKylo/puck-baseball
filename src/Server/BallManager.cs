@@ -28,6 +28,14 @@ namespace PuckBaseball
         private const float MANUAL_PITCH_MIN_SPEED = 7f;
         private const float MANUAL_PITCH_DIRECTION_DOT = 0.45f;
         private const float MANUAL_PITCH_MAX_MOUND_DIST = 7f;
+        private const float MOUND_RADIUS = 5f;
+        private const float SETTLE_SPEED = 2f;       // slower than this on the mound, the ball comes to rest
+        private const float SETTLE_DAMPING = 6f;     // per second
+        private const float PITCHER_REACH = 2.7f;    // from the pitcher to as far as the stick gets
+        private const float MOUND_SPOT = 0.3f;       // this close to where it spawns, the ball counts as put back
+        private const float FAILED_PITCH_SPEED = 3f; // out of reach and slower than this
+        private const float FAILED_PITCH_SECONDS = 2f;
+        public static Vector3 MoundPosition => PitcherSpawn;
         private static readonly Vector3 PitchToPlateDir =
             new Vector3(HomePlate.x - PitcherSpawn.x, 0f, HomePlate.z - PitcherSpawn.z).normalized;
 
@@ -42,15 +50,13 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BallManager>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+            ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
 
             // Expose Server_RespawnBall through Shared/ServerHooks so
             // InningManager (Shared) can request a respawn at the start of a
             // new inning without referencing this server-only class directly.
-            ServerHooks.RespawnBall = Server_RespawnBall;
+            ServerHooks.RespawnBall = () => Server_RespawnBall();
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager initialized");
@@ -62,10 +68,8 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
+                ModeEvents.Unsubscribe<GameStateChanged>(OnGamePhaseChanged);
             }
             catch { }
 
@@ -85,14 +89,14 @@ namespace PuckBaseball
 
         // ── Events ───────────────────────────────────────────────────────────
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: level started, scheduling ball spawn");
             instance?.StartCoroutine(SpawnAfterDelay(2f));
         }
 
-        private static void OnGamePhaseChanged(Dictionary<string, object> message)
+        private static void OnGamePhaseChanged(GameStateChanged message)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -124,6 +128,9 @@ namespace PuckBaseball
                 ZoneDetector.Tick(Time.deltaTime);
                 UpdateLastIntentionalStickPlay();
                 CheckManualPitchFired();
+                CheckPickoffThrow();
+                CheckFailedPitch();
+                SettleOnMound();
             }
 
             checkTimer += Time.deltaTime;
@@ -135,8 +142,8 @@ namespace PuckBaseball
 
         public static bool IsWarmupPhase()
         {
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-            return gm != null && gm.GameState.Value.Phase == GamePhase.Warmup;
+            var gm = Managers.Game;
+            return gm != null && gm.Phase == GamePhase.Warmup;
         }
 
         private static void UpdateLastIntentionalStickPlay()
@@ -174,6 +181,83 @@ namespace PuckBaseball
             StrikeZone.OnPitchFired(speed);
         }
 
+        // The pitcher threw to a base, or lost the ball: everyone may play it, and runners are at risk.
+        private static void CheckPickoffThrow()
+        {
+            if (!IsBallLive || StrikeZone.IsPitchActive || PitchRecorder.IsPlaying) return;
+            if (GameStateManager.CurrentState != BaseballState.PrePitch || !BaseRunnerTracker.HasRunners) return;
+            if (DistanceFromMound() <= MOUND_RADIUS) return;
+
+            if (PuckLastTouchedByTeam != InningManager.FieldingTeam && !BaseRunnerTracker.IsFielderNear(currentBall.transform.position))
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: nobody threw the ball at {currentBall.transform.position}, back to the mound");
+                Server_ResetBallToMound();
+                return;
+            }
+
+            Server_GiveToFieldingTeam();
+            BaseRunnerTracker.BeginPlay("ball left the mound", steal: true);
+        }
+
+        // A throw that was too weak to be a pitch ends up out of the pitcher's reach, so it goes back.
+        // With runners on base, a ball that left the mound is a pickoff throw instead.
+        private static float failedPitchTimer;
+
+        private static void CheckFailedPitch()
+        {
+            bool failed = currentBall?.Rigidbody != null
+                && GameStateManager.CurrentState == BaseballState.PrePitch
+                && !StrikeZone.IsPitchActive && !PitchRecorder.IsPlaying
+                && (DistanceFromMound() > MOUND_RADIUS ? !BaseRunnerTracker.HasRunners : IsOutOfPitchersReach())
+                && currentBall.Rigidbody.linearVelocity.magnitude < FAILED_PITCH_SPEED;
+            failedPitchTimer = failed ? failedPitchTimer + Time.deltaTime : 0f;
+            if (failedPitchTimer < FAILED_PITCH_SECONDS) return;
+
+            failedPitchTimer = 0f;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager: too weak for a pitch, ball back to the mound");
+            Server_ResetBallToMound();
+        }
+
+        // Measured from the pitcher, who stands beside the ball and may walk after it.
+        private static bool IsOutOfPitchersReach()
+        {
+            if (DistanceFromMound() <= MOUND_SPOT) return false;
+            ulong? id = BotAIManager.GetFieldingTeamPitcher();
+            PlayerBody body = id.HasValue ? PuckPlayers.ByClientId(id.Value)?.PlayerBody : null;
+            if (body == null) return true;
+            Vector3 way = currentBall.transform.position - body.transform.position;
+            return new Vector2(way.x, way.z).magnitude > PITCHER_REACH;
+        }
+
+        // The ground has no friction, so the pitcher's stick only has to brush against the ball to make
+        // it slide out of reach.
+        private static void SettleOnMound()
+        {
+            if (GameStateManager.CurrentState != BaseballState.PrePitch || StrikeZone.IsPitchActive || !IsBallOnMound()) return;
+            Rigidbody rb = currentBall.Rigidbody;
+            if (rb.isKinematic || rb.linearVelocity.magnitude > SETTLE_SPEED) return;
+            Vector3 velocity = rb.linearVelocity * Mathf.Exp(-SETTLE_DAMPING * Time.deltaTime);
+            rb.linearVelocity = new Vector3(velocity.x, rb.linearVelocity.y, velocity.z);
+        }
+
+        private static float DistanceFromMound()
+        {
+            Vector3 position = currentBall.transform.position;
+            return new Vector2(position.x - PitcherSpawn.x, position.z - PitcherSpawn.z).magnitude;
+        }
+
+        public static bool IsBallOnMound() =>
+            currentBall?.Rigidbody != null
+            && DistanceFromMound() <= MOUND_RADIUS
+            && (currentBall.Rigidbody.isKinematic || currentBall.Rigidbody.linearVelocity.magnitude < 3f);
+
+        // Runners can advance and be put out. Not between plays, and not after a foul.
+        public static bool IsBallLive =>
+            currentBall != null
+            && !FoulDetector.FoulDead
+            && GameStateManager.CurrentState != BaseballState.PlayDead
+            && !IsWarmupPhase();
+
         private void CheckBallInPlay()
         {
             if (currentBall == null)
@@ -207,16 +291,11 @@ namespace PuckBaseball
             // Also despawn any extra pucks (vanilla pucks that slipped through)
             try
             {
-                var pm = PuckManager.Instance;
-                if (pm == null) return;
-                var pucks = pm.GetPucks(false);
-                if (pucks == null) return;
-                foreach (var p in pucks.ToArray())
+                foreach (var p in PuckPucks.All)
                 {
-                    if (p == null) continue;
                     if (p == currentBall) continue;
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: despawning extra puck {p.NetworkObjectId}");
-                    pm.Server_DespawnPuck(p);
+                    PuckPucks.Server_Despawn(p);
                 }
             }
             catch { }
@@ -232,6 +311,11 @@ namespace PuckBaseball
         private const float INTENTIONAL_BLADE_TARGET_SPEED = 6f;
         private const float INTENTIONAL_STICK_ONLY_SPEED = 4f;
 
+        private const float BOT_STRIKE_RATE     = 0.68f;
+        private const float BOT_PITCH_MIN_SPEED = 21f;
+        private const float BOT_PITCH_MAX_SPEED = 29f;
+
+        // The debug menu's pitch
         public static float PitchSpeed  = 25f;
         public static float PitchAimY   = 3.5f;
 
@@ -244,13 +328,13 @@ namespace PuckBaseball
             try
             {
                 player = batterId != ulong.MaxValue
-                    ? PlayerManager.Instance?.GetPlayerByClientId(batterId)
+                    ? PuckPlayers.ByClientId(batterId)
                     : null;
             }
             catch { }
 
             PlayerTeam team = player?.Team ?? InningManager.BattingTeam;
-            string playerName = player?.Username.Value.ToString() ?? "batter";
+            string playerName = player?.Username ?? "batter";
             SetPuckLastPlayedBy(batterId, team, playerName, "batter-hit", forceLog: true);
         }
 
@@ -258,12 +342,14 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.IsServer != true) return false;
             if (stick?.Player == null || stick.Rigidbody == null) return false;
+            // The batting team may not play the ball. The batter's hit is registered on its own.
+            if (stick.Player.Team != InningManager.FieldingTeam) return false;
             if (!IsIntentionalStickPlay(stick)) return false;
 
             SetPuckLastPlayedBy(
                 stick.Player.OwnerClientId,
                 stick.Player.Team,
-                stick.Player.Username.Value.ToString(),
+                stick.Player.Username,
                 reason);
             return true;
         }
@@ -276,9 +362,16 @@ namespace PuckBaseball
             SetPuckLastPlayedBy(
                 stick.Player.OwnerClientId,
                 stick.Player.Team,
-                stick.Player.Username.Value.ToString(),
+                stick.Player.Username,
                 reason,
                 forceLog: true);
+        }
+
+        // A ball that wasn't hit belongs to the defence, whoever touched it last.
+        public static void Server_GiveToFieldingTeam()
+        {
+            PuckLastTouchedByClientId = ulong.MaxValue;
+            PuckLastTouchedByTeam = InningManager.FieldingTeam;
         }
 
         private static bool IsIntentionalStickPlay(Stick stick)
@@ -313,7 +406,44 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: puck last played by {playerName} ({team}) via {reason}");
         }
 
+        // Bots throw about two strikes out of three, at different speeds and places.
+        public static void Server_BotPitch()
+        {
+            if (currentBall?.Rigidbody == null)
+            {
+                Server_Pitch();
+                return;
+            }
+
+            float across = UnityEngine.Random.Range(-0.8f, 0.8f);
+            if (UnityEngine.Random.value > BOT_STRIKE_RATE)
+                across = UnityEngine.Random.value < 0.75f
+                    ? UnityEngine.Random.Range(1.25f, 1.9f)
+                    : UnityEngine.Random.Range(-1.35f, -1.2f); // not into the batter
+            Vector3 target = StrikeZone.PointAt(across, UnityEngine.Random.Range(-0.6f, 0.6f));
+
+            Vector3 start = PitcherSpawn + PitchToPlateDir * 2f + Vector3.up * 0.7f;
+            Vector3 way = target - start;
+            float speed = UnityEngine.Random.Range(BOT_PITCH_MIN_SPEED, BOT_PITCH_MAX_SPEED);
+            Server_Pitch(start, VelocityTo(way, way.magnitude / speed, currentBall.Rigidbody.linearDamping));
+        }
+
+        // The speed and direction to start with to be that far away after this time. The same formula
+        // as the game's PuckTrajectory, solved for the velocity.
+        public static Vector3 VelocityTo(Vector3 way, float seconds, float damping)
+        {
+            if (damping < 0.001f) return way / seconds - Physics.gravity * (0.5f * seconds);
+            Vector3 falling = Physics.gravity / damping;
+            return falling + (way - falling * seconds) * damping / (1f - Mathf.Exp(-damping * seconds));
+        }
+
         public static void Server_Pitch()
+        {
+            Vector3 direction = (new Vector3(HomePlate.x, PitchAimY, HomePlate.z) - PitcherSpawn).normalized;
+            Server_Pitch(PitcherSpawn + direction * 2f, direction * PitchSpeed);
+        }
+
+        private static void Server_Pitch(Vector3 ballStart, Vector3 velocity)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
@@ -326,15 +456,11 @@ namespace PuckBaseball
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
 
-            respawnCoroutine = instance.StartCoroutine(PitchCoroutine());
+            respawnCoroutine = instance.StartCoroutine(PitchCoroutine(ballStart, velocity));
         }
 
-        private static IEnumerator PitchCoroutine()
+        private static IEnumerator PitchCoroutine(Vector3 ballStart, Vector3 velocity)
         {
-            var aimTarget = new Vector3(HomePlate.x, PitchAimY, HomePlate.z);
-            Vector3 direction = (aimTarget - PitcherSpawn).normalized;
-            Vector3 ballStart = PitcherSpawn + direction * 2f;
-
             if (currentBall != null && !StrikeZone.IsPitchActive)
             {
                 // Ball is already sitting at the mound — launch it directly.
@@ -343,8 +469,8 @@ namespace PuckBaseball
                 currentBall.Rigidbody.isKinematic = false;
                 currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
                 currentBall.Rigidbody.position = ballStart;
-                currentBall.Rigidbody.linearVelocity = direction * PitchSpeed;
-                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched speed={PitchSpeed} aimY={PitchAimY}");
+                currentBall.Rigidbody.linearVelocity = velocity;
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched speed={velocity.magnitude:F1}");
                 StrikeZone.OnPitchFired();
                 respawnCoroutine = null;
                 yield break;
@@ -356,17 +482,14 @@ namespace PuckBaseball
 
             try
             {
-                var pm = PuckManager.Instance;
-                if (pm == null) yield break;
-
-                currentBall = pm.Server_SpawnPuck(ballStart, Quaternion.identity, false);
+                currentBall = PuckPucks.Server_Spawn(ballStart, Quaternion.identity);
 
                 if (currentBall != null)
                 {
-                    currentBall.Rigidbody.linearVelocity = direction * PitchSpeed;
+                    currentBall.Rigidbody.linearVelocity = velocity;
                     BallAudioCollisionWatcher.Attach(currentBall);
                     BallAirCatchWatcher.Attach(currentBall);
-                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={PitchSpeed} aimY={PitchAimY}");
+                    Debug.Log($"[{Plugin.MOD_NAME}] BallManager: pitched (new) speed={velocity.magnitude:F1}");
                     StrikeZone.OnPitchFired();
                 }
             }
@@ -376,7 +499,7 @@ namespace PuckBaseball
             }
         }
 
-        public static void Server_RespawnBall()
+        public static void Server_RespawnBall(bool afterPlay = true)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
@@ -385,7 +508,7 @@ namespace PuckBaseball
             PuckLastTouchedByClientId = ulong.MaxValue;
             PuckLastTouchedByTeam = PlayerTeam.None;
             BotAIManager.ClearAllFielderMovement();
-            SpawnPointManager.TeleportFieldingTeamToSpawns();
+            SpawnPointManager.ReturnFielders(afterPlay);
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
@@ -415,18 +538,12 @@ namespace PuckBaseball
         {
             try
             {
+                BaseRunnerTracker.ReturnWanderers();
                 BallAirCatchWatcher.ClearBattedBall();
                 PuckLastTouchedByClientId = ulong.MaxValue;
                 PuckLastTouchedByTeam = PlayerTeam.None;
 
-                var pm = PuckManager.Instance;
-                if (pm == null)
-                {
-                    Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: PuckManager not found");
-                    return;
-                }
-
-                currentBall = pm.Server_SpawnPuck(PitcherSpawn, Quaternion.identity, false);
+                currentBall = PuckPucks.Server_Spawn(PitcherSpawn, Quaternion.identity);
 
                 if (currentBall != null)
                 {
@@ -436,7 +553,7 @@ namespace PuckBaseball
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
                 }
                 else
-                    Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: Server_SpawnPuck returned null");
+                    Debug.LogWarning($"[{Plugin.MOD_NAME}] BallManager: the game did not spawn a puck");
             }
             catch (Exception ex)
             {
@@ -450,8 +567,7 @@ namespace PuckBaseball
 
             try
             {
-                var pm = PuckManager.Instance;
-                pm?.Server_DespawnPuck(currentBall);
+                PuckPucks.Server_Despawn(currentBall);
             }
             catch { }
 

@@ -19,6 +19,11 @@ namespace PuckBaseball
         public static Action            RespawnBall           = () => { };
         public static Action<Player>    ApplyRoleForHalf      = _ => { };
         public static Action            RefreshRolesForHalf   = () => { };
+        public static Action            ResendPositions       = () => { };
+        // The game mode's side of the match (BaseballGameMode): start the
+        // half-inning of the given inning, and end the game.
+        public static Action<int>       StartHalfInning       = _ => { };
+        public static Action            EndGame               = () => { };
         // Lineup exhausted (all eligible batters are live runners). Drops the
         // given runner's base claim so they can step back into the batter's
         // box. HCBB-style — keeps short rosters from softlocking on bases

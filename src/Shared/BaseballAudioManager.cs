@@ -114,12 +114,9 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.AddEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-                EventManager.AddEventListener(
-                    "Event_Server_OnClientSceneSynchronizeComplete", OnServerSynchronizeComplete);
-                EventManager.AddEventListener(
-                    "Event_OnClientStarted", OnClientStarted);
+                ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
+                ModeEvents.Subscribe<ClientSceneSynchronizeComplete>(OnServerSynchronizeComplete);
+                ModeEvents.Subscribe<ClientStarted>(OnClientStarted);
             }
             catch (Exception ex)
             {
@@ -136,12 +133,9 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-                EventManager.RemoveEventListener(
-                    "Event_Server_OnClientSceneSynchronizeComplete", OnServerSynchronizeComplete);
-                EventManager.RemoveEventListener(
-                    "Event_OnClientStarted", OnClientStarted);
+                ModeEvents.Unsubscribe<GameStateChanged>(OnGamePhaseChanged);
+                ModeEvents.Unsubscribe<ClientSceneSynchronizeComplete>(OnServerSynchronizeComplete);
+                ModeEvents.Unsubscribe<ClientStarted>(OnClientStarted);
             }
             catch { }
 
@@ -325,7 +319,7 @@ namespace PuckBaseball
 
         public static string GetSoundsFolder() => soundFolder;
 
-        private static void OnGamePhaseChanged(Dictionary<string, object> message)
+        private static void OnGamePhaseChanged(GameStateChanged message)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (!PuckApiCompat.TryGetGamePhaseChange(message, out _, out var newPhase)) return;
@@ -342,13 +336,11 @@ namespace PuckBaseball
             }
         }
 
-        private static void OnServerSynchronizeComplete(Dictionary<string, object> message)
+        private static void OnServerSynchronizeComplete(ClientSceneSynchronizeComplete message)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (!playBallAnnounced) return;
-            if (message == null) return;
-            if (!message.TryGetValue("clientId", out var clientIdObj)) return;
-            if (!(clientIdObj is ulong clientId)) return;
+            ulong clientId = message.ClientId;
             if (!IsConnectedClient(clientId)) return;
 
             string clipName = PickClip(GROUP_PLAY_BALL);
@@ -357,7 +349,7 @@ namespace PuckBaseball
             ScheduleClipForClient(clipName, clientId, 1f, LATE_JOIN_PLAYBALL_DELAY);
         }
 
-        private static void OnClientStarted(Dictionary<string, object> _)
+        private static void OnClientStarted(ClientStarted _)
         {
             EnsureMessageHandler();
         }
