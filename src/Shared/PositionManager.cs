@@ -24,8 +24,7 @@ namespace PuckBaseball
     //     Shared-folder code reads via GetPositionForPlayer().
     //   * Server/PositionManager.Server.cs (#if !CLIENT_BUILD) — server-
     //     authoritative claim state, position-claim handler, role transitions,
-    //     surrogate Puck-slot assignment, and the BroadcastPositionUpdate
-    //     network emit.
+    //     and the BroadcastPositionUpdate network emit.
     //
     // The two halves share state through the static `playerPosition` dict;
     // Shared/Client builds simply observe it as empty when the server-only
@@ -59,7 +58,9 @@ namespace PuckBaseball
         // Server partial implements the bodies; in Client builds they're elided
         // by the C# partial-method rules (private void, no out params).
         static partial void RegisterServerClaimHandler();
-        static partial void HandlePlayerTeamChanged(System.Collections.Generic.Dictionary<string, object> message);
+        static partial void ShutdownServer();
+        static partial void HandlePlayerTeamChanged(PlayerGameStateChanged message);
+        static partial void HandlePlayerRemoved(PlayerDespawned message);
 
         // ── Lifecycle ───────────────────────────────────────────────────────
 
@@ -67,10 +68,9 @@ namespace PuckBaseball
         {
             if (initialized) return;
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<PlayerGameStateChanged>(OnPlayerTeamChanged);
+            ModeEvents.Subscribe<PlayerDespawned>(OnPlayerRemoved);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager initialized");
@@ -82,10 +82,9 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnPlayerGameStateChanged", OnPlayerTeamChanged);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<PlayerGameStateChanged>(OnPlayerTeamChanged);
+                ModeEvents.Unsubscribe<PlayerDespawned>(OnPlayerRemoved);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             }
             catch { }
 
@@ -101,11 +100,15 @@ namespace PuckBaseball
             }
             catch { }
 
+            ShutdownServer();
+            playerPosition.Clear();
+            foreach (var claims in ClientTeamClaims.Values) claims.Clear();
+
             initialized = false;
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager shutdown");
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             var messaging = NetworkManager.Singleton?.CustomMessagingManager;
             if (messaging == null) return;
@@ -121,9 +124,14 @@ namespace PuckBaseball
             }
         }
 
-        private static void OnPlayerTeamChanged(Dictionary<string, object> message)
+        private static void OnPlayerTeamChanged(PlayerGameStateChanged message)
         {
             HandlePlayerTeamChanged(message);
+        }
+
+        private static void OnPlayerRemoved(PlayerDespawned message)
+        {
+            HandlePlayerRemoved(message);
         }
 
         // ── Public read API (works on both sides) ───────────────────────────
@@ -170,13 +178,31 @@ namespace PuckBaseball
 
         private static bool IsWarmupPhase()
         {
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-            return gm != null && gm.GameState.Value.Phase == GamePhase.Warmup;
+            var gm = Managers.Game;
+            return gm != null && gm.Phase == GamePhase.Warmup;
+        }
+
+        // Who holds this position, on either side. Null if nobody, or if the player hasn't spawned here yet.
+        public static Player FindClaimant(PlayerTeam team, BaseballPosition pos)
+        {
+            foreach (var entry in playerPosition)
+            {
+                if (entry.Value != pos) continue;
+                var player = PuckPlayers.ByClientId(entry.Key);
+                if (player != null && player.Team == team) return player;
+            }
+            return null;
         }
 
         // ── Client-side handler ────────────────────────────────────────────
 
         private static void OnPositionUpdateReceived(ulong senderClientId, FastBufferReader reader)
+        {
+            ReadPositionUpdate(reader);
+            SpawnPointManager.ShowOutfieldClaims();
+        }
+
+        private static void ReadPositionUpdate(FastBufferReader reader)
         {
             reader.ReadValueSafe(out ulong playerId);
             reader.ReadByte(out byte teamByte);

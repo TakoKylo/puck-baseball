@@ -74,6 +74,13 @@ try {
         Fail-Smoke "server executable not found: $ServerExe"
     }
 
+    # The diagnostics only run while baseball is played.
+    $ServerConfig = Join-Path (Split-Path -Parent $ServerExe) "server_config.json"
+    $GameMode = if (Test-Path -LiteralPath $ServerConfig) { (Get-Content -LiteralPath $ServerConfig -Raw | ConvertFrom-Json).gameMode }
+    if ($GameMode -ne "baseball") {
+        Fail-Smoke "set ""gameMode"": ""baseball"" in $ServerConfig (now: '$GameMode')"
+    }
+
     if (!$NoBuild) {
         Write-Step "building and deploying mod"
         & dotnet build puck-baseball.csproj --verbosity quiet

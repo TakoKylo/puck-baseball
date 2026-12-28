@@ -31,10 +31,8 @@ namespace PuckBaseball
         {
             if (initialized) return;
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelDespawned", OnLevelDespawned);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+            ModeEvents.Subscribe<LevelDespawned>(OnLevelDespawned);
             initialized = true;
         }
 
@@ -44,10 +42,8 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelDespawned", OnLevelDespawned);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
+                ModeEvents.Unsubscribe<LevelDespawned>(OnLevelDespawned);
             }
             catch { }
 
@@ -96,7 +92,7 @@ namespace PuckBaseball
             }
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
 #if !SERVER_BUILD
             RegisterHandler();
@@ -107,7 +103,7 @@ namespace PuckBaseball
         // the fresh CustomMessagingManager. Without this, NM.Shutdown() clears all
         // named-message handlers while handlerRegistered stays true, silently
         // swallowing every splash broadcast in the following session.
-        private static void OnLevelDespawned(Dictionary<string, object> _)
+        private static void OnLevelDespawned(LevelDespawned _)
         {
             UnregisterHandler();
         }

@@ -22,6 +22,9 @@ namespace PuckBaseball
         public static int Balls   { get; internal set; } = 0;
         public static int Strikes { get; internal set; } = 0;
 
+        // Occupied bases, for the display: 1 for 1B, 2 for 2B, 4 for 3B
+        public static int Bases   { get; internal set; } = 0;
+
         public static event Action OnCountChanged;
 
         private static bool initialized = false;
@@ -31,14 +34,16 @@ namespace PuckBaseball
         // no-ops at compile time (partial-method elision).
         static partial void Broadcast();
 
+        // For a client that has just joined or switched to baseball.
+        public static void Server_Resend() => Broadcast();
+
         // ── Lifecycle ────────────────────────────────────────────────────────
 
         public static void Initialize()
         {
             if (initialized) return;
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] AtBatManager initialized");
@@ -50,8 +55,7 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
                 NetworkManager.Singleton?.CustomMessagingManager
                     ?.UnregisterNamedMessageHandler(MSG_COUNT);
             }
@@ -60,10 +64,10 @@ namespace PuckBaseball
             initialized = false;
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
-            if (!NetworkManager.Singleton.IsServer)
+            if (NetworkManager.Singleton?.IsServer != true)
             {
                 NetworkManager.Singleton.CustomMessagingManager
                     .RegisterNamedMessageHandler(MSG_COUNT, OnCountReceived);
@@ -85,8 +89,10 @@ namespace PuckBaseball
         {
             reader.ReadByte(out byte b);
             reader.ReadByte(out byte s);
+            reader.ReadByte(out byte bases);
             Balls   = b;
             Strikes = s;
+            Bases   = bases;
             OnCountChanged?.Invoke();
         }
 

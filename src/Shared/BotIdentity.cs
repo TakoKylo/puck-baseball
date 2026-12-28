@@ -8,6 +8,7 @@ namespace PuckBaseball
     {
         public const ulong FirstFakeClientId = 8888888UL;
         public const int   MaxFakeClients    = 1000;
+        public const string SteamIdPrefix    = "BOT_";
 
         public static bool IsFakeClientId(ulong id)
             => id >= FirstFakeClientId && id < FirstFakeClientId + (ulong)MaxFakeClients;

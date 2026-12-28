@@ -20,14 +20,13 @@ namespace PuckBaseball
         // Message names live in Shared/DebugProtocol.cs so the client (DebugMenu)
         // and server (this handler) reference the same literal.
 
-        private static readonly BaseballPosition[] AllPositions = new[]
+        // HCBB-style: bots only fill the pitcher's mound and the three outfield
+        // spots. Infielders (Catcher, 1B, 2B, SS, 3B) are intentionally left
+        // unmanned — human players must claim them, otherwise plays through
+        // those bases have no defender.
+        private static readonly BaseballPosition[] BotFillablePositions = new[]
         {
             BaseballPosition.Pitcher,
-            BaseballPosition.Catcher,
-            BaseballPosition.FirstBase,
-            BaseballPosition.SecondBase,
-            BaseballPosition.Shortstop,
-            BaseballPosition.ThirdBase,
             BaseballPosition.LeftField,
             BaseballPosition.CenterField,
             BaseballPosition.RightField,
@@ -41,12 +40,10 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<DebugCommandHandler>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+            ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
+            ModeEvents.Subscribe<PlayerDespawned>(OnPlayerRemoved);
+            GameStateManager.OnStateChanged += OnBaseballStateChanged;
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler initialized");
         }
@@ -57,12 +54,10 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnGameStateChanged", OnGamePhaseChanged);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnPlayerRemoved", OnPlayerRemoved);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
+                ModeEvents.Unsubscribe<GameStateChanged>(OnGamePhaseChanged);
+                ModeEvents.Unsubscribe<PlayerDespawned>(OnPlayerRemoved);
+                GameStateManager.OnStateChanged -= OnBaseballStateChanged;
             }
             catch { }
 
@@ -82,7 +77,7 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler shutdown");
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             NetworkManager.Singleton.CustomMessagingManager
@@ -90,9 +85,9 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: registered command handler");
         }
 
-        private static void OnGamePhaseChanged(Dictionary<string, object> msg)
+        private static void OnGamePhaseChanged(GameStateChanged msg)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
 
             if (phase == GamePhase.Warmup)
@@ -111,11 +106,20 @@ namespace PuckBaseball
             }
         }
 
+        // Single flag for the entire bot-spawn pipeline (initial FaceOff
+        // auto-fill + per-PrePitch top-off). FillBots has a check-then-spawn
+        // gap per slot — without this guard, two concurrent invocations could
+        // both see an empty slot and double-spawn bots into it.
+        private static bool botFillInProgress = false;
+
         private static IEnumerator AutoFillBots()
         {
             if (CountRealPlayers() == 0)
                 yield break;
+            if (botFillInProgress)
+                yield break;
 
+            botFillInProgress = true;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-filling bot positions");
             PositionManager.ReconcileActivePlayerClaims();
             yield return instance.StartCoroutine(FillBots(ulong.MaxValue)); // ulong.MaxValue = no client response
@@ -123,13 +127,68 @@ namespace PuckBaseball
             BatterManager.ForceRefreshHalfInning();
             SpawnPointManager.TeleportFieldingTeamToSpawns();
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-fill complete, {fakePlayers.Count} bots active");
+            botFillInProgress = false;
+        }
+
+        // PrePitch top-off: respawn bots at any Pitcher/OF slot that's gone
+        // empty since the match started (real player evicted a bot and then
+        // left, disconnect during play, etc.). Bots are HCBB-only roles, so
+        // missing them is what causes "no pitcher / no outfielder half the
+        // time" between pitches.
+        private static void OnBaseballStateChanged(BaseballState prev, BaseballState next)
+        {
+            if (next != BaseballState.PrePitch) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            if (botFillInProgress) return;
+            if (CountRealPlayers() == 0) return;
+
+            // Skip during warmup — the warmup guard in BallManager etc. expects
+            // no bot churn there, and AutoFillBots already handles the first
+            // FaceOff after warmup ends.
+            var gm = Managers.Game;
+            if (gm != null && gm.Phase == GamePhase.Warmup) return;
+
+            if (!AnyBotSlotMissing()) return;
+
+            instance?.StartCoroutine(TopOffBots());
+        }
+
+        // First HCBB-legal slot (pitcher + outfield) with no claim on it, or
+        // None if the bot roles are full. PositionManager uses this to relocate
+        // a bot a human just displaced — the generic unclaimed-position search
+        // would hand it an infield spot this scheme leaves unmanned on purpose.
+        public static BaseballPosition FindFirstUnclaimedBotPosition(PlayerTeam team)
+        {
+            foreach (var pos in BotFillablePositions)
+                if (!PositionManager.IsTeamPositionClaimed(team, pos))
+                    return pos;
+            return BaseballPosition.None;
+        }
+
+        private static bool AnyBotSlotMissing()
+        {
+            foreach (var team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
+                foreach (var pos in BotFillablePositions)
+                    if (!PositionManager.IsTeamPositionClaimed(team, pos))
+                        return true;
+            return false;
+        }
+
+        private static IEnumerator TopOffBots()
+        {
+            if (botFillInProgress) yield break;
+            botFillInProgress = true;
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: PrePitch top-off — filling missing bot slots");
+            PositionManager.ReconcileActivePlayerClaims();
+            yield return instance.StartCoroutine(FillBots(ulong.MaxValue));
+            botFillInProgress = false;
         }
 
         // ── Command dispatcher ────────────────────────────────────────────────
 
-        private static void OnPlayerRemoved(Dictionary<string, object> _)
+        private static void OnPlayerRemoved(PlayerDespawned _)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (CountRealPlayers() > 0) return;
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: last real player left, clearing bots");
@@ -138,12 +197,20 @@ namespace PuckBaseball
 
         private static void OnCommandReceived(ulong senderClientId, FastBufferReader reader)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             reader.ReadValueSafe(out string cmd);
             reader.ReadValueSafe(out string args);
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: {cmd} ({args}) from {senderClientId}");
+
+            // These start matches and score runs: for the server's admins only.
+            if (senderClientId != NetworkManager.ServerClientId
+                && (PuckPlayers.ByClientId(senderClientId)?.AdminLevel ?? 0) < 1)
+            {
+                SendResponse(senderClientId, false, "Only admins can use the debug menu");
+                return;
+            }
 
             switch (cmd)
             {
@@ -191,8 +258,7 @@ namespace PuckBaseball
         {
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetGameState(GamePhase.Warmup, -1, null, null, null, null);
+                BaseballGameMode.Running?.Restart(GamePhase.Warmup);
                 SendResponse(sender, true, "Warmup started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
@@ -202,8 +268,7 @@ namespace PuckBaseball
         {
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetGameState(GamePhase.FaceOff, null, 3, null, null, null);
+                BaseballGameMode.Running?.Restart(GamePhase.FaceOff);
                 SendResponse(sender, true, "Match started (FaceOff)");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
@@ -213,9 +278,8 @@ namespace PuckBaseball
         {
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                gm?.Server_SetGameState(GamePhase.FaceOff, null, 3, null, null, null);
-                SendResponse(sender, true, "Next inning started");
+                InningManager.Server_DebugAdvanceHalfInning("debug menu next inning");
+                SendResponse(sender, true, "Next half-inning started");
             }
             catch (Exception ex) { SendResponse(sender, false, ex.Message); }
         }
@@ -291,23 +355,9 @@ namespace PuckBaseball
 
             PositionManager.ReconcileActivePlayerClaims();
 
-            var playerManager = PlayerManager.Instance;
-            if (playerManager == null)
-            {
-                SendResponse(sender, false, "PlayerManager not found");
-                yield break;
-            }
-
-            var prefab = Traverse.Create(playerManager).Field("playerPrefab").GetValue<Player>();
-            if (prefab == null)
-            {
-                SendResponse(sender, false, "playerPrefab not found via reflection");
-                yield break;
-            }
-
             foreach (PlayerTeam team in new[] { PlayerTeam.Red, PlayerTeam.Blue })
             {
-                foreach (var pos in AllPositions)
+                foreach (var pos in BotFillablePositions)
                 {
                     if (PositionManager.IsTeamPositionClaimed(team, pos))
                     {
@@ -322,69 +372,43 @@ namespace PuckBaseball
                         string teamLabel = team == PlayerTeam.Blue ? "B" : "R";
                         string botName = $"{teamLabel}_{posLabel}";
 
-                        var playerObj = Instantiate(prefab);
-                        var netObj    = playerObj.GetComponent<NetworkObject>();
-                        var player = playerObj.GetComponent<Player>();
-
                         PlayerRole role = PositionManager.GetRoleForPosition(pos, team);
-                        var puckSlot = FindBotPuckSlot(team, role);
-                        var puckSlotReference = puckSlot != null
-                            ? new NetworkObjectReference(puckSlot.NetworkObject)
-                            : default(NetworkObjectReference);
                         var gameState = new PlayerGameState
                         {
                             Phase = PlayerPhase.PositionSelect,
                             Team = team,
                             Role = role,
                         };
-                        FixedString32Bytes steamId = $"BOT_{fakeId}";
-                        FixedString32Bytes username = botName;
 
-                        // Newer Puck initializes Player network variables during pre-spawn.
-                        // Seed bot state before spawning so game-mode join handlers never
-                        // observe the bot as Team/Role None and leave it spectating.
-                        player.InitializeNetworkVariables(
+                        // The game spawns its own bots with this request too. Team and role are
+                        // in it, so game-mode join handlers never observe the bot as Team/Role
+                        // None and leave it spectating. IsBot matters: without it the server
+                        // tries to send this "client" its updates.
+                        Player player = null;
+                        EventManager.Trigger(new PlayerSpawnRequested(
+                            fakeId,
                             gameState,
                             PuckApiCompat.DefaultCustomization(),
                             PlayerHandedness.Right,
-                            steamId,
-                            username,
+                            BotIdentity.SteamIdPrefix + fakeId,
+                            botName,
                             90 + spawned,
                             0,
                             0,
                             0,
-                            0,
-                            0UL,
-                            puckSlotReference,
-                            false,
-                            false);
-
-                        netObj.SpawnWithOwnership(fakeId, true);
-                        ApplyBotNetworkValues(player, botName, team, 90 + spawned, role);
+                            IsBot: true,
+                            Spawned: spawnedPlayer => player = spawnedPlayer));
+                        if (player == null) throw new InvalidOperationException("the game did not spawn the player");
 
                         PositionManager.ForceSetPosition(fakeId, team, pos);
                         PositionManager.TransitionPlayerToPlay(player, team, pos);
 
-                        Vector3 spawnPos = SpawnPointManager.GetSpawnPositionForPlayer(player);
-                        if (spawnPos == Vector3.zero)
-                            spawnPos = SpawnPointManager.GetSpawnPosition(pos);
-                        Vector3 homeDir  = new Vector3(-0.257f, 0f, 0.253f) - spawnPos;
-                        homeDir.y = 0f;
-                        Quaternion rot = homeDir == Vector3.zero
-                            ? Quaternion.identity
-                            : Quaternion.LookRotation(homeDir.normalized);
-
-                        if (player.PlayerBody != null)
-                            player.Server_DespawnCharacter();
-
-                        player.Server_SpawnCharacter(spawnPos, rot, role);
-
                         fakePlayers.Add(player);
                         spawned++;
 
-                        instance?.StartCoroutine(ConfigureBot(player, team, spawnPos, spawned, role));
+                        instance?.StartCoroutine(ConfigureBot(player, role));
 
-                        Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: spawned bot {botName} (fakeId={fakeId}) at {spawnPos}");
+                        Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: spawned bot {botName} (fakeId={fakeId}) at {(player.PlayerBody != null ? player.PlayerBody.transform.position.ToString("F1") : "nowhere")}");
                     }
                     catch (Exception ex)
                     {
@@ -399,7 +423,7 @@ namespace PuckBaseball
             SendResponse(sender, true, $"Spawned {spawned} bots ({errors} errors)");
         }
 
-        private static IEnumerator ConfigureBot(Player player, PlayerTeam team, Vector3 spawnPos, int number, PlayerRole role)
+        private static IEnumerator ConfigureBot(Player player, PlayerRole role)
         {
             yield return new WaitForEndOfFrame();
             yield return new WaitForSeconds(0.1f);
@@ -409,11 +433,7 @@ namespace PuckBaseball
                 if (player?.PlayerBody == null) yield break;
 
                 var body = player.PlayerBody;
-                var mesh = body.PlayerMesh;
-
-                mesh.SetJerseyID(player.GetPlayerJerseyID(), team);
-                mesh.SetNumber(player.Number.Value.ToString());
-                mesh.SetUsername(player.Username.Value.ToString());
+                body.ApplyCustomizations();
 
                 body.Rigidbody.isKinematic   = false;
                 body.Rigidbody.constraints   = RigidbodyConstraints.None;
@@ -422,7 +442,7 @@ namespace PuckBaseball
                 // Do NOT reset position here — PositionBattingTeam or TeleportFieldingTeamToSpawns
                 // may have already moved the bot to its correct bench/field position.
 
-                Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: configured bot {player.Username.Value} role={role}");
+                Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: configured bot {player.Username} role={role}");
             }
             catch (Exception ex)
             {
@@ -438,14 +458,10 @@ namespace PuckBaseball
             var playersToClear = new HashSet<Player>(fakePlayers.Where(p => p != null));
             try
             {
-                var pm = PlayerManager.Instance;
-                if (pm != null)
+                foreach (var player in PuckPlayers.All)
                 {
-                    foreach (var player in pm.GetPlayers())
-                    {
-                        if (player != null && IsFakeClientId(player.OwnerClientId))
-                            playersToClear.Add(player);
-                    }
+                    if (IsFakeClientId(player.OwnerClientId))
+                        playersToClear.Add(player);
                 }
             }
             catch { }
@@ -467,13 +483,59 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
         }
 
+        // Despawn a single bot by client id. Returns true if a live bot was
+        // found and despawned; false if the bot was already gone (in which
+        // case the stale claim is still scrubbed, so callers can safely
+        // re-claim the position). Called by PositionManager when a real
+        // player claims a position currently held by a bot — bots yield to
+        // real players. The roster gap is not auto-filled; next FaceOff
+        // auto-fill (or manual /fill_bots) will top off if desired.
+        public static bool EvictBot(ulong fakeClientId)
+        {
+            if (!IsFakeClientId(fakeClientId)) return false;
+
+            // Always scrub any tracking state for this id, even if the bot
+            // is no longer in our fakePlayers list. Otherwise an orphan
+            // position-claim or running-bot entry would block the real
+            // player from taking the slot.
+            BotAIManager.StopRunnerMovement(fakeClientId);
+            PositionManager.ClearPlayerClaimAcrossTeams(fakeClientId);
+
+            Player target = null;
+            for (int i = 0; i < fakePlayers.Count; i++)
+            {
+                var bot = fakePlayers[i];
+                if (bot != null && bot.OwnerClientId == fakeClientId)
+                {
+                    target = bot;
+                    break;
+                }
+            }
+            if (target == null) return false;
+
+            try
+            {
+                if (target.PlayerPosition != null)
+                    target.PlayerPosition.Server_Unclaim();
+                target.Server_DespawnCharacter();
+                if (target.NetworkObject != null && target.NetworkObject.IsSpawned)
+                    target.NetworkObject.Despawn(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] DebugCommandHandler: EvictBot {fakeClientId} error: {ex.Message}");
+            }
+
+            fakePlayers.Remove(target);
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: evicted bot id:{fakeClientId} (yielded to real player)");
+            return true;
+        }
+
         private static int CountRealPlayers()
         {
             try
             {
-                var pm = PlayerManager.Instance;
-                if (pm == null) return 0;
-                return pm.GetPlayers()
+                return PuckPlayers.All
                     .Count(p => p != null
                              && !IsFakeClientId(p.OwnerClientId)
                              && (p.Team == PlayerTeam.Blue || p.Team == PlayerTeam.Red));
@@ -486,57 +548,19 @@ namespace PuckBaseball
 
         public static bool IsFakePlayer(Player player) => fakePlayers.Contains(player);
         public static bool IsFakeClientId(ulong id)    => id >= 8888888UL && id < 8888888UL + 1000;
-
-        private static PlayerPosition FindBotPuckSlot(PlayerTeam team, PlayerRole role)
-        {
-            var slots = PuckApiCompat.GetPlayerPositions(team);
-            if (slots == null) return null;
-
-            var slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed && s.Role == role);
-            if (slot == null && role == PlayerRole.Attacker)
-                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed && s.Role != PlayerRole.Goalie);
-            if (slot == null)
-                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && !s.IsClaimed);
-            if (slot == null)
-                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && s.Role == role);
-            if (slot == null && role == PlayerRole.Attacker)
-                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null && s.Role != PlayerRole.Goalie);
-            if (slot == null)
-                slot = slots.FirstOrDefault(s => s != null && s.NetworkObject != null);
-
-            return slot;
-        }
-
-        private static void ApplyBotNetworkValues(Player player, string username, PlayerTeam team, int number, PlayerRole role = PlayerRole.Attacker)
-        {
-            if (player == null) return;
-
-            player.Username.Value = username;
-            player.Number.Value = number;
-            player.CustomizationState.Value = PuckApiCompat.DefaultCustomization();
-            PuckApiCompat.SetPlayerGameState(player, null, team, role);
-        }
     }
 
-    [HarmonyPatch(typeof(VoteManager), nameof(VoteManager.Server_AddVote))]
+    // Bots never vote, so they must not count towards the majority a vote needs.
+    [HarmonyPatch(typeof(VoteManager), "Server_AddVoters")]
     public static class VoteManagerFakePlayerPatch
     {
-        [HarmonyPrefix]
-        public static void IgnoreFakePlayersInVoteThreshold(ref int requiredVotes)
+        [HarmonyPostfix]
+        public static void RemoveFakeVoters(NetworkList<VoteVoter> ___voteVoters)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
-
-            var playerManager = PlayerManager.Instance;
-            if (playerManager == null) return;
-
-            int realPlayers = playerManager.GetPlayers(false)
-                .Count(player => player != null && !BotIdentity.IsFakeClientId(player.OwnerClientId));
-
-            int adjustedVotesNeeded = Mathf.Max(1, Mathf.RoundToInt(realPlayers / 2f + 0.5f));
-            if (requiredVotes != adjustedVotesNeeded)
+            for (int i = ___voteVoters.Count - 1; i >= 0; i--)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] VoteManager: adjusted vote threshold {requiredVotes} -> {adjustedVotesNeeded} (ignoring bots)");
-                requiredVotes = adjustedVotesNeeded;
+                if (___voteVoters[i].SteamId.ToString().StartsWith(BotIdentity.SteamIdPrefix, StringComparison.Ordinal))
+                    ___voteVoters.RemoveAt(i);
             }
         }
     }

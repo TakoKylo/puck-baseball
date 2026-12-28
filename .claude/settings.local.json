@@ -116,5 +116,18 @@
       "PowerShell(.\\\\tools\\\\regression_check.ps1 -DeployRemote 2>&1)",
       "Bash(powershell.exe -File \".\\\\tools\\\\regression_check.ps1\" -DeployRemote)"
     ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dotnet build puck-baseball.csproj --verbosity quiet",
+            "statusMessage": "Building puck-baseball.dll..."
+          }
+        ]
+      }
+    ]
   }
 }

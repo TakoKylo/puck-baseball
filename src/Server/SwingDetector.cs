@@ -13,7 +13,6 @@ namespace PuckBaseball
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
-        private const float HIT_RADIUS = 4.0f;      // units — blade-to-ball distance that counts as contact
         private const float SWING_COOLDOWN  = 0.4f; // seconds between swings per stick
         private const string MSG_SWING = "baseball:SwingEvent";
 
@@ -46,12 +45,12 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<SwingDetector>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnStickSpawned", OnStickSpawned);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnStickDespawned", OnStickDespawned);
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<StickSpawned>(OnStickSpawned);
+            ModeEvents.Subscribe<StickDespawned>(OnStickDespawned);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
+
+            // Players may be on the ice already when the mode starts.
+            foreach (var stick in PlayerRegistry.GetSticks()) instance.Track(stick);
 
             initialized = true;
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector initialized (threshold={SWING_THRESHOLD} rad/s)");
@@ -63,12 +62,9 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnStickSpawned", OnStickSpawned);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnStickDespawned", OnStickDespawned);
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<StickSpawned>(OnStickSpawned);
+                ModeEvents.Unsubscribe<StickDespawned>(OnStickDespawned);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             }
             catch { }
 
@@ -94,10 +90,10 @@ namespace PuckBaseball
 
         // ── Level started — register client message handler ─────────────────
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
-            if (!NetworkManager.Singleton.IsServer)
+            if (NetworkManager.Singleton?.IsServer != true)
             {
                 NetworkManager.Singleton.CustomMessagingManager
                     .RegisterNamedMessageHandler(MSG_SWING, OnSwingMessageReceived);
@@ -116,29 +112,32 @@ namespace PuckBaseball
 
         // ── Stick tracking ───────────────────────────────────────────────────
 
-        private static void OnStickSpawned(System.Collections.Generic.Dictionary<string, object> msg)
+        private static void OnStickSpawned(StickSpawned msg)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (instance == null) return;
 
-            var stick = msg["stick"] as Stick;
-            if (stick != null && !instance.cooldowns.ContainsKey(stick))
-                instance.cooldowns[stick] = -999f;
+            instance.Track(msg.Stick);
         }
 
-        private static void OnStickDespawned(System.Collections.Generic.Dictionary<string, object> msg)
+        private static void OnStickDespawned(StickDespawned msg)
         {
             if (instance == null) return;
-            var stick = msg["stick"] as Stick;
-            if (stick != null)
-                instance.cooldowns.Remove(stick);
+            if (msg.Stick != null)
+                instance.cooldowns.Remove(msg.Stick);
+        }
+
+        private void Track(Stick stick)
+        {
+            if (stick != null && !cooldowns.ContainsKey(stick))
+                cooldowns[stick] = -999f;
         }
 
         // ── Per-frame detection ──────────────────────────────────────────────
 
         private void FixedUpdate()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
@@ -167,7 +166,7 @@ namespace PuckBaseball
 
         private static void RegisterSwing(Stick stick, float velocity)
         {
-            string playerName = stick.Player?.Username.Value.ToString() ?? "unknown";
+            string playerName = stick.Player?.Username ?? "unknown";
             PlayerTeam team   = stick.Player?.Team ?? PlayerTeam.None;
 
             TotalSwings++;
@@ -179,18 +178,19 @@ namespace PuckBaseball
             if (!StrikeZone.IsPitchActive)
                 return;
 
-            var ball = BallManager.CurrentBall;
-            float dist = ball != null
-                ? Vector3.Distance(stick.BladeHandlePosition, ball.transform.position)
-                : float.MaxValue;
+            // Ignore swings while the ball is still far from the plate — the pitch
+            // keeps going, no strike is called, no respawn.
+            if (!StrikeZone.IsBallInSwingWindow())
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: ignored early swing (ball not yet in swing window)");
+                return;
+            }
 
-            Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: dist={dist:F2}");
-
-            if (dist <= HIT_RADIUS)
-                StrikeZone.OnHit(playerName, velocity);
-            else
-                StrikeZone.OnSwingAndMiss(playerName);
-
+            // Record the swing but defer the hit/miss decision. A real collision with
+            // the batter's stick (reported via StrikeZone.NotifyBatterContact) upgrades
+            // it to a hit; otherwise the pitch resolves into a swinging strike when
+            // the ball passes the plate.
+            StrikeZone.RecordSwing(playerName, velocity);
             BroadcastSwing(playerName, team.ToString(), TotalSwings);
         }
 

@@ -28,8 +28,8 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<PitchClockUI>();
 
-            EventManager.AddEventListener("Event_Everyone_OnLevelSpawned", instance.OnLevelSpawned);
-            EventManager.AddEventListener("Event_Everyone_OnLevelDespawned", instance.OnLevelDespawned);
+            ModeEvents.Subscribe<LevelSpawned>(instance.OnLevelSpawned);
+            ModeEvents.Subscribe<LevelDespawned>(instance.OnLevelDespawned);
         }
 
         public static void Shutdown()
@@ -38,8 +38,8 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener("Event_Everyone_OnLevelSpawned", instance.OnLevelSpawned);
-                EventManager.RemoveEventListener("Event_Everyone_OnLevelDespawned", instance.OnLevelDespawned);
+                ModeEvents.Unsubscribe<LevelSpawned>(instance.OnLevelSpawned);
+                ModeEvents.Unsubscribe<LevelDespawned>(instance.OnLevelDespawned);
             }
             catch { }
 
@@ -48,13 +48,13 @@ namespace PuckBaseball
             instance = null;
         }
 
-        private void OnLevelSpawned(Dictionary<string, object> _)
+        private void OnLevelSpawned(LevelSpawned _)
         {
             if (canvasGo == null) BuildCanvas();
             RegisterHandler();
         }
 
-        private void OnLevelDespawned(Dictionary<string, object> _)
+        private void OnLevelDespawned(LevelDespawned _)
         {
             UnregisterHandler();
             visible = false;

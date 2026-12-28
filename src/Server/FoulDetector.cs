@@ -21,6 +21,9 @@ namespace PuckBaseball
         // ── State ─────────────────────────────────────────────────────────────
         public static bool BallInPlay { get; private set; } = false;
 
+        // A foul has landed and the ball is not back yet
+        public static bool FoulDead => foulResolveWaiting;
+
         private static string currentBatter      = "";
         private static float  timer              = 0f;
         private static bool   foulResolveWaiting = false;
@@ -41,7 +44,7 @@ namespace PuckBaseball
         // Called by BallManager.Update() every frame (server only).
         public static void Tick(float dt)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
 
             // Count down foul resolve delay (runs even after BallInPlay becomes false)
             if (foulResolveWaiting)
@@ -84,6 +87,22 @@ namespace PuckBaseball
             bool isFoul = IsFoulTerritory(pos);
             Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: landed at {pos} dist={dist:F1} → {(isFoul ? "FOUL" : "FAIR")}");
             Resolve(fair: !isFoul);
+        }
+
+        // A batted ball hit a zone wall before it came down.
+        public static void OnZoneHit(ZoneType zone, Vector3 pos)
+        {
+            if (!BallInPlay) return;
+            bool foul = zone == ZoneType.FoulOOB || IsFoulTerritory(pos);
+            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: left the field at {pos} → {(foul ? "FOUL" : "HOME RUN")}");
+            if (foul)
+            {
+                Resolve(fair: false);
+                return;
+            }
+            BallInPlay = false;
+            BallAirCatchWatcher.ClearBattedBall();
+            AtBatManager.OnHomeRun(currentBatter);
         }
 
         // Called by BallManager.Server_RespawnBall() to cancel detection on forced respawn.

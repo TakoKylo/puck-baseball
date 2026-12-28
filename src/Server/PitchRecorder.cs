@@ -216,14 +216,13 @@ namespace PuckBaseball
 
         public static void Server_StartRecording(ulong pitcherClientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (IsRecording) StopInternal(save: false);
 
             RecordingPitcherClientId = pitcherClientId;
 
             // Teleport recording player to pitcher spawn
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(pitcherClientId);
             if (pitcher != null)
             {
                 var pos = SpawnPointManager.GetSpawnPosition(BaseballPosition.Pitcher);
@@ -256,7 +255,7 @@ namespace PuckBaseball
 
         public static void Server_StopRecording()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsRecording) return;
             StopInternal(save: true);
         }
@@ -267,11 +266,10 @@ namespace PuckBaseball
         // pitcherClientId must be the bot pitcher that should act as the ghost.
         public static bool Server_PlayRecordedPitch(ulong pitcherClientId)
         {
-            if (!NetworkManager.Singleton.IsServer) return false;
+            if (NetworkManager.Singleton?.IsServer != true) return false;
             if (sequences.Count == 0) return false;
 
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(pitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(pitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return false;
 
             var seq = sequences[nextSeqIndex % sequences.Count];
@@ -310,7 +308,7 @@ namespace PuckBaseball
 
         public static void CancelPlayback(string reason = "")
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsPlaying && playbackCoroutine == null && activePlaybackState == null && frozenPlaybackBall == null) return;
 
             string suffix = string.IsNullOrEmpty(reason) ? "" : $" ({reason})";
@@ -525,11 +523,10 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (!NetworkManager.Singleton.IsServer) return;
+            if (NetworkManager.Singleton?.IsServer != true) return;
             if (!IsRecording) return;
 
-            var pm = PlayerManager.Instance;
-            var pitcher = pm?.GetPlayerByClientId(RecordingPitcherClientId);
+            var pitcher = PuckPlayers.ByClientId(RecordingPitcherClientId);
             if (pitcher?.PlayerBody == null || pitcher.Stick == null) return;
 
             var ball = BallManager.CurrentBall;

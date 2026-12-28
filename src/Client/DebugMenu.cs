@@ -47,13 +47,12 @@ namespace PuckBaseball
             DontDestroyOnLoad(go);
             instance = go.AddComponent<DebugMenu>();
 
-            EventManager.AddEventListener(
-                "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+            ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu initialized. F8 to toggle.");
         }
 
-        private static void OnLevelStarted(Dictionary<string, object> _)
+        private static void OnLevelStarted(LevelSpawned _)
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
             NetworkManager.Singleton.CustomMessagingManager
@@ -71,8 +70,7 @@ namespace PuckBaseball
 
             try
             {
-                EventManager.RemoveEventListener(
-                    "Event_Everyone_OnLevelSpawned", OnLevelStarted);
+                ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             }
             catch { }
 
@@ -217,15 +215,14 @@ namespace PuckBaseball
         {
             GUILayout.Label("=== GAME STATE ===", Bold());
 
-            var gm = NetworkBehaviourSingleton<GameManager>.Instance;
+            var gm = Managers.Game;
             if (gm != null)
             {
-                var gs = gm.GameState.Value;
-                GUILayout.Label($"Phase:  {gs.Phase}");
-                GUILayout.Label($"Tick:   {gs.Tick}");
-                GUILayout.Label($"Period: {gs.Period}  (= inning)");
-                GUILayout.Label($"Blue:   {gs.BlueScore}");
-                GUILayout.Label($"Red:    {gs.RedScore}");
+                GUILayout.Label($"Phase:  {gm.Phase}");
+                GUILayout.Label($"Tick:   {gm.Tick}");
+                GUILayout.Label($"Period: {gm.Period}  (= inning)");
+                GUILayout.Label($"Blue:   {gm.BlueScore}");
+                GUILayout.Label($"Red:    {gm.RedScore}");
             }
             else
             {
@@ -279,7 +276,7 @@ namespace PuckBaseball
             var player = GetLocalPlayer();
             if (player != null)
             {
-                GUILayout.Label($"Name:   {player.Username.Value}");
+                GUILayout.Label($"Name:   {player.Username}");
                 GUILayout.Label($"Team:   {player.Team}");
 
                 var pos = PositionManager.ClientTeamClaims.TryGetValue(player.Team, out var claims)
