@@ -54,9 +54,9 @@ namespace PuckBaseball
             new Part("BaseRunnerTracker", BaseRunnerTracker.Initialize, BaseRunnerTracker.Shutdown),
             new Part("PitchRecorder", PitchRecorder.Initialize, PitchRecorder.Shutdown),
             new Part("PitchingServer", PitchingServer.Initialize, PitchingServer.Shutdown),
+            new Part("BattingServer", BattingServer.Initialize, BattingServer.Shutdown),
             new Part("BotAIManager", BotAIManager.Initialize, BotAIManager.Shutdown),
             new Part("BaseballDiagnostics", BaseballDiagnostics.Initialize, BaseballDiagnostics.Shutdown),
-            new Part("DiveServer", DiveServer.Initialize, DiveServer.Shutdown),
             new Part("DebugCommandHandler", DebugCommandHandler.Initialize, DebugCommandHandler.Shutdown),
 #endif
 
@@ -68,9 +68,9 @@ namespace PuckBaseball
             new Part("BatView", BatView.Initialize, BatView.Shutdown),
             new Part("PitchView", PitchView.Initialize, PitchView.Shutdown),
             new Part("PitchInput", PitchInput.Initialize, PitchInput.Shutdown),
+            new Part("BattingView", BattingView.Initialize, BattingView.Shutdown),
             new Part("PositionSelectUI", PositionSelectUI.Initialize, PositionSelectUI.Shutdown),
             new Part("PitchClockUI", PitchClockUI.Initialize, PitchClockUI.Shutdown),
-            new Part("DiveInput", DiveInput.Initialize, DiveInput.Shutdown),
             new Part("DebugMenu", DebugMenu.Initialize, DebugMenu.Shutdown),
 #endif
         };

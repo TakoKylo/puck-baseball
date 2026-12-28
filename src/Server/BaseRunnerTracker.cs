@@ -10,6 +10,8 @@ namespace PuckBaseball
     // live, so they can lead off, steal, take an extra base or tag up, and the defence can throw
     // them out while they are off a base.
     //
+    //   Steal     starts with the pitch. Until then a runner gets no further than a lead. Whether the
+    //             pitch is a ball or a strike makes no difference.
     //   Force     the batter must reach 1B, and pushes the runners in front of him. The ball at the
     //             base he has to reach is enough for the out.
     //   Tag       any other runner is out if a fielder has the ball next to him off a base, or if a
@@ -33,6 +35,7 @@ namespace PuckBaseball
 
         public  const float BASE_RADIUS   = 2.5f;  // touching a base
         public  const float LEAD_LIMIT    = 6f;    // farther from the base than this, a runner is running
+        private const float LEAD_STOPS    = 5.8f;  // before the pitch
         private const float GOING_SPEED   = 3f;    // m/s towards the next base
         private const float TAG_RADIUS    = 2.0f;  // ball to runner
         private const float FIELDER_REACH = 3.0f;  // a fielder this close to a slow ball has it
@@ -152,7 +155,7 @@ namespace PuckBaseball
         public static void ClearBases()
         {
             BotAIManager.ClearAllRunnerMovement();
-            BatterManager.RestoreAllTossedSticks();
+            BatterManager.CancelStickTossWatch(restoreStick: false);
 
             // Send any remaining live runners back to their bench before clearing.
             foreach (ulong id in liveRunners.ToList())
@@ -263,11 +266,6 @@ namespace PuckBaseball
         }
 
         public static bool AnyRunnerGoing() => liveRunners.Any(IsGoing);
-
-        public static bool IsBeyondLead(ulong id) =>
-            runnerLastBase.TryGetValue(id, out int last)
-            && TryGetPosition(id, out Vector3 pos)
-            && Vector3.Distance(pos, Bases[last]) > LEAD_LIMIT;
 
         // A fielder is at this base with the ball under control.
         public static bool DefenceHoldsBase(int baseIdx) =>
@@ -479,6 +477,20 @@ namespace PuckBaseball
             if (epoch != before || !inPlay) return;
 
             CheckPlayEnd();
+        }
+
+        private void FixedUpdate()
+        {
+            if (NetworkManager.Singleton?.IsServer != true || GameStateManager.CurrentState != BaseballState.PrePitch) return;
+            if (FoulDetector.FoulDead || BallManager.IsWarmupPhase()) return;
+
+            foreach (ulong id in liveRunners)
+            {
+                Rigidbody rb = PuckPlayers.ByClientId(id)?.PlayerBody?.Rigidbody;
+                if (rb == null) continue;
+                Vector3 way = Flat(rb.position - Bases[runnerLastBase[id]]);
+                BattingServer.PushBack(rb, -way.normalized, way.magnitude - LEAD_STOPS);
+            }
         }
 
         private static void FollowAirborneBatter()
@@ -735,9 +747,7 @@ namespace PuckBaseball
             lastEventTime = Time.time;
             InningManager.Server_AddRun();
 
-            if (player == null) return;
-            SendToBench(id);
-            BatterManager.KeepPlayerSticklessOnBench(id);
+            if (player != null) SendToBench(id);
         }
 
         // how: what happened to the runner, to go behind his name
@@ -747,7 +757,6 @@ namespace PuckBaseball
             int origin = baseAtPitch.TryGetValue(runnerId, out int b) ? b : runnerLastBase[runnerId];
             bool isBatter = runnerId == pendingBatterRunnerId;
 
-            BatterManager.RestoreStickForPlayerId(runnerId);
             BotAIManager.StopRunnerMovement(runnerId);
             Forget(runnerId);
 

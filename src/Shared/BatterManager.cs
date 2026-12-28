@@ -52,6 +52,9 @@ namespace PuckBaseball
             }
         }
 
+        // Not while the next one is still on the way.
+        public static bool IsBatterUp => CurrentBatterClientId.HasValue && !pendingAdvance;
+
         public static bool IsSticklessRunner(ulong clientId)
             => sticklessRunners.Contains(clientId);
 
@@ -121,6 +124,7 @@ namespace PuckBaseball
                 NetworkManager.Singleton?.CustomMessagingManager
                     ?.UnregisterNamedMessageHandler(MSG_STICK_TOSS);
                 InningManager.OnStateChanged -= OnInningStateChanged;
+                RestoreAllTossedSticks();
             }
             catch { }
 
@@ -508,7 +512,8 @@ namespace PuckBaseball
                 BroadcastStickTossState(clientId, false, Vector3.zero, Quaternion.identity, player.Team);
         }
 
-        public static void KeepPlayerSticklessOnBench(ulong clientId)
+        // Nobody holds a stick on the bench or on a base.
+        public static void TakeStick(ulong clientId)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -704,19 +709,10 @@ namespace PuckBaseball
 
         // ── Helpers ──────────────────────────────────────────────────────────
 
-        private static readonly Vector3 PitcherMound = new Vector3(-13.576f, 1.289f, 13.581f);
-
-        private static Quaternion BatterBoxRotation(Vector3 batterSpawn)
-        {
-            Vector3 dir = new Vector3(PitcherMound.x - batterSpawn.x, 0f,
-                                      PitcherMound.z - batterSpawn.z).normalized;
-            return Quaternion.LookRotation(dir);
-        }
-
         private static void TeleportToBatterBox(Player player)
         {
             Vector3    pos = SpawnPointManager.GetBatterSpawnForPlayer(player);
-            Quaternion rot = BatterBoxRotation(pos);
+            Quaternion rot = Batting.Facing(player.Handedness);
             BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username} target={pos}");
             ServerHooks.ApplyRoleForHalf(player);
             sticklessRunners.Remove(player.OwnerClientId);
@@ -734,10 +730,7 @@ namespace PuckBaseball
                     BaseballSpawnDiagnostics.Log($"TeleportToBatterBox teleported id={player.OwnerClientId} body={player.PlayerBody.transform.position}");
                     BroadcastStickTossState(player.OwnerClientId, false, pos, rot, player.Team);
                 }
-                // Only freeze bots — human batters stay free so they don't experience
-                // a brief lock at start-of-at-bat while UpdatePlayerLocks catches up.
-                if (BotIdentity.IsFakeClientId(player.OwnerClientId))
-                    LockPlayerBody(player.PlayerBody, keepStickFree: true);
+                LockPlayerBody(player.PlayerBody, keepStickFree: true);
             }
             else
             {
@@ -746,24 +739,8 @@ namespace PuckBaseball
             }
         }
 
-        // Called when a pitch fires — unfreeze the batter so they can swing.
-        public static void UnlockCurrentBatter()
-        {
-            if (!CurrentBatterClientId.HasValue) return;
-            var batter = PuckPlayers.ByClientId(CurrentBatterClientId.Value);
-            if (batter?.PlayerBody != null)
-            {
-                if (BotIdentity.IsFakeClientId(CurrentBatterClientId.Value))
-                    LockPlayerBody(batter.PlayerBody, keepStickFree: true);
-                else
-                    UnlockPlayerBody(batter.PlayerBody);
-            }
-        }
-
-        // Snap batter back to the box — used after foul/strike/ball, and before each
-        // pitch fires (so a wandering human batter is always in position when the ball
-        // reaches the plate). Bots stay locked between pitches; humans are teleported
-        // but never frozen, matching BotAIManager.UpdatePlayerLocks's human-batter rule.
+        // Puts the batter back into the box, where BattingServer keeps them until they hit the ball:
+        // after a foul, a strike or a ball, and before each pitch.
         public static void LockBatterInBox()
         {
             if (!CurrentBatterClientId.HasValue) return;
@@ -771,12 +748,11 @@ namespace PuckBaseball
             // Don't yank a batter who's already become a runner (walk path before
             // AdvanceBatter runs).
             if (ServerHooks.IsLiveRunner(id)) return;
-            bool isBot = BotIdentity.IsFakeClientId(id);
 
             var batter = PuckPlayers.ByClientId(id);
             if (batter?.PlayerBody == null) return;
             Vector3 spawn = SpawnPointManager.GetBatterSpawnForPlayer(batter);
-            Quaternion rot = BatterBoxRotation(spawn);
+            Quaternion rot = Batting.Facing(batter.Handedness);
             EnsureStickSpawned(batter);
             RestoreStickForAtBat(batter);
 
@@ -787,8 +763,7 @@ namespace PuckBaseball
                 batter.PlayerBody.Server_Teleport(spawn, rot);
                 BroadcastStickTossState(batter.OwnerClientId, false, spawn, rot, batter.Team);
             }
-            if (isBot)
-                LockPlayerBody(batter.PlayerBody, keepStickFree: true);
+            LockPlayerBody(batter.PlayerBody, keepStickFree: true);
         }
 
         // Queue a batter advance — fires on next Update once state returns to PrePitch.
@@ -1164,9 +1139,9 @@ namespace PuckBaseball
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username} target={bench}");
             ServerHooks.ApplyRoleForHalf(player);
-            EnsureStickSpawned(player);
             if (player.PlayerBody != null)
             {
+                TakeStick(player.OwnerClientId);
                 bool alreadyHere = Vector3.Distance(player.PlayerBody.transform.position, bench) <= ALREADY_AT_TARGET_TOLERANCE;
                 if (!alreadyHere)
                 {
@@ -1260,21 +1235,6 @@ namespace PuckBaseball
                     stick.Server_Unfreeze();
                 else
                     stick.Server_Freeze();
-            }
-        }
-
-        private static void UnlockPlayerBody(PlayerBody body)
-        {
-            if (body == null) return;
-            if (body.Rigidbody != null)
-                body.Rigidbody.isKinematic = false;
-            body.Server_Unfreeze();
-
-            Stick stick = body.Stick;
-            if (stick?.Rigidbody != null)
-            {
-                stick.Rigidbody.isKinematic = false;
-                stick.Server_Unfreeze();
             }
         }
 

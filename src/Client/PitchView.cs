@@ -8,7 +8,7 @@ using UnityEngine.UI;
 namespace PuckBaseball
 {
     // What the server tells about the pitch, and what players see of it. The pitcher gets the list of
-    // pitches and a line on how to throw. The pitcher, the batter and the catcher see the strike zone and
+    // pitches and a line on how to throw, and the batter one on how to swing. The pitcher, the batter and the catcher see the strike zone and
     // where the last pitch came past. Everyone sees how fast it was.
     public sealed class PitchView : MonoBehaviour
     {
@@ -49,6 +49,8 @@ namespace PuckBaseball
 
         // The server has pitching by hand.
         public static bool Heard { get; private set; }
+
+        public static PitchStage Stage => stage;
 
         public static bool HaveBall => stage == PitchStage.Ready && holder != PitchProtocol.Nobody
             && NetworkManager.Singleton != null && holder == NetworkManager.Singleton.LocalClientId;
@@ -170,6 +172,9 @@ namespace PuckBaseball
                 return PitchInput.IsWindingUp
                     ? "Now swing the ball, and let go to throw it!"
                     : "Hold left click, swing the ball, and let go to throw. A faster swing is a faster pitch, and it goes where your hand was.";
+
+            if (stage == PitchStage.Ready && me != null && me.OwnerClientId == AtBatManager.BatterId)
+                return "Hold the bat back, and swing it at the ball when it comes. Scroll wheel: bat closer or further out.";
 
             // Off the mound the pitcher loses the ball.
             if (stage != PitchStage.Ready || holder != PitchProtocol.Nobody || me?.PlayerBody == null || !IsFielding(me, BaseballPosition.Pitcher)) return "";

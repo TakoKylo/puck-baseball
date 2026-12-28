@@ -1,0 +1,275 @@
+#if !CLIENT_BUILD
+using System.Collections.Generic;
+using Unity.Netcode;
+using UnityEngine;
+
+namespace PuckBaseball
+{
+    // The batter on the server (see Shared/Batting.cs). Keeps them in their box, keeps everyone else out of
+    // it and off the pitch, and works out whether the bat meets the ball.
+    //
+    // The hockey stick itself touches nothing while its owner bats. It is longer than the bat, and its flat
+    // blade sends the ball anywhere.
+    public sealed class BattingServer : MonoBehaviour
+    {
+        private const float STEP_SPEED = 1.2f;      // m/s, in the box
+        private const float OUT_OF_PLACE = 0.6f;    // metres from there: put back at once
+        private const float TURN_SPEED = 400f;      // degrees per second, for a left-hander off to first base
+        private const float TURN_SECONDS = 0.25f;
+        private const float PUSH = 8f, HARDEST_PUSH = 4f; // m/s for each metre behind an invisible wall, and at most
+
+        private const float PITCHER_REACH = 3f;     // from the mound; nearer than that the pitcher can touch it
+        private const float CATCHERS_BALL = -1.9f;  // metres behind the zone; from there on the pitch is the catcher's
+        private const float CLEAR_SECONDS = 0.2f;   // for a hit to get away from the plate
+
+        private const float SWING_NEAR = 6f;        // metres; with the ball further away a swing doesn't count
+        private const float SWING_SPEED = 5f;       // rad/s
+        // What the batter sees and does takes this long to get here and back, so the ball is looked up where
+        // it was for them. Not for longer than this, or it would be hit out of the catcher's hands.
+        private const float LATEST = 0.08f;
+
+        private static BattingServer instance;
+        private static int stickAndBall, players, everyone;
+
+        private static Player held;                 // in the batter's box
+        private static Vector2 step;                // how far from the middle of it
+        private static Stick quiet;                 // the batter's
+        private static Player turning;
+        private static float turnUntil;
+        private static float hitAt = -1f;
+
+        // The pitch and the bat, one physics step at a time
+        private static readonly List<Vector3> path = new List<Vector3>();
+        private static int late;                    // steps
+        private static float choke;
+        private static Batting.Bat before;
+        private static bool hasBefore;
+
+        public static bool IsHeld(ulong clientId) => held != null && held.OwnerClientId == clientId;
+
+        public static void Initialize()
+        {
+            if (instance != null) return;
+            stickAndBall = LayerMask.GetMask("Stick", "Puck");
+            players = LayerMask.GetMask("Player", "Goal Player Collider");
+            everyone = LayerMask.GetMask("Stick", "Player", "Player Mesh");
+            var go = new GameObject("BaseballBattingServer");
+            DontDestroyOnLoad(go);
+            instance = go.AddComponent<BattingServer>();
+        }
+
+        public static void Shutdown()
+        {
+            if (instance == null) return;
+            LetGo();
+            Quiet(null);
+            var ball = BallManager.CurrentBall;
+            if (ball != null && ball.Rigidbody != null) ball.Rigidbody.excludeLayers = 0;
+            turning = null;
+            hitAt = -1f;
+            path.Clear();
+            Destroy(instance.gameObject);
+            instance = null;
+        }
+
+        private void FixedUpdate()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+
+            Player up = WhoIsUp();
+            if (up != held) LetGo();
+            if (up != null) Hold(up, Time.fixedDeltaTime);
+            Quiet(BatterManager.GetCurrentBatter()?.Stick);
+            if (up != null && (GameStateManager.CurrentState == BaseballState.PrePitch || StrikeZone.IsPitchActive)) MakeRoom(up);
+            GuardPitch();
+            TurnToFirst(Time.fixedDeltaTime);
+        }
+
+        // ---- in the box ----
+
+        // The batter who has to stay in the box, or null. Whoever has hit the ball is a runner.
+        private static Player WhoIsUp()
+        {
+            if (BallManager.IsWarmupPhase() || InningManager.GameOver || FoulDetector.FoulDead || !BatterManager.IsBatterUp) return null;
+            Player player = BatterManager.GetCurrentBatter();
+            if (player == null || player.PlayerBody == null || player.PlayerBody.Rigidbody == null) return null;
+            ulong id = player.OwnerClientId;
+            return BaseRunnerTracker.IsLiveRunner(id) || BaseRunnerTracker.IsAirborneBatter(id) ? null : player;
+        }
+
+        // The movement keys take small steps to all sides, as the batter sees them.
+        private static void Hold(Player player, float dt)
+        {
+            Rigidbody rb = player.PlayerBody.Rigidbody;
+            if (held == null)
+            {
+                held = player;
+                step = Vector2.zero;
+                rb.excludeLayers = players;
+                if (player.PlayerInput != null) choke = Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue);
+            }
+
+            PlayerInput input = player.PlayerInput;
+            if (input != null)
+            {
+                step += input.MoveInput.ServerValue * (STEP_SPEED * dt);
+                step = new Vector2(Mathf.Clamp(step.x, -Batting.Steps.x, Batting.Steps.x), Mathf.Clamp(step.y, -Batting.Steps.y, Batting.Steps.y));
+                choke = Mathf.MoveTowards(choke, Batting.Choke(input.BladeAngleInput.ServerValue), Batting.ChokeSpeed * dt);
+            }
+
+            if (Vector3.Distance(rb.position, Batting.Spot(player.Handedness, step)) > OUT_OF_PLACE) BatterManager.LockBatterInBox();
+            if (rb.isKinematic) return;
+            if (rb.constraints != RigidbodyConstraints.FreezeAll) player.PlayerBody.Server_Freeze();
+
+            // The transform too: a frozen body never takes it along, and the hands hang on it.
+            Vector3 spot = Batting.Spot(player.Handedness, step);
+            Quaternion facing = Batting.Facing(player.Handedness);
+            Transform body = player.PlayerBody.transform;
+            if (body.position == spot && body.rotation == facing && rb.position == spot) return;
+            body.SetPositionAndRotation(spot, facing);
+            rb.position = spot;
+            rb.rotation = facing;
+        }
+
+        private static void LetGo()
+        {
+            Player player = held;
+            held = null;
+            if (player == null || player.PlayerBody == null || player.PlayerBody.Rigidbody == null) return;
+            player.PlayerBody.Rigidbody.excludeLayers = 0;
+            player.PlayerBody.Server_Unfreeze();
+            if (!BaseRunnerTracker.IsAirborneBatter(player.OwnerClientId)) return;
+            turning = player;
+            turnUntil = Time.time + TURN_SECONDS;
+        }
+
+        // A right-hander faces first base already.
+        private static void TurnToFirst(float dt)
+        {
+            if (turning == null) return;
+            Rigidbody rb = turning.PlayerBody != null ? turning.PlayerBody.Rigidbody : null;
+            if (rb == null || rb.isKinematic || Time.time > turnUntil || turning.Handedness != PlayerHandedness.Left)
+            {
+                turning = null;
+                return;
+            }
+            Vector3 way = BaseRunnerTracker.GetBasePosition(1) - rb.position;
+            way.y = 0f;
+            rb.rotation = Quaternion.RotateTowards(rb.rotation, Quaternion.LookRotation(way), TURN_SPEED * dt);
+        }
+
+        private static void Quiet(Stick stick)
+        {
+            if (stick == quiet) return;
+            if (quiet != null && quiet.Rigidbody != null) quiet.Rigidbody.excludeLayers = 0;
+            quiet = stick;
+            if (quiet != null && quiet.Rigidbody != null) quiet.Rigidbody.excludeLayers = stickAndBall;
+        }
+
+        // ---- the others ----
+
+        private static void MakeRoom(Player batter)
+        {
+            Vector3 centre = Batting.RoomCentre(batter.Handedness);
+            foreach (var player in PuckPlayers.All)
+            {
+                if (player == batter || player.PlayerBody == null) continue;
+                Rigidbody rb = player.PlayerBody.Rigidbody;
+                if (rb == null) continue;
+                Vector3 way = rb.position - centre;
+                way.y = 0f;
+                Vector3 outward = way.sqrMagnitude > 0.01f ? way.normalized : StrikeZoneShape.Rotation * Vector3.back;
+                PushBack(rb, outward, Batting.RoomRadius - way.magnitude);
+            }
+        }
+
+        // Stops people like a wall, but gently: someone who is already behind it slides out.
+        public static void PushBack(Rigidbody rb, Vector3 outward, float metresInside)
+        {
+            if (metresInside <= 0f || rb.isKinematic || rb.constraints == RigidbodyConstraints.FreezeAll) return;
+            float push = Mathf.Min(metresInside * PUSH, HARDEST_PUSH) - Vector3.Dot(rb.linearVelocity, outward);
+            if (push > 0f) rb.linearVelocity += outward * push;
+        }
+
+        // A pitch is between the pitcher and the batter: it goes through everyone else, and through the
+        // batter too, until it is past the plate. So does a hit in its first moments.
+        private static void GuardPitch()
+        {
+            var ball = BallManager.CurrentBall;
+            if (ball == null || ball.Rigidbody == null) return;
+            Vector3 at = ball.Rigidbody.position;
+            Vector3 fromMound = at - BallManager.MoundPosition;
+            bool guarded = StrikeZone.IsPitchActive
+                ? new Vector2(fromMound.x, fromMound.z).magnitude > PITCHER_REACH && StrikeZoneShape.ToLocal(at).z > CATCHERS_BALL
+                : FoulDetector.BallInPlay && Time.time - hitAt < CLEAR_SECONDS;
+            int wanted = guarded ? everyone : 0;
+            if (ball.Rigidbody.excludeLayers != wanted) ball.Rigidbody.excludeLayers = wanted;
+        }
+
+        // ---- bat and ball ----
+
+        // Called by StrikeZone when a pitch is thrown.
+        public static void OnPitchFired()
+        {
+            path.Clear();
+            hasBefore = false;
+            late = held != null ? Mathf.RoundToInt(Mathf.Min(held.Ping / 1000f, LATEST) / Time.fixedDeltaTime) : 0;
+        }
+
+        // Called by StrikeZone, for bots too.
+        public static void OnHit() => hitAt = Time.time;
+
+        // Called by StrikeZone in every step of a pitch. True if the batter hits it.
+        public static bool MeetBall(Vector3 ball, float dt)
+        {
+            path.Add(ball);
+            if (held == null || held.Stick == null || held.StickPositioner == null || BotIdentity.IsFakeClientId(held.OwnerClientId)) return false;
+
+            Batting.Bat now = Batting.Hold(held.StickPositioner.RaycastOriginPosition, held.Stick.BladeHandlePosition, choke);
+            Batting.Bat was = before;
+            before = now;
+            int seen = path.Count - 1 - late;
+            if (!hasBefore || seen < 1)
+            {
+                hasBefore = true;
+                return false;
+            }
+
+            float from = Batting.Angle(was), to = Batting.Angle(now);
+            bool cameRound = from < 0f && to >= 0f && (to - from) * Mathf.Deg2Rad / dt >= SWING_SPEED;
+            if (cameRound && StrikeZoneShape.ToLocal(path[seen]).z <= SWING_NEAR)
+                StrikeZone.RecordSwing(held.Username.ToString(), (to - from) * Mathf.Deg2Rad / dt);
+
+            if (!Batting.Meet(was, now, path[seen - 1], path[seen], dt, out var contact)) return false;
+            Hit(contact, (path[seen] - path[seen - 1]) / dt);
+            return true;
+        }
+
+        // The pitch is behind the batter, as they see it.
+        public static bool IsPastBatter
+        {
+            get
+            {
+                int seen = path.Count - 1 - late;
+                return seen >= 0 && Batting.IsPast(path[seen]);
+            }
+        }
+
+        private static void Hit(in Batting.Contact contact, Vector3 pitch)
+        {
+            Vector3 off = Batting.Off(contact, pitch, held.Handedness);
+            var ball = BallManager.CurrentBall;
+            Rigidbody rb = ball.Rigidbody;
+            rb.excludeLayers = everyone;
+            rb.position = ball.transform.position = contact.Ball;
+            rb.linearVelocity = off;
+            rb.angularVelocity = Vector3.Cross(Vector3.up, off).normalized * 30f;
+
+            Vector3 way = Quaternion.Inverse(StrikeZoneShape.Rotation) * off;
+            Debug.Log($"[{Plugin.MOD_NAME}] BattingServer: hit at {contact.Speed:F1} m/s of bat, {contact.Angle:F0} degrees early, {contact.Along:F2} along, {contact.Under:F2} m under it: "
+                + $"{off.magnitude:F1} m/s, {Mathf.Atan2(way.x, way.z) * Mathf.Rad2Deg:F0} degrees across, {Mathf.Asin(way.y / Mathf.Max(way.magnitude, 0.01f)) * Mathf.Rad2Deg:F0} up (ping {held.Ping})");
+            StrikeZone.OnHitWithExitVelocity(held.Username.ToString(), contact.Speed, off);
+        }
+    }
+}
+#endif

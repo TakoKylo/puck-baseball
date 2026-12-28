@@ -60,8 +60,6 @@ namespace PuckBaseball
         private static readonly FieldInfo ShaftPidField        = Field<Stick>("shaftHandlePIDController");
         private static readonly FieldInfo BladePidField        = Field<Stick>("bladeHandlePIDController");
 
-        private static readonly Action<PlayerBody, float> StaminaSetter = Method<PlayerBody, Action<PlayerBody, float>>("SetStamina");
-        private static readonly Action<PlayerBody> SlipMethod    = Method<PlayerBody, Action<PlayerBody>>("Slip");
         private static readonly Action<PlayerBody> StandUpMethod = Method<PlayerBody, Action<PlayerBody>>("StandUp");
 
         private static FieldInfo Field<T>(string name) =>
@@ -74,8 +72,6 @@ namespace PuckBaseball
         public static void Server_SetSliding(this PlayerBody body, bool value) => Set(IsSlidingField, body, value);
         public static void Server_SetExtendedLeft(this PlayerBody body, bool value) => Set(IsExtendedLeftField, body, value);
         public static void Server_SetExtendedRight(this PlayerBody body, bool value) => Set(IsExtendedRightField, body, value);
-        public static void Server_SetStamina(this PlayerBody body, float value) => StaminaSetter(body, value);
-        public static void Server_Slip(this PlayerBody body) => SlipMethod(body);
         public static void Server_StandUp(this PlayerBody body) => StandUpMethod(body);
 
         private static void Set(FieldInfo field, PlayerBody body, bool value) =>

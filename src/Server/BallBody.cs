@@ -7,7 +7,7 @@ namespace PuckBaseball
     // work as they always do. Clients follow the server's position and need none of this.
     internal static class BallBody
     {
-        public const float Radius = 0.15f; // as wide as the puck
+        public const float Radius = Batting.BallRadius;
         private const string ColliderName = "Baseball Collider";
 
         public static void Attach(Puck puck)

@@ -8,8 +8,8 @@ using Object = UnityEngine.Object;
 
 namespace PuckBaseball
 {
-    // Puts a baseball bat in the batter's hands in place of the hockey stick. Only the looks change: the
-    // server still plays with the stick, and the barrel is drawn where its blade is.
+    // Puts a baseball bat in the batter's hands in place of the hockey stick. It is held the way the server
+    // plays with it (Batting.Hold), so the ball comes off where the bat is.
     // The bat is the one from Wii Sports. Its shape is round, so it is made here from the model's outline.
     internal sealed class BatView : MonoBehaviour
     {
@@ -30,17 +30,16 @@ namespace PuckBaseball
         private const float LABEL = 0.255f; // how far around the picture has the middle of the label
         private const int AROUND = 24;
 
-        // Where it goes on the stick. The blade is 0.66 to 1.66 ahead and -0.06 to 0.54 up.
-        private static readonly Vector3 From = new Vector3(0f, 0f, -0.9f);
-        private static readonly Vector3 To = new Vector3(0f, 0.30f, 1.66f);
-        private const float THICKNESS = 2.45f; // as big next to our ball as a real bat is next to a real one
+        private const float THICKNESS = 2.45f; // of the model's, see Batting.Length
 
         private static Mesh mesh;
         private static Texture2D picture;
         private static Material material;
 
+        private Stick stick;
         private Renderer[] hidden;
         private GameObject bat;
+        private float choke;
 
         public static void Initialize()
         {
@@ -83,17 +82,25 @@ namespace PuckBaseball
 
         private void Awake()
         {
-            var stickMesh = GetComponent<Stick>().StickMesh;
-            hidden = stickMesh.GetComponentsInChildren<Renderer>(true);
+            stick = GetComponent<Stick>();
+            hidden = stick.StickMesh.GetComponentsInChildren<Renderer>(true);
             foreach (var part in hidden) part.forceRenderingOff = true;
 
-            // Next to the stick's own mesh, so that it turns with the blade, and on its layer for the game's outlines.
+            // On the stick's layer for the game's outlines
             bat = new GameObject("Baseball Bat") { layer = hidden.Length > 0 ? hidden[0].gameObject.layer : gameObject.layer };
-            bat.transform.SetParent(stickMesh.transform.parent, false);
-            bat.transform.localPosition = From;
-            bat.transform.localRotation = Quaternion.LookRotation(To - From, Vector3.up);
+            bat.transform.SetParent(transform, false);
             bat.AddComponent<MeshFilter>().sharedMesh = mesh;
             bat.AddComponent<MeshRenderer>().sharedMaterial = material;
+            LateUpdate();
+        }
+
+        private void LateUpdate()
+        {
+            Player player = stick.Player;
+            if (player == null || player.StickPositioner == null || player.PlayerInput == null) return;
+            choke = Mathf.MoveTowards(choke, Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue), Batting.ChokeSpeed * Time.deltaTime);
+            Batting.Bat held = Batting.Hold(player.StickPositioner.RaycastOriginPosition, stick.BladeHandlePosition, choke);
+            bat.transform.SetPositionAndRotation(held.Knob, Quaternion.LookRotation(held.End - held.Knob, transform.up));
         }
 
         private void OnDestroy()
@@ -119,7 +126,7 @@ namespace PuckBaseball
                 material = new Material(lit) { name = "Baseball Bat", mainTexture = picture };
                 material.SetFloat("_Smoothness", 0.45f);
                 material.SetFloat("_Metallic", 0f);
-                mesh = MakeBat(Vector3.Distance(From, To), THICKNESS);
+                mesh = MakeBat(Batting.Length, THICKNESS);
                 return true;
             }
             catch (Exception ex)

@@ -7,8 +7,8 @@ namespace PuckBaseball
 {
     // Minimal "stupid" AI for bot players.
     //
-    // Batter AI:  when the current batter is a bot and a pitch is active, drives the
-    //             bot stick through a timed swing path so contact comes from physics.
+    // Batter AI:  when the current batter is a bot, swings the stick at the pitch with the same input a
+    //             person has. Whether and where it hits the ball is luck.
     //
     // Fielder AI: the closest bot goes for the ball, another covers the base it is thrown to.
     //
@@ -36,19 +36,14 @@ namespace PuckBaseball
         private const float BOT_RUN_TURN_DEADZONE_DEG = 7f;
         private const float BOT_TURN_DEG_PER_SECOND = 79f;
         private const float BOT_RUN_SPRINT_MIN_STAMINA = 0.28f;
-        private const float BOT_SWING_DURATION = 0.38f;
-        private const float BOT_SWING_CONTACT_FRACTION = 0.58f;
-        private const float BOT_SWING_MIN_TIME_TO_CONTACT = -0.04f;
-        private const float BOT_SWING_ANGULAR_SPEED = 36f;
-        private const float BOT_SWING_CONTACT_RADIUS = 2.6f;
-        private const float BOT_HIT_SPEED = 42f;
-        private const float BOT_HIT_LOFT = 0.22f;
-        private const float BOT_SWING_READY_X = 37.5f;
-        private const float BOT_SWING_READY_Y = 90f;
-        private const float BOT_SWING_CONTACT_X = 28f;
-        private const float BOT_SWING_CONTACT_Y = 4f;
-        private const float BOT_SWING_FINISH_X = 40f;
-        private const float BOT_SWING_FINISH_Y = -90f;
+        private const float BOT_SWING_DECIDE = 0.22f;  // seconds before the ball is there
+        private const float BOT_SWING_LEAD = 0.11f;    // the bat is square this long after the swing starts
+        private const float BOT_SWING_FLICK = 0.06f;   // for the aim to get across, like a person's mouse
+        private const float BOT_SWING_SECONDS = 0.4f;
+        private const float BOT_SWING_FINISH = -60f;   // degrees across, for a right-hander
+        private const float BOT_SWING_BEHIND = 0.2f;   // metres behind the middle of the zone the bat meets the ball
+        private const float BOT_SWING_SPEED = 12f;     // rad/s
+        private const float BOT_HIT_SPEED = 29.4f;
         private const float AUTO_PITCH_DELAY = 3f;
         private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
         private const float WINDUP_GRACE = 4f;                  // ... and more for someone who is about to throw
@@ -88,10 +83,6 @@ namespace PuckBaseball
         private const float PICKOFF_DELAY = 1.2f;           // bot pitcher looks at the runners
         private const float PICKOFF_CHANCE = 0.12f;         // ... and throws, per pitch
         private const int   MOUND = -2;                     // BotDefensivePlay.BaseIndex
-        private static readonly Vector3 BotSwingContactPlane = new Vector3(-0.474f, 1.2f, 0.540f);
-        private static readonly Vector3 BotDefaultContactPoint = new Vector3(-0.474f, 1.15f, 0.540f);
-        private static readonly Vector3 PitchToPlateDir =
-            new Vector3(PosHome.x - (-13.576f), 0f, PosHome.z - 13.581f).normalized;
 
         // ── State ────────────────────────────────────────────────────────────
         private static bool  swingFired     = false;
@@ -107,6 +98,7 @@ namespace PuckBaseball
         private        float lockTimer      = 0f;
         private static BotSwingState activeBotSwing = null;
         private static BotFieldingState activeBotFielding = null;
+        private static readonly HashSet<ulong> missingStick = new HashSet<ulong>(); // at the last look
 
         private static readonly HashSet<ulong> fielderBotsWithInput
             = new HashSet<ulong>();
@@ -114,15 +106,9 @@ namespace PuckBaseball
         private sealed class BotSwingState
         {
             public Player Batter;
-            public Stick Stick;
             public Puck Ball;
-            public Vector3 ContactPoint;
-            public Vector2 StartAngle;
-            public Vector2 ContactAngle;
-            public Vector2 FinishAngle;
-            public Vector3 LastBladePosition;
-            public Vector3 PeakBladeVelocity;
-            public float Elapsed;
+            public float Down;      // the aim that gets the bat to the height of the ball
+            public float Elapsed;   // since the swing started, negative before that
             public bool RegisteredHit;
             public bool WillMiss;
         }
@@ -186,6 +172,7 @@ namespace PuckBaseball
             ClearAllRunnerMovement();
             ClearAllFielderMovement();
             swingFired = false;
+            missingStick.Clear();
             ClearActiveBotSwing(resetStick: true);
 
             if (instance != null)
@@ -279,7 +266,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             UpdatePitcherHitProtection();
             if (activeBotSwing == null)
-                HoldBotBatterReadyPose(Time.fixedDeltaTime);
+                HoldBotBatterReadyPose();
             UpdateBotSwing(Time.fixedDeltaTime);
             UpdateBotFielders();
             UpdateBotRunners();
@@ -295,9 +282,10 @@ namespace PuckBaseball
         //   Runners        → always free, so they can lead off and steal; what they may take is up to
         //                    BaseRunnerTracker
         //   Bench (batting team, not runner, not batter) → always locked
-        //   Batter         → humans free; bots locked in the box until they hit the ball
+        //   Batter         → locked in the box until they hit the ball (BattingServer)
         //   Fielders       → humans always free, so they can shift and cover bases for a pickoff;
         //                    bots locked unless the ball is in play
+        // Sticks are for the batter and the fielders only.
         private static void UpdatePlayerLocks()
         {
             if (!IsMatchActive()) return; // don't freeze anyone during warmup/position select
@@ -321,7 +309,6 @@ namespace PuckBaseball
                 bool isRunner  = BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)
                               || BaseRunnerTracker.IsAirborneBatter(player.OwnerClientId);
                 bool isBatter  = player.OwnerClientId == batterId;
-                bool isBotBatter = isBatter && BotIdentity.IsFakeClientId(player.OwnerClientId);
                 bool isFielder = player.Team == InningManager.FieldingTeam;
                 bool isProtectedPitcher = player.OwnerClientId == pitcherId
                                        && BotIdentity.IsFakeClientId(player.OwnerClientId)
@@ -332,8 +319,7 @@ namespace PuckBaseball
                 bool shouldLock;
                 if (isRunner)        shouldLock = false;
                 else if (isBench)    shouldLock = true;                         // always frozen
-                else if (isBotBatter) shouldLock = true;                         // body locked, stick controlled by AI
-                else if (isBatter)   shouldLock = false;                         // human batter always free
+                else if (isBatter)   shouldLock = BattingServer.IsHeld(player.OwnerClientId);
                 else if (isProtectedPitcher) shouldLock = true;                  // absorb immediate batted-ball impulse
                 else if (isFielder)  shouldLock = !ballActive
                                                && BotIdentity.IsFakeClientId(player.OwnerClientId)
@@ -354,7 +340,30 @@ namespace PuckBaseball
                 SetPlayerLocked(player, shouldLock, keepStickFree);
                 if (isProtectedPitcher)
                     ZeroPlayerMotion(player);
+
+                if (isBench || BaseRunnerTracker.TryGetRunnerLastBase(player.OwnerClientId, out int on) && on > 0)
+                {
+                    if (player.Stick != null) BatterManager.TakeStick(player.OwnerClientId);
+                }
+                else if (!isRunner)
+                {
+                    GiveMissingStick(player);
+                }
             }
+        }
+
+        // Twice in a row without one: it isn't just that the game is still spawning it.
+        private static void GiveMissingStick(Player player)
+        {
+            ulong id = player.OwnerClientId;
+            if (player.Stick != null && !BatterManager.IsSticklessRunner(id))
+            {
+                missingStick.Remove(id);
+                return;
+            }
+            if (missingStick.Add(id)) return;
+            missingStick.Remove(id);
+            BatterManager.RestoreStickForPlayerId(id);
         }
 
         private static void SetPlayerLocked(Player player, bool locked, bool keepStickFree)
@@ -483,26 +492,17 @@ namespace PuckBaseball
             }
         }
 
-        // A bot pitcher goes after a runner who sets off before the pitch, and now and then throws to a
-        // base with a lead runner if someone is there to take the ball.
+        // Now and then a bot pitcher throws to a base with a lead runner, if someone is there to take the ball.
         private static bool BotPitcherChecksRunners(ulong pitcherId)
         {
             if (PitchRecorder.IsPlaying || !BaseRunnerTracker.HasRunners) return false;
-
-            var runners = BaseRunnerTracker.GetLiveRunners();
-            if (runners.Exists(BaseRunnerTracker.IsBeyondLead))
-            {
-                BallManager.Server_GiveToFieldingTeam();
-                BaseRunnerTracker.BeginPlay("runner going before the pitch", steal: true);
-                return true;
-            }
 
             if (pickoffConsidered || prePitchTimer < PICKOFF_DELAY) return false;
             pickoffConsidered = true;
 
             Player pitcher = GetPlayerByClientId(pitcherId);
             if (pitcher?.Stick == null || BallManager.CurrentBall?.Rigidbody == null) return false;
-            foreach (ulong id in runners)
+            foreach (ulong id in BaseRunnerTracker.GetLiveRunners())
             {
                 if (BaseRunnerTracker.IsOnOwnBase(id) || !BaseRunnerTracker.TryGetRunnerLastBase(id, out int last)) continue;
                 NearestFielder(GetBasePos(last), pitcher, out float cover);
@@ -1143,7 +1143,6 @@ namespace PuckBaseball
                 return;
             }
 
-            contactPoint.y = Mathf.Clamp(contactPoint.y, 0.55f, 2.4f);
             StartBotSwing(batter, ball, contactPoint, timeToContact, willMiss);
         }
 
@@ -1155,7 +1154,7 @@ namespace PuckBaseball
             return Mathf.Lerp(0.75f, 1.45f, fast) * (1f + 0.5f * change) * (0.8f + 0.45f * PitchingServer.BreakSize) / BOT_AVERAGE_PITCH;
         }
 
-        private static void HoldBotBatterReadyPose(float dt)
+        private static void HoldBotBatterReadyPose()
         {
             if (!BatterManager.CurrentBatterClientId.HasValue) return;
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
@@ -1166,17 +1165,9 @@ namespace PuckBaseball
             Stick stick = batter?.Stick;
             if (stick?.Rigidbody == null) return;
 
-            Vector3 contactPoint = BotDefaultContactPoint;
-            var ball = BallManager.CurrentBall;
-            if (StrikeZone.IsPitchActive
-                && TryPredictBotSwingContact(ball, out Vector3 predictedContact, out _, requireSwingWindow: false))
-            {
-                contactPoint = predictedContact;
-            }
-
             SetPlayerLocked(batter, true, keepStickFree: true);
             ReleaseStickPhysics(stick);
-            ApplyBotBatterStickInput(batter, BuildBotSwingAngle(batter, 0f));
+            ApplyBotBatterStickInput(batter, Batting.Ready(batter.Handedness));
         }
 
         private static Player GetPlayerByClientId(ulong clientId)
@@ -1186,17 +1177,14 @@ namespace PuckBaseball
 
         private static void ClearActiveBotSwing(bool resetStick)
         {
-            if (resetStick && activeBotSwing?.Stick?.Rigidbody != null)
+            Rigidbody rb = resetStick ? activeBotSwing?.Batter?.Stick?.Rigidbody : null;
+            if (rb != null)
             {
-                Rigidbody rb = activeBotSwing.Stick.Rigidbody;
                 rb.isKinematic = false;
                 rb.constraints = RigidbodyConstraints.None;
                 rb.linearVelocity = Vector3.zero;
                 rb.angularVelocity = Vector3.zero;
             }
-            if (resetStick && activeBotSwing?.Batter != null)
-                ClearBotBatterStickInput(activeBotSwing.Batter);
-
             activeBotSwing = null;
         }
 
@@ -1214,40 +1202,22 @@ namespace PuckBaseball
             activeBotFielding = null;
         }
 
-        private static void StartBotSwing(Player batter, Puck ball, Vector3 contactPoint, float timeToContact, bool willMiss = false)
+        private static void StartBotSwing(Player batter, Puck ball, Vector3 contactPoint, float timeToContact, bool willMiss)
         {
-            Stick stick = batter.Stick;
-            Vector2 startAngle = BuildBotSwingAngle(batter, 0f);
-            Vector2 contactAngle = BuildBotSwingAngle(batter, BOT_SWING_CONTACT_FRACTION);
-            Vector2 finishAngle = BuildBotSwingAngle(batter, 1f);
-
             activeBotSwing = new BotSwingState
             {
                 Batter = batter,
-                Stick = stick,
                 Ball = ball,
-                ContactPoint = contactPoint,
-                StartAngle = startAngle,
-                ContactAngle = contactAngle,
-                FinishAngle = finishAngle,
-                LastBladePosition = stick.BladeHandlePosition,
-                PeakBladeVelocity = Vector3.zero,
-                Elapsed = 0f,
-                RegisteredHit = false,
+                Down = DownTo(contactPoint.y),
+                Elapsed = BOT_SWING_LEAD - timeToContact,
                 WillMiss = willMiss,
             };
+            // Too early or too late
+            if (willMiss) activeBotSwing.Elapsed += UnityEngine.Random.Range(0.06f, 0.1f) * (UnityEngine.Random.value < 0.5f ? 1f : -1f);
 
-            SetPlayerLocked(batter, true, keepStickFree: true);
-            if (batter.PlayerBody?.Rigidbody != null)
-            {
-                batter.PlayerBody.Rigidbody.linearVelocity = Vector3.zero;
-                batter.PlayerBody.Rigidbody.angularVelocity = Vector3.zero;
-            }
-            ReleaseStickPhysics(stick);
-            ApplyBotBatterStickInput(batter, startAngle);
             Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {batter.Username} starts swing at {contactPoint} ttc={timeToContact:F2} willMiss={willMiss}");
             // A swinging strike if the ball gets past him, wherever it was
-            StrikeZone.RecordSwing(batter.Username.ToString(), BOT_SWING_ANGULAR_SPEED);
+            StrikeZone.RecordSwing(batter.Username.ToString(), BOT_SWING_SPEED);
         }
 
         private static void UpdateBotSwing(float dt)
@@ -1255,43 +1225,36 @@ namespace PuckBaseball
             BotSwingState swing = activeBotSwing;
             if (swing == null) return;
 
-            if (swing.Stick == null || swing.Stick.Rigidbody == null || swing.Batter == null)
+            Stick stick = swing.Batter != null ? swing.Batter.Stick : null;
+            if (stick?.Rigidbody == null)
             {
                 ClearActiveBotSwing(resetStick: false);
-                return;
-            }
-
-            if (!StrikeZone.IsPitchActive && !swing.RegisteredHit)
-            {
-                ClearActiveBotSwing(resetStick: true);
                 return;
             }
 
             swing.Elapsed += dt;
-            float t = Mathf.Clamp01(swing.Elapsed / BOT_SWING_DURATION);
+            ReleaseStickPhysics(stick);
+            float hand = swing.Batter.Handedness == PlayerHandedness.Left ? -1f : 1f;
+            Vector2 ready = Batting.Ready(swing.Batter.Handedness);
+            ApplyBotBatterStickInput(swing.Batter, Vector2.Lerp(ready, new Vector2(swing.Down, BOT_SWING_FINISH * hand), swing.Elapsed / BOT_SWING_FLICK));
 
-            Rigidbody rb = swing.Stick.Rigidbody;
-            ReleaseStickPhysics(swing.Stick);
-            ApplyBotBatterStickInput(swing.Batter, BotSwingInputPath(swing, t));
-            TrackBotSwingBladeVelocity(swing, dt);
-
-            if (!swing.RegisteredHit && ShouldBotSwingHit(swing))
+            if (StrikeZone.IsPitchActive && !swing.RegisteredHit && !swing.WillMiss && swing.Ball != null
+                && StrikeZoneShape.ToLocal(swing.Ball.transform.position).z <= -BOT_SWING_BEHIND)
             {
                 swing.RegisteredHit = true;
-                Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {swing.Batter.Username} physical swing contact");
                 ApplyBotHit(swing);
             }
+            if (swing.Elapsed >= BOT_SWING_SECONDS) ClearActiveBotSwing(resetStick: true);
+        }
 
-            if (swing.Elapsed >= BOT_SWING_DURATION)
-            {
-                rb.isKinematic = false;
-                rb.constraints = RigidbodyConstraints.None;
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-                if (!swing.RegisteredHit && StrikeZone.IsPitchActive)
-                    StrikeZone.OnSwingAndMiss(swing.Batter.Username);
-                ClearActiveBotSwing(resetStick: false);
-            }
+        // Degrees to aim down for a bat that is this high at the plate. The aim is where the stick's end
+        // goes, and that stays above the ground.
+        private static float DownTo(float height)
+        {
+            const float HANDS = 1.5f, STICK = 2.5f, OUT = 1.5f; // metres: up, long, and from the hands to the ball
+            float down = Mathf.Asin(Mathf.Clamp((HANDS - height) / OUT, -0.5f, 0.85f));
+            if (Mathf.Sin(down) * STICK > HANDS) down = Mathf.Acos(HANDS / STICK / Mathf.Tan(down));
+            return down * Mathf.Rad2Deg;
         }
 
         private static void ReleaseStickPhysics(Stick stick)
@@ -1300,49 +1263,6 @@ namespace PuckBaseball
             stick.Rigidbody.isKinematic = false;
             stick.Rigidbody.constraints = RigidbodyConstraints.None;
             stick.Server_Unfreeze();
-        }
-
-        private static Vector2 BuildBotSwingAngle(Player batter, float t)
-        {
-            float hand = batter?.Handedness == PlayerHandedness.Left ? -1f : 1f;
-            Vector2 ready = new Vector2(BOT_SWING_READY_X, BOT_SWING_READY_Y * hand);
-            Vector2 contact = new Vector2(BOT_SWING_CONTACT_X, BOT_SWING_CONTACT_Y * hand);
-            Vector2 finish = new Vector2(BOT_SWING_FINISH_X, BOT_SWING_FINISH_Y * hand);
-
-            Vector2 angle;
-            if (t <= BOT_SWING_CONTACT_FRACTION)
-            {
-                float u = Smooth01(Mathf.Clamp01(t / BOT_SWING_CONTACT_FRACTION));
-                angle = Vector2.Lerp(ready, contact, u);
-            }
-            else
-            {
-                float u = Smooth01(Mathf.Clamp01((t - BOT_SWING_CONTACT_FRACTION) / (1f - BOT_SWING_CONTACT_FRACTION)));
-                angle = Vector2.Lerp(contact, finish, u);
-            }
-
-            if (batter?.PlayerInput != null)
-                angle = ClampStickAngle(batter.PlayerInput, angle);
-            return angle;
-        }
-
-        private static Vector2 BotSwingInputPath(BotSwingState swing, float t)
-        {
-            if (swing == null) return Vector2.zero;
-
-            if (t <= BOT_SWING_CONTACT_FRACTION)
-            {
-                float u = Smooth01(Mathf.Clamp01(t / BOT_SWING_CONTACT_FRACTION));
-                return Vector2.Lerp(swing.StartAngle, swing.ContactAngle, u);
-            }
-
-            float followThroughT = Smooth01(Mathf.Clamp01((t - BOT_SWING_CONTACT_FRACTION) / (1f - BOT_SWING_CONTACT_FRACTION)));
-            return Vector2.Lerp(swing.ContactAngle, swing.FinishAngle, followThroughT);
-        }
-
-        private static float Smooth01(float t)
-        {
-            return t * t * (3f - 2f * t);
         }
 
         private static Vector2 ClampStickAngle(PlayerInput input, Vector2 angle)
@@ -1365,29 +1285,6 @@ namespace PuckBaseball
             input.ExtendRightInput.ServerValue = false;
         }
 
-        private static void ClearBotBatterStickInput(Player batter)
-        {
-            var input = batter?.PlayerInput;
-            if (input == null) return;
-
-            input.BladeAngleInput.ServerValue = 0;
-            input.LookInput.ServerValue = false;
-            input.TrackInput.ServerValue = false;
-            input.ExtendLeftInput.ServerValue = false;
-            input.ExtendRightInput.ServerValue = false;
-        }
-
-        private static void TrackBotSwingBladeVelocity(BotSwingState swing, float dt)
-        {
-            if (swing?.Stick == null || dt <= 0f) return;
-
-            Vector3 blade = swing.Stick.BladeHandlePosition;
-            Vector3 velocity = (blade - swing.LastBladePosition) / dt;
-            if (velocity.sqrMagnitude > swing.PeakBladeVelocity.sqrMagnitude)
-                swing.PeakBladeVelocity = velocity;
-            swing.LastBladePosition = blade;
-        }
-
         private static void DriveStickBladeKinematic(Stick stick, Vector3 targetBlade, Quaternion targetRotation, float maxStep)
         {
             if (stick?.Rigidbody == null) return;
@@ -1403,77 +1300,39 @@ namespace PuckBaseball
             rb.MoveRotation(targetRotation);
         }
 
-        private static bool ShouldBotSwingHit(BotSwingState swing)
-        {
-            if (swing?.Ball == null) return false;
-            if (swing.WillMiss) return false;
-
-            float bladeDist = Vector3.Distance(swing.Stick.BladeHandlePosition, swing.Ball.transform.position);
-            if (bladeDist <= BOT_SWING_CONTACT_RADIUS) return true;
-
-            bool atContactPoint = swing.Elapsed >= BOT_SWING_DURATION * BOT_SWING_CONTACT_FRACTION;
-            if (!atContactPoint) return false;
-
-            float contactDist = Vector3.Distance(swing.ContactPoint, swing.Ball.transform.position);
-            return contactDist <= BOT_SWING_CONTACT_RADIUS * 1.35f;
-        }
-
+        // Somewhere into the field, on the ground or in the air
         private static void ApplyBotHit(BotSwingState swing)
         {
-            if (swing?.Ball?.Rigidbody == null) return;
-
-            Vector3 swingVelocity = swing.PeakBladeVelocity;
-            Vector3 horizontal = new Vector3(swingVelocity.x, 0f, swingVelocity.z);
-            Vector3 swingDir = horizontal.sqrMagnitude > 0.01f ? horizontal.normalized : CenterFieldDir;
-            if (Vector3.Dot(swingDir, CenterFieldDir) < 0.1f)
-                swingDir = CenterFieldDir;
-
-            // Random horizontal spray (pull/push)
             float spray = UnityEngine.Random.Range(-BOT_HIT_ANGLE_VARIANCE, BOT_HIT_ANGLE_VARIANCE);
-            swingDir = Quaternion.AngleAxis(spray, Vector3.up) * swingDir;
-
-            // Random loft: negative = grounder, positive = fly ball
             float loft = UnityEngine.Random.Range(BOT_HIT_LOFT_MIN, BOT_HIT_LOFT_MAX);
-            Vector3 hitDir = (swingDir + Vector3.up * loft).normalized;
+            float speed = BOT_HIT_SPEED * UnityEngine.Random.Range(BOT_HIT_SPEED_MIN_MULT, BOT_HIT_SPEED_MAX_MULT);
+            Vector3 way = (Quaternion.AngleAxis(spray, Vector3.up) * CenterFieldDir + Vector3.up * loft).normalized;
 
-            // Random exit speed
-            float speedMult = UnityEngine.Random.Range(BOT_HIT_SPEED_MIN_MULT, BOT_HIT_SPEED_MAX_MULT);
-            float baseSpeed = Mathf.Max(swingVelocity.magnitude * 0.85f, BOT_HIT_SPEED * BOT_HIT_SPEED_MIN_MULT);
-            float exitSpeed = Mathf.Min(baseSpeed, BOT_HIT_SPEED) * speedMult;
-
-            Rigidbody ballRb = swing.Ball.Rigidbody;
-            ballRb.isKinematic = false;
-            ballRb.constraints = RigidbodyConstraints.None;
-            ballRb.linearVelocity = hitDir * exitSpeed;
-            ballRb.angularVelocity = Vector3.Cross(Vector3.up, hitDir).normalized * BOT_SWING_ANGULAR_SPEED;
-
-            StrikeZone.OnHitWithExitVelocity(
-                swing.Batter.Username,
-                exitSpeed,
-                ballRb.linearVelocity);
+            Rigidbody rb = swing.Ball.Rigidbody;
+            rb.isKinematic = false;
+            rb.constraints = RigidbodyConstraints.None;
+            rb.linearVelocity = way * speed;
+            rb.angularVelocity = Vector3.Cross(Vector3.up, way).normalized * 30f;
+            StrikeZone.OnHitWithExitVelocity(swing.Batter.Username.ToString(), speed, rb.linearVelocity);
         }
 
-        private static bool TryPredictBotSwingContact(Puck ball, out Vector3 contactPoint, out float timeToContact, bool requireSwingWindow = true)
+        private static bool TryPredictBotSwingContact(Puck ball, out Vector3 contactPoint, out float timeToContact)
         {
             contactPoint = Vector3.zero;
             timeToContact = 0f;
             if (ball?.Rigidbody == null) return false;
 
             Vector3 pos = ball.transform.position;
-            Vector3 velocity = ball.Rigidbody != null ? ball.Rigidbody.linearVelocity : Vector3.zero;
-            float plateSpeed = Vector3.Dot(velocity, PitchToPlateDir);
-            if (plateSpeed < 3f) return false;
+            Vector3 velocity = ball.Rigidbody.linearVelocity;
+            float speed = -(Quaternion.Inverse(StrikeZoneShape.Rotation) * velocity).z;
+            if (speed < 3f) return false;
 
-            float distanceToContactPlane = Vector3.Dot(BotSwingContactPlane - pos, PitchToPlateDir);
-            timeToContact = distanceToContactPlane / plateSpeed;
-            float maxTimeToContact = requireSwingWindow
-                ? BOT_SWING_DURATION * BOT_SWING_CONTACT_FRACTION
-                : 1.25f;
-            if (timeToContact < BOT_SWING_MIN_TIME_TO_CONTACT || timeToContact > maxTimeToContact)
-                return false;
+            float distance = StrikeZoneShape.ToLocal(pos).z;
+            timeToContact = (distance + BOT_SWING_BEHIND) / speed;
+            if (timeToContact < 0f || timeToContact > BOT_SWING_DECIDE) return false;
 
-            // Bots know how a ball falls, but don't see it break.
-            float left = Mathf.Max(0f, timeToContact);
+            // Where it comes past the middle of the zone. Bots know how a ball falls, but don't see it break.
+            float left = Mathf.Max(0f, distance / speed);
             contactPoint = pos + velocity * left + Physics.gravity * (0.5f * left * left);
             return true;
         }

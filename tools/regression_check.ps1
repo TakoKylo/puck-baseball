@@ -174,7 +174,8 @@ $smokeRunner = Read-RepoText "tools\autonomous_smoke.ps1"
 $minimapPatch = Read-RepoText "src\Client\MinimapHidePatch.cs"
 
 Write-Host "`nWarmup and pitch-state guards" -ForegroundColor Cyan
-Assert-Contains "BallManager update skips baseball ticks during warmup" $ballManager "if\s*\(!IsWarmupPhase\(\)\)\s*\{[\s\S]*StrikeZone\.Tick[\s\S]*FoulDetector\.Tick[\s\S]*ZoneDetector\.Tick[\s\S]*CheckManualPitchFired" "BallManager.Update must gate pitch/foul/zone/manual pitch logic behind !IsWarmupPhase()"
+Assert-Contains "BallManager update skips baseball ticks during warmup" $ballManager "if\s*\(!IsWarmupPhase\(\)\)\s*\{[\s\S]*FoulDetector\.Tick[\s\S]*ZoneDetector\.Tick[\s\S]*CheckManualPitchFired" "BallManager.Update must gate foul/zone/manual pitch logic behind !IsWarmupPhase(); StrikeZone.Tick checks it itself"
+Assert-Contains "Pitches are followed step by step" $ballManager "private void FixedUpdate\(\)[\s\S]*?StrikeZone\.Tick\(Time\.fixedDeltaTime\)" "in one frame a pitch can fly past the bat or the middle of the zone"
 Assert-Contains "BallManager warmup clears pitch state" $ballManager "newPhase\s*==\s*GamePhase\.Warmup[\s\S]*StrikeZone\.Reset\(\)[\s\S]*FoulDetector\.ClearBallInPlay\(\)[\s\S]*GameStateManager\.TransitionTo\(BaseballState\.PrePitch\)" "warmup should reset strike/foul/baseball state"
 Assert-Contains "Server_Pitch ignores warmup" $ballManager "Server_Pitch\(\)[\s\S]*IsWarmupPhase\(\)[\s\S]*return;" "debug/manual pitch should not fire during warmup"
 Assert-Contains "StrikeZone.OnPitchFired ignores warmup" $strikeZone "OnPitchFired[\s\S]*BallManager\.IsWarmupPhase\(\)[\s\S]*Reset\(\)[\s\S]*return;" "pitch fired must be ignored during warmup"
@@ -289,7 +290,7 @@ Assert-Contains "Bases-loaded walks can win the game" $atBat "TeleportForcedRunn
 Assert-Contains "Bots don't pitch after the game" $botAI "!BallManager\.IsBallLive\s*\|\|\s*InningManager\.GameOver" "auto-pitch should stop when the game is over"
 Assert-Contains "Inning sync reads added fields only if sent" $innings "if\s*\(reader\.Length\s*>\s*reader\.Position\)" "an older server sends fewer fields"
 Assert-Contains "Painted sheets have no colliders" (Read-RepoText "src\Shared\StadiumReplacer.cs") "GetComponent<Collider>\(\) != null \|\| IsPaintedOnField\(smr\.gameObject\)" "shadow edges stop a rolling ball"
-Assert-Contains "Dive key is ignored while typing" (Read-RepoText "src\Client\DiveInput.cs") "InputUtils\.IsGameplayInputAllowed\(\)" "F in the chat should not dive"
+Assert-NotContains "Nobody dives" $baseballMode "Dive" "diving was taken out, on both sides"
 
 Write-Host "`nRunner traversal" -ForegroundColor Cyan
 Assert-Contains "Base touch rejects occupied bases" $baseRunner "IsHeldByOtherRunner\(id,\s*next\)\)\s*continue;" "runners should not be credited with a base still held by the runner ahead"
@@ -315,7 +316,8 @@ Assert-Contains "Clients wait for a server with pitching by hand" $pitchInput "i
 Assert-Contains "A click without a swing is no pitch" $pitchingServer "held >= SHORTEST_HOLD && peak >= SLOWEST_SWING" "left click has other uses too"
 Assert-Contains "Moving the ball takes it out of the hand first" $ballManager "void Server_ResetBallToMound\([\s\S]*?PitchingServer\.LetGo\(\)" "the hand would pull the ball back"
 Assert-Contains "Clients draw the strike zone the server calls" ($strikeZone + $pitchView) "StrikeZoneShape\.ToLocal[\s\S]*StrikeZoneShape\.PointAt\(-1f, -1f\)" "both sides should use StrikeZoneShape"
-Assert-Contains "A pitch that bounced is no strike" $strikeZone "inZone \|\| sweptZone\) && !wasInZone && !bounced" "a ball in the dirt can't be called a strike"
+Assert-Contains "A pitch that bounced is no strike" $strikeZone "inZone = !bounced && " "a ball in the dirt can't be called a strike"
+Assert-Contains "Only what happened before the call counts" $strikeZone "if \(!pitchActive \|\| swung\) return;[\s\S]*void Resolve\(\)\s*\{\s*pitchActive = false;" "moving the bat after the ball is past must not make a strike"
 Assert-Contains "Recorded pitches start on the mound, not in it" $pitchRecorder "MoundBallPosition = new Vector3\(-13\.576f, 0\.612f, 13\.581f\)" "the ground kicks up a ball that starts inside it"
 Assert-Contains "Clearing the bots doesn't start itself again" $debugCommands "void OnPlayerRemoved\([\s\S]*?if \(clearingBots" "each bot that leaves raises the same event; without the guard the server crashes when the last person leaves"
 
@@ -325,7 +327,28 @@ Assert-FileExists "Bat picture exists" "assets\bat.png"
 Assert-Contains "Mode starts and stops the bat" $baseballMode "BatView\.Initialize, BatView\.Shutdown\)" "the batter should have a bat, and nobody after baseball"
 Assert-Contains "Bat follows the batter" $batView "OnCountChanged \+= Refresh;[\s\S]*StickSpawned[\s\S]*AtBatManager\.BatterId" "the count message says who is at bat, and sticks are respawned"
 Assert-Contains "The hockey stick comes back" $batView "void OnDestroy\(\)[\s\S]*forceRenderingOff = false" "the stick should be visible again after the at-bat"
-Assert-NotContains "Bat is only a picture" $batView "AddComponent<[A-Za-z]*Collider>" "the server plays with the stick's blade"
+Assert-NotContains "Bat is only a picture" $batView "AddComponent<[A-Za-z]*Collider>" "the server works out the contact by itself"
+
+Write-Host "`nBatting" -ForegroundColor Cyan
+$battingServer = Read-RepoText "src\Server\BattingServer.cs"
+$battingView = Read-RepoText "src\Client\BattingView.cs"
+$batterManager = Read-RepoText "src\Shared\BatterManager.cs"
+$pushBack = Get-Region $battingServer "public static void PushBack" "private static void GuardPitch"
+$guardPitch = Get-Region $battingServer "private static void GuardPitch" "public static void OnPitchFired"
+$benched = Get-Region $batterManager "private static void TeleportToBench" "private static void PreparePlayerBodyForTeleport"
+Assert-Contains "Mode starts and stops batting" $baseballMode "BattingServer\.Initialize, BattingServer\.Shutdown\)[\s\S]*BattingView\.Initialize, BattingView\.Shutdown\)" "the box, the bat and the circle all belong to the mode"
+Assert-Contains "The server hits with the bat it holds" $battingServer "Batting\.Hold\([\s\S]*Batting\.Meet\(" "the contact should come from Batting.cs"
+Assert-Contains "Players see the bat that hits" $batView "Batting\.Hold\([\s\S]*MakeBat\(Batting\.Length" "both sides should use Batting.cs"
+Assert-Contains "The batter's stick touches nothing" $battingServer "quiet\.Rigidbody\.excludeLayers = stickAndBall" "the hockey stick is longer than the bat and hits the ball anywhere"
+Assert-Contains "Nobody gets to the batter before the hit" $battingServer "BaseballState\.PrePitch \|\| StrikeZone\.IsPitchActive\)\) MakeRoom\(up\)" "people could skate into the batter"
+Assert-Contains "The room leaves frozen players alone" $pushBack "rb\.isKinematic \|\| rb\.constraints == RigidbodyConstraints\.FreezeAll\) return;" "bots and the pitcher are placed by others"
+Assert-Contains "A pitch goes through everyone" $guardPitch "StrikeZone\.IsPitchActive[\s\S]*excludeLayers = wanted" "a pitch that hits someone on its way can't be called right"
+Assert-Contains "The catcher gets the pitch nobody hit" $ballManager "passedBall\.Rigidbody\.excludeLayers = 0;[\s\S]*Server_Despawn\(passedBall\)" "it should reach the glove, and be gone when the next ball is there"
+Assert-Contains "The hands go along with small steps" $battingServer "body\.SetPositionAndRotation\(spot, facing\);" "a frozen rigidbody doesn't move its transform, which the stick hangs on"
+Assert-Contains "On an older server the batter keeps their view" $battingView "IsInBox\([\s\S]*Quaternion\.Angle\([^\r\n]*Batting\.Facing\(" "servers get a Workshop update later than players do"
+Assert-Contains "The wheel moves the bat, and is given back" $battingView "Turn\(input, choke\)[\s\S]*void StepOut\(\)[\s\S]*Turn\(player\.PlayerInput, blade\)" "after the at-bat the wheel turns the blade again"
+Assert-Contains "Nobody on the bench has a stick" $benched "TakeStick\(" "people in the dugout played hockey"
+Assert-Contains "Runners wait for the pitch" $baseRunner "CurrentState != BaseballState\.PrePitch\) return;[\s\S]*BattingServer\.PushBack\(rb, -way\.normalized, way\.magnitude - LEAD_STOPS\)" "a steal starts with the pitch, whether it is a ball or a strike"
 
 Write-Host "`nResult splash UI" -ForegroundColor Cyan
 Assert-FileExists "Result splash bundle exists" "assets\puckbaseball_ui.bundle"

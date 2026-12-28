@@ -7,9 +7,8 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Server-side swing detector. Monitors every active stick's angular velocity.
-    // When the blade exceeds SWING_THRESHOLD rad/s, it counts as a swing.
-    // Detected swings are broadcast to clients so the debug menu stays in sync.
+    // Hears the batter's stick whoosh: any fast move towards the field. Whether that is a swing at a pitch
+    // is up to BattingServer. Clients are told for the debug menu.
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
@@ -174,23 +173,6 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: SWING — {LastSwing}");
 
             BaseballAudioManager.PlaySwingWooshForBatterAndOnDeck(velocity);
-
-            if (!StrikeZone.IsPitchActive)
-                return;
-
-            // Ignore swings while the ball is still far from the plate — the pitch
-            // keeps going, no strike is called, no respawn.
-            if (!StrikeZone.IsBallInSwingWindow())
-            {
-                Debug.Log($"[{Plugin.MOD_NAME}] SwingDetector: ignored early swing (ball not yet in swing window)");
-                return;
-            }
-
-            // Record the swing but defer the hit/miss decision. A real collision with
-            // the batter's stick (reported via StrikeZone.NotifyBatterContact) upgrades
-            // it to a hit; otherwise the pitch resolves into a swinging strike when
-            // the ball passes the plate.
-            StrikeZone.RecordSwing(playerName, velocity);
             BroadcastSwing(playerName, team.ToString(), TotalSwings);
         }
 

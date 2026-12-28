@@ -46,7 +46,7 @@ namespace PuckBaseball
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
                 EndPitch();
-                BatterManager.LockBatterInBox(); // snap back to box and freeze
+                BatterManager.LockBatterInBox();
             }
         }
 
@@ -119,7 +119,7 @@ namespace PuckBaseball
             bool endsHalfInning = InningManager.Outs + 1 >= 3;
 
             FoulDetector.ClearBallInPlay();
-            BatterManager.CancelStickTossWatch(restoreStick: true);
+            BatterManager.CancelStickTossWatch(restoreStick: false);
             GameChat.Out($"{BatterName(batterName)} flies out{caughtBy}");
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
             BaseballAudioManager.PlayOut();

@@ -8,7 +8,7 @@ Server and players need the mod. Set `"gameMode": "baseball"` in the server's `s
 
 The server writes `baseball_game_mode_config.json` the first time. `innings` is the length of a match (9; a tie goes to extra innings), `phaseDurationMap` holds the warmup and break times.
 
-Chat commands: `/howto` explains the game, `/innings <count>` changes the length of a match (moderators). F dives. Admins open the debug menu with F10.
+Chat commands: `/howto` explains the game, `/innings <count>` changes the length of a match (moderators). Admins open the debug menu with F10.
 
 ### Pitching
 
@@ -25,6 +25,22 @@ The pitcher has the ball at the end of the stick. Hold left click, swing the bal
 With runners on base, face a base instead of the plate to throw there. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
 
 The pitcher, the batter and the catcher see the strike zone and where the last pitch came past.
+
+### Batting
+
+Hold the bat back, and swing it just before the ball gets to the plate. Early pulls the ball, late pushes it the other way, and much too early or too late is a foul or a miss. A bat a little under the ball lifts it. A full swing forgives some height, but the best hits need both.
+
+- The scroll wheel moves the bat a little closer to you or further out, for pitches on the inside and the outside.
+- The movement keys take small steps in the box.
+- A bat that is only held out is a bunt.
+
+A swing and a miss is a strike. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first. What happens after the ball is past the batter doesn't count.
+
+Until the ball is hit nobody can get into the circle around the batter, and a pitch flies through everyone in its way.
+
+### Running
+
+Run for first base when the ball lands fair. On a base, take a few steps towards the next one. You can only run for it once the pitch is thrown, and then it doesn't matter whether that pitch is a ball or a strike.
 
 ## Prerequisites
 
@@ -98,7 +114,8 @@ tools/
 - Free base running: leads, steals, pickoffs, force and tag outs, double plays, tagging up, overrunning first
 - Home runs and ground rule doubles
 - Pitching by hand: five kinds of pitch, and the speed and name of each one on screen
-- The batter has a baseball bat instead of the hockey stick
+- The batter has a baseball bat instead of the hockey stick, and the server works out where it sends the ball
+- People in the dugout and on the bases have no stick
 - Players choose their position and stand where they like in the field
 - Bot AI: pitching, fielding, base running, and batting
 - On-screen count: balls, strikes, outs, occupied bases, inning, batting team and runs

@@ -193,12 +193,9 @@ namespace PuckBaseball
             PlaySfxGroupForBatterAndOnDeck(group);
         }
 
-        public static void PlayBattedBallContactForBatterAndOnDeck(
-            Vector3 contactVelocity,
-            Vector3 flyVelocity,
-            bool hasFlyVelocity)
+        public static void PlayBattedBallContactForBatterAndOnDeck(Vector3 velocity)
         {
-            float speed = contactVelocity.magnitude;
+            float speed = velocity.magnitude;
             if (speed < HIT_SOUND_MIN_SPEED)
             {
                 PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_TIP);
@@ -207,22 +204,15 @@ namespace PuckBaseball
 
             PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_HIT, HIT_SFX_VOLUME);
 
-            if (!hasFlyVelocity)
-            {
-                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted contact speed={speed:F1}, fly=none");
-                return;
-            }
-
-            speed = flyVelocity.magnitude;
             if (speed < FLY_SOUND_MIN_SPEED)
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted contact speed={contactVelocity.magnitude:F1}, fly too slow={speed:F1}");
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseballAudioManager: batted contact speed={speed:F1}, too slow to fly");
                 return;
             }
 
-            Vector3 horizontal = new Vector3(flyVelocity.x, 0f, flyVelocity.z);
+            Vector3 horizontal = new Vector3(velocity.x, 0f, velocity.z);
             float angle = horizontal.sqrMagnitude > 0.001f
-                ? Mathf.Atan2(flyVelocity.y, horizontal.magnitude) * Mathf.Rad2Deg
+                ? Mathf.Atan2(velocity.y, horizontal.magnitude) * Mathf.Rad2Deg
                 : 90f;
             string flyGroup = angle >= FLY_BALL_ARC_ANGLE_THRESHOLD
                 ? GROUP_BALL_FLY_ARC

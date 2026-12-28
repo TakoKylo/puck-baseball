@@ -12,7 +12,7 @@ namespace PuckBaseball
             = new Dictionary<BaseballPosition, Vector3>
         {
             { BaseballPosition.Pitcher,     new Vector3(-13.020f,  0.650f,  15.610f) },
-            { BaseballPosition.Catcher,     new Vector3(  2.800f,  0.000f,  -2.829f) },
+            { BaseballPosition.Catcher,     new Vector3(  1.713f,  0.000f,  -1.657f) }, // right behind Batting.RoomRadius
             { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },
             { BaseballPosition.Shortstop,   new Vector3(-29.610f,  0.000f,  17.750f) },
@@ -22,17 +22,12 @@ namespace PuckBaseball
             { BaseballPosition.RightField,  new Vector3( -9.980f,  0.000f,  59.760f) },
         };
 
-        public static readonly Vector3 BatterSpawn   = new Vector3(-0.853f, 0.000f, -1.480f); // RH batter
-        public static readonly Vector3 BatterSpawnLH = new Vector3( 1.323f, 0.000f,  0.687f); // LH batter
         public static readonly Vector3 PitcherSpawnLH = new Vector3(-15.703f, 0.000f, 12.773f); // LH pitcher
         // Pitchers who shoot stand beside the ball. Those who throw it by hand stand on the mound.
         public static readonly Vector3 PitcherSpawnByHand = new Vector3(-13.576f, 0.470f, 13.581f);
 
-        public static Vector3 GetBatterSpawn(PlayerHandedness handedness)
-            => handedness == PlayerHandedness.Left ? BatterSpawnLH : BatterSpawn;
-
         public static Vector3 GetBatterSpawnForPlayer(Player player)
-            => GetBatterSpawn(player != null ? player.Handedness : PlayerHandedness.Right);
+            => Batting.Spot(player != null ? player.Handedness : PlayerHandedness.Right);
 
         public static Vector3 GetPitcherSpawnForPlayer(Player player)
         {
@@ -94,7 +89,6 @@ namespace PuckBaseball
         }
 
         private static readonly Vector3 HomePlate   = new Vector3(-0.257f, 0f,  0.253f);
-        private static readonly Vector3 PitcherPos  = new Vector3(-13.576f, 0f, 13.581f);
         private static readonly Vector3 FieldViewTarget = new Vector3(-13.576f, 0f, 13.581f);
         private const float POST_TELEPORT_SETTLE_SECONDS = 0.15f;
         private const float TELEPORT_RETRY_SECONDS = 0.05f;
@@ -104,18 +98,14 @@ namespace PuckBaseball
         private const float ALREADY_AT_SPAWN_TOLERANCE = 0.6f;
 
         // Returns the correct facing rotation for a given spawn position.
-        // Batters face the pitcher; everyone else faces home plate.
+        // The bench faces the mound, everyone in the field faces home plate.
         public static Quaternion GetSpawnRotation(Vector3 spawnPos)
         {
             Vector3 spawnXZ = new Vector3(spawnPos.x, 0f, spawnPos.z);
-            bool isBatterBox = Vector3.Distance(spawnXZ, new Vector3(BatterSpawn.x,   0f, BatterSpawn.z))   < 0.5f
-                            || Vector3.Distance(spawnXZ, new Vector3(BatterSpawnLH.x, 0f, BatterSpawnLH.z)) < 0.5f;
+            foreach (var hand in new[] { PlayerHandedness.Right, PlayerHandedness.Left })
+                if (Vector3.Distance(spawnXZ, Batting.Spot(hand)) < 0.5f) return Batting.Facing(hand);
 
-            Vector3 target = isBatterBox
-                ? PitcherPos
-                : IsBenchPosition(spawnPos)
-                    ? FieldViewTarget
-                    : new Vector3(HomePlate.x, 0f, HomePlate.z);
+            Vector3 target = IsBenchPosition(spawnPos) ? FieldViewTarget : HomePlate;
             Vector3 dir = new Vector3(target.x - spawnPos.x, 0f, target.z - spawnPos.z);
             if (dir == Vector3.zero) return Quaternion.identity;
             return Quaternion.LookRotation(dir.normalized);

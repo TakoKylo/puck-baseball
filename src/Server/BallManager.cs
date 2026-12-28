@@ -14,6 +14,7 @@ namespace PuckBaseball
         private static BallManager instance;
 
         private static Puck currentBall = null;
+        private static Puck passedBall = null; // a pitch nobody hit, on its way to the catcher
         private static bool initialized = false;
 
         // Pitcher position from SpawnPointManager
@@ -76,6 +77,7 @@ namespace PuckBaseball
             catch { }
 
             currentBall = null;
+            passedBall = null;
             respawnCoroutine = null;
             ServerHooks.RespawnBall = () => { };
 
@@ -125,7 +127,6 @@ namespace PuckBaseball
 
             if (!IsWarmupPhase())
             {
-                StrikeZone.Tick(Time.deltaTime);
                 FoulDetector.Tick(Time.deltaTime);
                 ZoneDetector.Tick(Time.deltaTime);
                 UpdateLastIntentionalStickPlay();
@@ -147,6 +148,11 @@ namespace PuckBaseball
             checkTimer = 0f;
 
             CheckBallInPlay();
+        }
+
+        private void FixedUpdate()
+        {
+            if (NetworkManager.Singleton?.IsServer == true) StrikeZone.Tick(Time.fixedDeltaTime);
         }
 
         public static bool IsWarmupPhase()
@@ -271,7 +277,7 @@ namespace PuckBaseball
         {
             if (currentBall == null)
             {
-                Server_RespawnBall();
+                if (respawnCoroutine == null) Server_RespawnBall();
                 return;
             }
 
@@ -493,6 +499,12 @@ namespace PuckBaseball
             PuckLastTouchedByTeam = PlayerTeam.None;
             BotAIManager.ClearAllFielderMovement();
             SpawnPointManager.ReturnFielders(afterPlay);
+            if (!afterPlay && currentBall != null)
+            {
+                passedBall = currentBall;
+                passedBall.Rigidbody.excludeLayers = 0;
+                currentBall = null;
+            }
 
             if (respawnCoroutine != null)
                 instance.StopCoroutine(respawnCoroutine);
@@ -522,6 +534,8 @@ namespace PuckBaseball
         {
             try
             {
+                if (passedBall != null) PuckPucks.Server_Despawn(passedBall);
+                passedBall = null;
                 BaseRunnerTracker.ReturnWanderers();
                 BallAirCatchWatcher.ClearBattedBall();
                 PuckLastTouchedByClientId = ulong.MaxValue;

@@ -15,6 +15,7 @@ namespace PuckBaseball
         // ── Tuning ────────────────────────────────────────────────────────────
         private const float GROUND_THRESHOLD    = 0.8f;  // y ≤ this → treat as landed
         private const float MIN_TRAVEL_DIST     = 3f;    // must leave home plate area first
+        private const float BUNT_SECONDS        = 1f;    // ... unless it hasn't by then
         private const float FAIR_TIMEOUT        = 10f;   // seconds in air → assume fair (HR arc)
         private const float FOUL_RESOLVE_DELAY  = 2f;    // seconds after foul lands → respawn
 
@@ -82,7 +83,7 @@ namespace PuckBaseball
             }
 
             // Wait until ball has left home plate area and dropped near the ground
-            if (pos.y > GROUND_THRESHOLD || dist < MIN_TRAVEL_DIST) return;
+            if (pos.y > GROUND_THRESHOLD || dist < MIN_TRAVEL_DIST && timer < BUNT_SECONDS) return;
 
             bool isFoul = IsFoulTerritory(pos);
             Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: landed at {pos} dist={dist:F1} → {(isFoul ? "FOUL" : "FAIR")}");
