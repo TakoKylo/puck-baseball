@@ -49,7 +49,7 @@ namespace PuckBaseball
 
             ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
 
-            Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu initialized. F8 to toggle.");
+            Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu initialized. F10 to toggle (admins).");
         }
 
         private static void OnLevelStarted(LevelSpawned _)
@@ -87,9 +87,10 @@ namespace PuckBaseball
         private void Start()
         {
             toggleAction = new InputAction("ToggleDebugMenu", InputActionType.Button);
-            toggleAction.AddBinding("<Keyboard>/f8");
+            toggleAction.AddBinding("<Keyboard>/f10");
             toggleAction.performed += _ =>
             {
+                if (!showMenu && !IsAllowed()) return;
                 showMenu = !showMenu;
                 Debug.Log($"[{Plugin.MOD_NAME}] DebugMenu: {(showMenu ? "open" : "closed")}");
             };
@@ -97,17 +98,17 @@ namespace PuckBaseball
 
             pitchAction = new InputAction("PitchTest", InputActionType.Button);
             pitchAction.AddBinding("<Keyboard>/f7");
-            pitchAction.performed += _ => SendCmd("pitch_test");
+            pitchAction.performed += _ => SendFromKey("pitch_test");
             pitchAction.Enable();
 
             recordStartAction = new InputAction("RecordPitchStart", InputActionType.Button);
             recordStartAction.AddBinding("<Keyboard>/leftBracket");
-            recordStartAction.performed += _ => SendCmd("record_pitch_start");
+            recordStartAction.performed += _ => SendFromKey("record_pitch_start");
             recordStartAction.Enable();
 
             recordStopAction = new InputAction("RecordPitchStop", InputActionType.Button);
             recordStopAction.AddBinding("<Keyboard>/rightBracket");
-            recordStopAction.performed += _ => SendCmd("record_pitch_stop");
+            recordStopAction.performed += _ => SendFromKey("record_pitch_stop");
             recordStopAction.Enable();
         }
 
@@ -133,6 +134,17 @@ namespace PuckBaseball
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] DebugMenu response FAILED: {msg}");
         }
 
+        // The server checks this too.
+        private static bool IsAllowed() =>
+            NetworkManager.Singleton?.IsServer == true
+            || PuckPlayers.Local != null && PlayerUtils.HasPermission(PuckPlayers.Local, PlayerPermission.Moderator);
+
+        // Not while typing or in a menu
+        private void SendFromKey(string cmd)
+        {
+            if (IsAllowed() && InputUtils.IsGameplayInputAllowed()) SendCmd(cmd);
+        }
+
         private void SendCmd(string cmd, string args = "")
         {
             if (NetworkManager.Singleton?.CustomMessagingManager == null) return;
@@ -149,7 +161,7 @@ namespace PuckBaseball
         private void OnGUI()
         {
             if (!showMenu) return;
-            windowRect = GUI.Window(9911, windowRect, DrawWindow, "Baseball Debug (F8)");
+            windowRect = GUI.Window(9911, windowRect, DrawWindow, "Baseball Debug (F10)");
         }
 
         private void DrawWindow(int id)
@@ -174,7 +186,7 @@ namespace PuckBaseball
             }
             GUILayout.EndScrollView();
 
-            GUILayout.Label("F8 to close");
+            GUILayout.Label("F10 to close");
             GUILayout.EndVertical();
 
             GUI.DragWindow();

@@ -243,6 +243,9 @@ namespace PuckBaseball
             DisableCollidersByLayer(goalNetLayer, "Goal Net");
 
             SetupZoneDetectors();
+#if !SERVER_BUILD
+            StadiumScoreboard.Attach(stadiumInstance);
+#endif
 
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium position: {stadiumInstance.transform.position}");
             Debug.Log($"[{Plugin.MOD_NAME}] Hidden {hiddenRenderers.Count} renderers, disabled {disabledColliders.Count} colliders.");
@@ -736,7 +739,7 @@ namespace PuckBaseball
                 // do this before the collider/sky checks that skip collider creation.
                 mf.gameObject.layer = iceLayer;
 
-                if (mf.GetComponent<Collider>() != null) continue;
+                if (mf.GetComponent<Collider>() != null || IsPaintedOnField(mf.gameObject)) continue;
                 if (IsSkyRenderer(mf.GetComponent<Renderer>(), mf.gameObject)) continue;
 
                 var mc = mf.gameObject.AddComponent<MeshCollider>();
@@ -752,7 +755,7 @@ namespace PuckBaseball
                 if (smr.sharedMesh == null) continue;
                 smr.gameObject.layer = iceLayer;
 
-                if (smr.GetComponent<Collider>() != null) continue;
+                if (smr.GetComponent<Collider>() != null || IsPaintedOnField(smr.gameObject)) continue;
                 if (IsSkyRenderer(smr, smr.gameObject)) continue;
 
                 var mc = smr.gameObject.AddComponent<MeshCollider>();
@@ -763,6 +766,15 @@ namespace PuckBaseball
             }
 
             Debug.Log($"[{Plugin.MOD_NAME}] Added {added} MeshColliders on Ice layer.");
+        }
+
+        // Shadows, chalk lines and the on-deck circles are sheets a few centimetres above the ground.
+        // With colliders their edges would stop a rolling ball dead.
+        private static bool IsPaintedOnField(GameObject go)
+        {
+            foreach (string part in new[] { "shadows", "baseline", "battingcircles" })
+                if (go.name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
         }
 
         private void CaptureOriginalPhysicsMaterials(int iceLayer, int boardsLayer)

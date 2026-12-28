@@ -25,6 +25,10 @@ namespace PuckBaseball
         // Occupied bases, for the display: 1 for 1B, 2 for 2B, 4 for 3B
         public static int Bases   { get; internal set; } = 0;
 
+        // Who is at bat, for the scoreboard
+        public const ulong NoBatter = ulong.MaxValue;
+        public static ulong BatterId { get; internal set; } = NoBatter;
+
         public static event Action OnCountChanged;
 
         private static bool initialized = false;
@@ -93,6 +97,11 @@ namespace PuckBaseball
             Balls   = b;
             Strikes = s;
             Bases   = bases;
+            if (reader.Length > reader.Position)
+            {
+                reader.ReadValueSafe(out ulong batter);
+                BatterId = batter;
+            }
             OnCountChanged?.Invoke();
         }
 

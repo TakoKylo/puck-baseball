@@ -10,6 +10,13 @@ namespace PuckBaseball
     public static partial class AtBatManager
     {
         // ── At-bat events ────────────────────────────────────────────────────
+        // Balls, strikes and fouls stay out of the chat: the splash and the count already show them.
+
+        private static string BatterName(string playerName)
+        {
+            if (BatterManager.CurrentBatterClientId.HasValue) return GameChat.Name(BatterManager.CurrentBatterClientId.Value);
+            return string.IsNullOrEmpty(playerName) ? "The batter" : playerName;
+        }
 
         public static void OnStrike(bool swinging, string playerName = "")
         {
@@ -21,31 +28,20 @@ namespace PuckBaseball
             PitchRecorder.CancelPlayback("strike");
 
             Strikes++;
-            string type = swinging ? "swinging" : "looking";
-            string who  = string.IsNullOrEmpty(playerName) ? "" : $"{playerName} ";
 
             if (Strikes >= MAX_STRIKES)
             {
                 bool endsHalfInning = InningManager.Outs + 1 >= 3;
-                GameChat.Send($"[OUT] {who}struck out! ({Balls}-{Strikes})");
+                GameChat.Out($"{BatterName(playerName)} strikes out {(swinging ? "swinging" : "looking")}");
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Strikeout);
                 BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
                 BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
                 InningManager.Server_AddOut();
-                if (!endsHalfInning)
-                {
-                    Reset();
-                    EndPitch();
-                }
-                else
-                {
-                    Reset();
-                    GameStateManager.TransitionTo(BaseballState.PrePitch);
-                }
+                Reset();
+                if (!endsHalfInning) EndPitch();
             }
             else
             {
-                GameChat.Send($"[STRIKE {Strikes}] {who}({type}) — Count: {Balls}-{Strikes}");
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Strike);
                 BaseballAudioManager.PlayStrike();
                 Broadcast();
@@ -65,7 +61,7 @@ namespace PuckBaseball
 
             if (Balls >= MAX_BALLS)
             {
-                GameChat.Send($"[WALK] Ball 4 — batter takes first  ({Balls}-{Strikes})");
+                GameChat.Send($"[WALK] {BatterName(playerName)} walks to first base", GameChat.Green);
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
                 BaseballAudioManager.PlayBallFour();
                 if (BatterManager.CurrentBatterClientId.HasValue)
@@ -75,11 +71,10 @@ namespace PuckBaseball
                 }
                 BatterManager.QueueBatterAdvance(retire: false); // fires when PrePitch
                 Reset();
-                EndPitch();
+                if (!InningManager.Server_EndIfWon()) EndPitch(); // a runner may have been walked in
             }
             else
             {
-                GameChat.Send($"[BALL {Balls}] Count: {Balls}-{Strikes}");
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
                 BaseballAudioManager.PlayBall();
                 Broadcast();
@@ -120,15 +115,12 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("fly out");
 
-            string who = string.IsNullOrEmpty(batterName)
-                ? (BatterManager.GetCurrentBatter()?.Username ?? "Batter")
-                : batterName;
-            string caughtBy = string.IsNullOrEmpty(fielderName) ? "" : $" caught by {fielderName}";
+            string caughtBy = string.IsNullOrEmpty(fielderName) ? "" : $", caught by {fielderName}";
             bool endsHalfInning = InningManager.Outs + 1 >= 3;
 
             FoulDetector.ClearBallInPlay();
             BatterManager.CancelStickTossWatch(restoreStick: true);
-            GameChat.Send($"[OUT] {who} flies out{caughtBy}!");
+            GameChat.Out($"{BatterName(batterName)} flies out{caughtBy}");
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
             BaseballAudioManager.PlayOut();
             BatterManager.QueueBatterAdvance(retire: true);
@@ -152,8 +144,6 @@ namespace PuckBaseball
         public static void OnFairHit(string playerName = "")
         {
             if (!NetworkManager.Singleton.IsServer) return;
-            string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
-            GameChat.Send($"[HIT] {who} hits it fair! Count was {Balls}-{Strikes}");
             if (BatterManager.CurrentBatterClientId.HasValue)
             {
                 ulong id = BatterManager.CurrentBatterClientId.Value;
@@ -169,7 +159,7 @@ namespace PuckBaseball
         {
             if (!NetworkManager.Singleton.IsServer || !BatterManager.CurrentBatterClientId.HasValue) return;
             PitchRecorder.CancelPlayback("home run");
-            GameChat.Send($"[HOME RUN!] {(string.IsNullOrEmpty(playerName) ? "The batter" : playerName)} hits it over the fence!");
+            GameChat.Send($"[HOME RUN!] {BatterName(playerName)} hits it over the fence!", GameChat.Gold);
             BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
             BatterManager.QueueBatterAdvance(retire: false);
             Reset();
@@ -183,16 +173,7 @@ namespace PuckBaseball
             PitchRecorder.CancelPlayback("foul");
             BatterManager.CancelStickTossWatch(restoreStick: true);
             BaseRunnerTracker.OnFoul();
-            string who = string.IsNullOrEmpty(playerName) ? "Batter" : playerName;
-            if (Strikes < 2)
-            {
-                Strikes++;
-                GameChat.Send($"[FOUL] {who} — Strike {Strikes}. Count: {Balls}-{Strikes}");
-            }
-            else
-            {
-                GameChat.Send($"[FOUL] {who} — Count stays {Balls}-{Strikes}");
-            }
+            if (Strikes < 2) Strikes++;
             BaseballAudioManager.PlayFoulBall();
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Foul);
             Broadcast();
@@ -206,14 +187,17 @@ namespace PuckBaseball
         static partial void Broadcast()
         {
             var mgr = NetworkManager.Singleton?.CustomMessagingManager;
-            if (mgr == null) return;
+            if (mgr == null || !NetworkManager.Singleton.IsServer) return;
+
+            BatterId = BatterManager.CurrentBatterClientId ?? NoBatter;
 
             foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
             {
-                using var writer = new FastBufferWriter(8, Allocator.Temp);
+                using var writer = new FastBufferWriter(16, Allocator.Temp);
                 writer.WriteByte((byte)Balls);
                 writer.WriteByte((byte)Strikes);
                 writer.WriteByte((byte)Bases);
+                writer.WriteValueSafe(BatterId); // added later, see InningManager.BroadcastState
                 mgr.SendNamedMessage(MSG_COUNT, clientId, writer);
             }
 

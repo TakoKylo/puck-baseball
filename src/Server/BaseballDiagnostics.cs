@@ -252,7 +252,7 @@ namespace PuckBaseball
             {
                 Vector3 pos = ball.transform.position;
                 ctx.Require(pos.y > -5f, $"ball below recovery floor y={pos.y:F2}");
-                if (GameStateManager.CurrentState == BaseballState.PrePitch && !StrikeZone.IsPitchActive)
+                if (GameStateManager.CurrentState == BaseballState.PrePitch && !StrikeZone.IsPitchActive && !PitchingServer.BallInHand)
                     ctx.Require(ball.Rigidbody.linearVelocity.magnitude < 4f,
                         $"pre-pitch ball moving too fast ({ball.Rigidbody.linearVelocity.magnitude:F1})");
             }

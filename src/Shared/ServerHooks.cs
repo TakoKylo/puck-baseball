@@ -29,5 +29,8 @@ namespace PuckBaseball
         // box. HCBB-style — keeps short rosters from softlocking on bases
         // loaded. See BatterManager.FindNextEligibleBatter for the caller.
         public static Action<ulong>     RecycleRunnerAsBatter = _ => { };
+        // Whether this player throws the ball by hand (PitchingServer), and all it knows for one client.
+        public static Func<ulong, bool> PitchesByHand         = _ => false;
+        public static Action<ulong>     ResendPitching        = _ => { };
     }
 }

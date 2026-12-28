@@ -51,6 +51,7 @@ namespace PuckBaseball
         private const float BOT_SWING_FINISH_Y = -90f;
         private const float AUTO_PITCH_DELAY = 3f;
         private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
+        private const float WINDUP_GRACE = 4f;                  // ... and more for someone who is about to throw
         private static float lastPitchClockBroadcast = -1f;
         private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
@@ -59,6 +60,7 @@ namespace PuckBaseball
         private const float BOT_SWING_CHASE_EDGE  = 0.60f; // chase probability at zone edge (pitchDist=1.0)
         private const float BOT_BASE_MISS_RATE    = 0.20f; // miss chance for dead-center pitch
         private const float BOT_EDGE_MISS_EXTRA   = 0.35f; // added miss chance at zone limit
+        private const float BOT_AVERAGE_PITCH     = 1.5f;  // how hard to hit a bot's pitch is on average, see HardToHit
         private const float BOT_HIT_ANGLE_VARIANCE = 38f;  // ±deg horizontal spray
         private const float BOT_HIT_LOFT_MIN      = -0.08f; // grounder loft
         private const float BOT_HIT_LOFT_MAX      =  0.42f; // fly-ball loft
@@ -95,6 +97,7 @@ namespace PuckBaseball
         private static bool  swingFired     = false;
         private static float prePitchTimer  = 0f;
         private static bool  pickoffConsidered = false;
+        private static float pitchSpeed, pitchSpeedBefore; // of this pitch and the last one
         private static float throwArrives = 0f;
         private static float pitcherHitProtectUntil = -1f;
         private static ulong activeBotFielderId = ulong.MaxValue;
@@ -212,8 +215,10 @@ namespace PuckBaseball
         // ── Public API ───────────────────────────────────────────────────────
 
         // Called by StrikeZone.OnPitchFired so each new pitch resets both swing and pitch timer.
-        public static void OnPitchFired()
+        public static void OnPitchFired(float speed)
         {
+            pitchSpeedBefore = pitchSpeed;
+            pitchSpeed    = speed;
             swingFired    = false;
             prePitchTimer = 0f;
             pitcherHitProtectUntil = -1f;
@@ -337,7 +342,8 @@ namespace PuckBaseball
                 else                 shouldLock = true;
 
                 bool keepStickFree = isBatter
-                                  || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId));
+                                  || (isFielder && !BotIdentity.IsFakeClientId(player.OwnerClientId))
+                                  || PitchingServer.HasBall(player.OwnerClientId);
 
                 // PlaySequence drives body+stick as kinematic via MovePosition/MoveRotation.
                 // SetPlayerLocked unconditionally clears isKinematic before freeze/unfreeze,
@@ -428,7 +434,7 @@ namespace PuckBaseball
         private static void CheckAutoPitch()
         {
             // Also waits for the ball to come back after a foul or a play
-            if (GameStateManager.CurrentState != BaseballState.PrePitch || !BallManager.IsBallLive)
+            if (GameStateManager.CurrentState != BaseballState.PrePitch || !BallManager.IsBallLive || InningManager.GameOver)
             {
                 prePitchTimer = 0f;
                 pickoffConsidered = false;
@@ -464,13 +470,16 @@ namespace PuckBaseball
                 BroadcastPitchClock(0, visible: false);
             }
 
+            if (isBotPitcher) PitchingServer.MoveBotArm(pitcherId.Value, delay - prePitchTimer);
+            else if (PitchingServer.IsWindingUp) delay += WINDUP_GRACE;
+
             if (prePitchTimer >= delay)
             {
                 prePitchTimer = 0f;
                 Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: auto-pitching (botPitcher={isBotPitcher})");
                 BroadcastPitchClock(0, visible: false);
                 if (!PitchRecorder.Server_PlayRecordedPitch(pitcherId.Value))
-                    BallManager.Server_BotPitch();
+                    PitchingServer.Server_BotPitch();
             }
         }
 
@@ -1037,8 +1046,9 @@ namespace PuckBaseball
         }
 
         // Throws so that the ball comes down at the target. Returns the speed, or 0 if it is already there.
-        private static float ThrowBall(Puck ball, Stick stick, Vector3 target)
+        public static float ThrowBall(Puck ball, Stick stick, Vector3 target, float speed = FIELD_THROW_SPEED)
         {
+            PitchingServer.LetGo();
             Rigidbody rb = ball.Rigidbody;
             Vector3 aimPoint = target + Vector3.up * BOT_FIELDER_THROW_AIM_HEIGHT;
             if ((aimPoint - ball.transform.position).sqrMagnitude < 0.01f) return 0f;
@@ -1051,7 +1061,7 @@ namespace PuckBaseball
             release.y = Mathf.Max(body.y, 0f) + 0.7f;
             Vector3 delta = aimPoint - release;
 
-            float seconds = delta.magnitude / FIELD_THROW_SPEED;
+            float seconds = delta.magnitude / speed;
             Vector3 velocity = BallManager.VelocityTo(delta, seconds, rb.linearDamping);
 
             BallAirCatchWatcher.PassThrower(ball, stick);
@@ -1094,7 +1104,9 @@ namespace PuckBaseball
             if (!TryPredictBotSwingContact(ball, out Vector3 contactPoint, out float timeToContact)) return;
 
             // ── Pitch recognition ───────────────────────────────────────────
-            float pitchDist = EvaluatePitchDistance(contactPoint);
+            // Where it seems to go: 0 is the middle of the zone, 1 its edge
+            Vector2 at = StrikeZoneShape.Fractions(contactPoint);
+            float pitchDist = Mathf.Max(Mathf.Abs(at.x), Mathf.Abs(at.y));
 
             // Too far outside — take the pitch
             if (pitchDist > BOT_SWING_ZONE_LIMIT)
@@ -1119,7 +1131,7 @@ namespace PuckBaseball
 
             // Decide whether this swing will make contact
             float missChance = Mathf.Lerp(BOT_BASE_MISS_RATE, BOT_BASE_MISS_RATE + BOT_EDGE_MISS_EXTRA,
-                Mathf.Clamp01(pitchDist / BOT_SWING_ZONE_LIMIT));
+                Mathf.Clamp01(at.magnitude / BOT_SWING_ZONE_LIMIT)) * HardToHit();
             bool willMiss = UnityEngine.Random.value < missChance;
 
             swingFired = true;
@@ -1131,13 +1143,16 @@ namespace PuckBaseball
                 return;
             }
 
+            contactPoint.y = Mathf.Clamp(contactPoint.y, 0.55f, 2.4f);
             StartBotSwing(batter, ball, contactPoint, timeToContact, willMiss);
         }
 
-        // Returns normalized distance from the strike zone center (0=dead center, 1=zone edge, >1=outside)
-        private static float EvaluatePitchDistance(Vector3 predictedPos)
+        // A fast pitch, one that breaks and another speed than the pitch before all make bots miss more often.
+        private static float HardToHit()
         {
-            return StrikeZone.Fractions(predictedPos).magnitude;
+            float fast = Mathf.InverseLerp(16f, 33f, pitchSpeed);
+            float change = pitchSpeedBefore > 0f ? Mathf.Abs(pitchSpeed - pitchSpeedBefore) / 10f : 0f;
+            return Mathf.Lerp(0.75f, 1.45f, fast) * (1f + 0.5f * change) * (0.8f + 0.45f * PitchingServer.BreakSize) / BOT_AVERAGE_PITCH;
         }
 
         private static void HoldBotBatterReadyPose(float dt)
@@ -1457,9 +1472,9 @@ namespace PuckBaseball
             if (timeToContact < BOT_SWING_MIN_TIME_TO_CONTACT || timeToContact > maxTimeToContact)
                 return false;
 
-            Vector3 predicted = pos + velocity * Mathf.Max(0f, timeToContact);
-            predicted.y = Mathf.Clamp(predicted.y, 0.55f, 2.4f);
-            contactPoint = predicted;
+            // Bots know how a ball falls, but don't see it break.
+            float left = Mathf.Max(0f, timeToContact);
+            contactPoint = pos + velocity * left + Physics.gravity * (0.5f * left * left);
             return true;
         }
 

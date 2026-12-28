@@ -25,6 +25,8 @@ namespace PuckBaseball
         public static readonly Vector3 BatterSpawn   = new Vector3(-0.853f, 0.000f, -1.480f); // RH batter
         public static readonly Vector3 BatterSpawnLH = new Vector3( 1.323f, 0.000f,  0.687f); // LH batter
         public static readonly Vector3 PitcherSpawnLH = new Vector3(-15.703f, 0.000f, 12.773f); // LH pitcher
+        // Pitchers who shoot stand beside the ball. Those who throw it by hand stand on the mound.
+        public static readonly Vector3 PitcherSpawnByHand = new Vector3(-13.576f, 0.470f, 13.581f);
 
         public static Vector3 GetBatterSpawn(PlayerHandedness handedness)
             => handedness == PlayerHandedness.Left ? BatterSpawnLH : BatterSpawn;
@@ -34,6 +36,7 @@ namespace PuckBaseball
 
         public static Vector3 GetPitcherSpawnForPlayer(Player player)
         {
+            if (player != null && ServerHooks.PitchesByHand(player.OwnerClientId)) return PitcherSpawnByHand;
             PlayerHandedness h = player != null ? player.Handedness : PlayerHandedness.Right;
             return h == PlayerHandedness.Left ? PitcherSpawnLH : Spawns[BaseballPosition.Pitcher];
         }

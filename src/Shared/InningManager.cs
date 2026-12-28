@@ -26,6 +26,13 @@ namespace PuckBaseball
         // Set by the server's game mode config.
         public static int RegulationInnings { get; set; } = 9;
 
+        // For the scoreboard: runs in every inning a team has batted in, and hits.
+        private static readonly List<int> blueLine = new List<int>(), redLine = new List<int>();
+        public static IReadOnlyList<int> LineOf(PlayerTeam team) => team == PlayerTeam.Blue ? blueLine : redLine;
+        public static int BlueHits { get; private set; } = 0;
+        public static int RedHits  { get; private set; } = 0;
+        private const int MAX_LINE_INNINGS = 40;
+
         // Events fired on all clients after sync
         public static event Action OnStateChanged;
 
@@ -123,10 +130,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (GameOver) return;
 
-            if (BattingTeam == PlayerTeam.Blue)
-                HomeRuns++;
-            else
-                AwayRuns++;
+            CountRuns(BattingTeam, 1);
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: run scored (home={HomeRuns} away={AwayRuns})");
             BaseballAudioManager.PlayPointScoredForEveryone();
@@ -141,10 +145,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
-            if (BattingTeam == PlayerTeam.Blue)
-                HomeRuns = Mathf.Max(0, HomeRuns - count);
-            else
-                AwayRuns = Mathf.Max(0, AwayRuns - count);
+            CountRuns(BattingTeam, -count);
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: {count} run(s) taken back (home={HomeRuns} away={AwayRuns})");
             SyncGameScore();
@@ -154,12 +155,39 @@ namespace PuckBaseball
         public static void Server_AddRunForTeam(PlayerTeam team)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
-            if (team == PlayerTeam.Blue) HomeRuns++;
-            else AwayRuns++;
+            CountRuns(team, 1);
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: debug run for {team} (home={HomeRuns} away={AwayRuns})");
             BaseballAudioManager.PlayPointScoredForEveryone();
             SyncGameScore();
             BroadcastState();
+        }
+
+        public static void Server_AddHit()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return;
+            if (BattingTeam == PlayerTeam.Blue) BlueHits++;
+            else RedHits++;
+            BroadcastState();
+        }
+
+        private static void CountRuns(PlayerTeam team, int runs)
+        {
+            if (team == PlayerTeam.Blue) HomeRuns = Mathf.Max(0, HomeRuns + runs);
+            else AwayRuns = Mathf.Max(0, AwayRuns + runs);
+
+            var line = team == PlayerTeam.Blue ? blueLine : redLine;
+            // Red has no entry yet if the debug menu gives it a run in the top half
+            while (line.Count < Inning) line.Add(0);
+            line[Inning - 1] = Mathf.Max(0, line[Inning - 1] + runs);
+        }
+
+        // Ends the game if the team at bat has just won it. Called when a play is over, and not at
+        // the run itself, because a force out for the third out takes the runs back.
+        public static bool Server_EndIfWon()
+        {
+            if (NetworkManager.Singleton?.IsServer != true) return false;
+            if (!GameOver && IsDecided(halfOver: false)) FinishGame("walk-off");
+            return GameOver;
         }
 
         public static void Server_ResetInning()
@@ -183,6 +211,13 @@ namespace PuckBaseball
         private static void AdvanceHalfInning()
         {
             Outs = 0;
+
+            if (IsDecided(halfOver: true))
+            {
+                FinishGame("no turns left");
+                return;
+            }
+
             Half++;
 
             if (Half >= 2)
@@ -190,20 +225,10 @@ namespace PuckBaseball
                 Half = 0;
                 Inning++;
             }
-
-            // Past regulation: end only when there's a winner. A tied score sends us
-            // to extras instead of ending the game.
-            if (Inning > RegulationInnings && HomeRuns != AwayRuns)
-            {
-                GameOver = true;
-                Debug.Log($"[{Plugin.MOD_NAME}] InningManager: game over (home={HomeRuns} away={AwayRuns})");
-                GameStateManager.TransitionTo(BaseballState.PrePitch);
-                BroadcastState();
-                EndGame();
-                return;
-            }
+            StartLine();
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: half-inning advanced -> inning {Inning} {(Half == 0 ? "TOP" : "BOT")}");
+            GameChat.Send($"[INNING] {HalfName} of inning {Inning}: {GameChat.Team(BattingTeam)} bats. {ScoreText}", GameChat.Gold);
             ServerHooks.CancelPitchPlayback("half-inning change");
             ServerHooks.ClearBases();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
@@ -229,6 +254,40 @@ namespace PuckBaseball
             }
         }
 
+        // From the last inning on, the game is over as soon as the team that is behind has no turn
+        // left. Red bats last, so it wins the moment it is ahead in the bottom half, and doesn't bat
+        // at all if it is ahead after the top. A tie goes on until an inning settles it.
+        private static bool IsDecided(bool halfOver)
+        {
+            if (Inning < RegulationInnings) return false;
+            if (AwayRuns > HomeRuns) return Half == 1 || halfOver;
+            return HomeRuns > AwayRuns && Half == 1 && halfOver;
+        }
+
+        private static void FinishGame(string reason)
+        {
+            GameOver = true;
+            Outs = 0;
+            Debug.Log($"[{Plugin.MOD_NAME}] InningManager: game over, {reason} (home={HomeRuns} away={AwayRuns})");
+            ServerHooks.CancelPitchPlayback("game over");
+            // Nobody pitches until the warmup of the next game puts this back.
+            GameStateManager.TransitionTo(BaseballState.PlayDead);
+            BroadcastState();
+            EndGame();
+        }
+
+        public static string HalfName => Half == 0 ? "Top" : "Bottom";
+
+        private static string ScoreText =>
+            $"{GameChat.Team(PlayerTeam.Blue)} {HomeRuns}, {GameChat.Team(PlayerTeam.Red)} {AwayRuns}";
+
+        // Gives the team at bat its box for this inning on the scoreboard.
+        private static void StartLine()
+        {
+            var line = BattingTeam == PlayerTeam.Blue ? blueLine : redLine;
+            while (line.Count < Inning) line.Add(0);
+        }
+
         private static void ResetForNewGame()
         {
             Inning   = 1;
@@ -237,6 +296,11 @@ namespace PuckBaseball
             HomeRuns = 0;
             AwayRuns = 0;
             GameOver = false;
+            BlueHits = 0;
+            RedHits  = 0;
+            blueLine.Clear();
+            redLine.Clear();
+            StartLine();
             BroadcastState();
         }
 
@@ -271,15 +335,40 @@ namespace PuckBaseball
 
             foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
             {
-                using var writer = new FastBufferWriter(16, Allocator.Temp);
+                using var writer = new FastBufferWriter(16 + 2 * MAX_LINE_INNINGS, Allocator.Temp);
                 writer.WriteByte((byte)Inning);
                 writer.WriteByte((byte)Half);
                 writer.WriteByte((byte)Outs);
                 writer.WriteValueSafe((ushort)HomeRuns);
                 writer.WriteValueSafe((ushort)AwayRuns);
                 writer.WriteByte(GameOver ? (byte)1 : (byte)0);
+                // Added later: only append here, and read it only if it is there. A server and a
+                // client can have different versions of the mod for a while after an update.
+                writer.WriteByteSafe((byte)RegulationInnings);
+                writer.WriteByteSafe((byte)BlueHits);
+                writer.WriteByteSafe((byte)RedHits);
+                WriteLine(writer, blueLine);
+                WriteLine(writer, redLine);
                 NetworkManager.Singleton.CustomMessagingManager
                     .SendNamedMessage(MSG_SYNC, clientId, writer);
+            }
+        }
+
+        private static void WriteLine(FastBufferWriter writer, List<int> line)
+        {
+            int count = Mathf.Min(line.Count, MAX_LINE_INNINGS);
+            writer.WriteByteSafe((byte)count);
+            for (int i = 0; i < count; i++) writer.WriteByteSafe((byte)Mathf.Min(line[i], 255));
+        }
+
+        private static void ReadLine(FastBufferReader reader, List<int> line)
+        {
+            line.Clear();
+            reader.ReadByteSafe(out byte count);
+            for (int i = 0; i < count; i++)
+            {
+                reader.ReadByteSafe(out byte runs);
+                line.Add(runs);
             }
         }
 
@@ -298,6 +387,18 @@ namespace PuckBaseball
             HomeRuns = home;
             AwayRuns = away;
             GameOver = over != 0;
+
+            if (reader.Length > reader.Position)
+            {
+                reader.ReadByteSafe(out byte regulation);
+                reader.ReadByteSafe(out byte blueHits);
+                reader.ReadByteSafe(out byte redHits);
+                RegulationInnings = regulation;
+                BlueHits = blueHits;
+                RedHits  = redHits;
+                ReadLine(reader, blueLine);
+                ReadLine(reader, redLine);
+            }
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager (client): inning {Inning} {(Half == 0 ? "TOP" : "BOT")} outs={Outs} home={HomeRuns} away={AwayRuns}");
             OnStateChanged?.Invoke();

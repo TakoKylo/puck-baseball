@@ -121,6 +121,7 @@ namespace PuckBaseball
             InningManager.Server_Resend();
             AtBatManager.Server_Resend();
             ServerHooks.ResendPositions();
+            ServerHooks.ResendPitching(sender);
         }
 
         // ---- client ----

@@ -8,6 +8,24 @@ Server and players need the mod. Set `"gameMode": "baseball"` in the server's `s
 
 The server writes `baseball_game_mode_config.json` the first time. `innings` is the length of a match (9; a tie goes to extra innings), `phaseDurationMap` holds the warmup and break times.
 
+Chat commands: `/howto` explains the game, `/innings <count>` changes the length of a match (moderators). F dives. Admins open the debug menu with F10.
+
+### Pitching
+
+The pitcher has the ball at the end of the stick. Hold left click, swing the ball and let go to throw it. The fastest moment of the swing decides: how fast your hand was is how fast the pitch is, and where it was is where the pitch goes. The scroll wheel chooses the pitch:
+
+| Pitch | What it does |
+|---|---|
+| Heater | fast and straight |
+| Hammer | drops |
+| Sweeper | breaks left |
+| Tailer | breaks right |
+| Floater | slow, to fool the batter |
+
+With runners on base, face a base instead of the plate to throw there. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
+
+The pitcher, the batter and the catcher see the strike zone and where the last pitch came past.
+
 ## Prerequisites
 
 - Puck client
@@ -68,6 +86,7 @@ src/
 assets/
   stadium.bundle             # Custom stadium AssetBundle (includes world-space scoreboard)
   puckbaseball_ui.bundle     # HUD and result splash UI
+  bat.png                    # Picture on the bat (BatView.cs makes its shape)
 tools/
   regression_check.ps1       # Automated regression harness
   autonomous_smoke.ps1       # Dedicated-server diagnostic smoke runner
@@ -75,14 +94,17 @@ tools/
 
 ## Gameplay Features
 
-- Full 9-inning game with outs, balls, strikes, walks, fair/foul detection
+- Full 9-inning game with outs, balls, strikes, walks, fair/foul detection, extra innings and walk-offs
 - Free base running: leads, steals, pickoffs, force and tag outs, double plays, tagging up, overrunning first
 - Home runs and ground rule doubles
+- Pitching by hand: five kinds of pitch, and the speed and name of each one on screen
+- The batter has a baseball bat instead of the hockey stick
 - Players choose their position and stand where they like in the field
 - Bot AI: pitching, fielding, base running, and batting
-- On-screen count: balls, strikes, outs, occupied bases, batting team and runs
+- On-screen count: balls, strikes, outs, occupied bases, inning, batting team and runs
 - A throw too weak to be a pitch goes back to the mound
-- World-space scoreboard rendered as stadium geometry
+- Stadium scoreboard with runs by inning, hits, the count and the batter
+- Private tips in the chat the first time you bat, pitch, field or reach a base
 - Single real-player support: bots fill the pitcher and the outfield on both teams
 
 ### Bot Runners and Fielders
@@ -96,14 +118,18 @@ tools/
 
 Bot batters have zone awareness and realistic variability:
 
-- **Pitch recognition** — bots ignore pitches beyond 1.5× the zone radius; borderline pitches are chased ~60% of the time at the edge, tapering to 0% at the limit
-- **Miss system** — center pitches miss ~20% of the time, rising to ~55% at the zone edge
+- **Pitch recognition** — bots judge where a pitch is going without seeing it break. They leave one that seems to end up beyond 1.5× the zone; just outside they chase ~60% of the time, tapering to 0% at that limit
+- **Miss system** — an average pitch down the middle is missed ~20% of the time, one far outside ~55%. Speed, break and another speed than the pitch before make a pitch harder to hit
 - **Hit variation** — randomized horizontal spray (±38°), loft (grounder to fly ball), and exit speed (70–115% of base)
 
 ## Logs
 
 - Client: `C:\Program Files (x86)\Steam\steamapps\common\Puck\Logs\Puck.log`
 - Server: `C:\Program Files (x86)\Steam\steamapps\common\Puck Dedicated Server\Logs\Puck.log`
+
+## Credits
+
+- Pitching by hand is ported from [PuckSlapball](https://github.com/lanedav51/PuckSlapball) by lanedav51, with their permission.
 
 ## Notes
 

@@ -346,21 +346,12 @@ namespace PuckBaseball
             {
                 Vector3 velocity = puck.Rigidbody != null ? -puck.Rigidbody.linearVelocity : Vector3.up;
                 fromContact = velocity.sqrMagnitude > 0.01f ? velocity.normalized : Vector3.up;
-                separatedDistance = GetApproxPuckRadius();
+                separatedDistance = BallBody.Radius;
             }
 
-            float targetDistance = Mathf.Min(separatedDistance, GetApproxPuckRadius() * 0.45f);
+            float targetDistance = Mathf.Min(separatedDistance, BallBody.Radius * 0.45f);
             targetDistance = Mathf.Max(0.03f, targetDistance);
             return contactPoint + fromContact.normalized * targetDistance;
-        }
-
-        private float GetApproxPuckRadius()
-        {
-            Collider col = puck?.StickCollider ?? puck?.IceCollider;
-            if (col == null) return 0.25f;
-
-            Vector3 e = col.bounds.extents;
-            return Mathf.Max(0.05f, Mathf.Max(e.x, e.z));
         }
 
         private static Stick GetOtherStick(Collision collision)

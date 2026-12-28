@@ -149,6 +149,7 @@ namespace PuckBaseball
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (puck == null || puck != BallManager.CurrentBall) return;
+            PitchingServer.OnBallTouched();
 
             if (pitchAudioLive && pitchAudioGraceTimer <= 0f)
             {

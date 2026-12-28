@@ -40,7 +40,17 @@ namespace PuckBaseball
         private static int observedInning = -1;
         private static int observedHalf = -1;
 
-        public static ulong? CurrentBatterClientId { get; private set; } = null;
+        private static ulong? currentBatter = null;
+        public static ulong? CurrentBatterClientId
+        {
+            get => currentBatter;
+            private set
+            {
+                if (currentBatter == value) return;
+                currentBatter = value;
+                AtBatManager.Server_Resend(); // the scoreboard names the batter
+            }
+        }
 
         public static bool IsSticklessRunner(ulong clientId)
             => sticklessRunners.Contains(clientId);
@@ -248,6 +258,8 @@ namespace PuckBaseball
             BuildBotQueue(battingTeam);
             ServerHooks.RefreshRolesForHalf();
             PositionBattingTeam(battingTeam);
+            foreach (var player in PuckPlayers.All)
+                if (player.Team == InningManager.FieldingTeam) GameTips.Fielder(player);
         }
 
         // The batter who made the third out doesn't lead off the next inning. One who was still at
@@ -378,12 +390,7 @@ namespace PuckBaseball
                     CurrentBatterClientId = lineup[slot];
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username} up to bat");
-                    if (announce)
-                    {
-                        GameChat.Send($"[BATTER] {player.Username} is up to bat");
-                        if (!BotIdentity.IsFakeClientId(lineup[slot]))
-                            GameChat.Send("[HINT] Swing your stick to hit! After a fair ball, run the bases.");
-                    }
+                    if (announce) AnnounceBatter(player);
                 }
                 else
                 {
@@ -412,7 +419,7 @@ namespace PuckBaseball
                     CurrentBatterClientId = botBatterId;
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: bot {player.Username} up to bat");
-                    if (announce) GameChat.Send($"[BATTER] {player.Username} is up to bat");
+                    if (announce) AnnounceBatter(player);
                     continue;
                 }
 
@@ -626,7 +633,13 @@ namespace PuckBaseball
             CurrentBatterClientId = nextId;
             TeleportToBatterBox(next);
             Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {next.Username} up to bat");
-            GameChat.Send($"[BATTER] {next.Username} is up to bat");
+            AnnounceBatter(next);
+        }
+
+        private static void AnnounceBatter(Player player)
+        {
+            GameChat.Send($"[BATTER] {GameChat.Name(player.OwnerClientId)} is up to bat");
+            GameTips.Batter(player.OwnerClientId);
         }
 
         private static ulong? FindNextEligibleBatter(PlayerTeam team, List<ulong> lineup)

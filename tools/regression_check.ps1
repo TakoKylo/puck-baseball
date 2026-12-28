@@ -256,9 +256,9 @@ Assert-Contains "Bot-batter diagnostic exists" $diagnostics "CheckBotBatterSwing
 Assert-Contains "Ball-state diagnostic exists" $diagnostics "CheckBallState\(\)" "ball state regression should be diagnosable in-game"
 Assert-Contains "Debug command exposes diagnostics" $debugCommands "case\s+`"diag`"[\s\S]*RunDiagnostics\(senderClientId,\s*args\)" "debug command handler should expose scenario diagnostics"
 Assert-Contains "Debug command exposes diag_all" $debugCommands "case\s+`"diag_all`"[\s\S]*RunDiagnostics\(senderClientId,\s*`"all`"\)" "debug command handler should expose full diagnostics"
-Assert-Contains "Debug menu has diagnostics tab" $debugMenu "DrawDiagnosticsTab\(\)" "F8 menu should expose diagnostic commands"
-Assert-Contains "Debug menu can run all diagnostics" $debugMenu "SendCmd\(`"diag_all`"\)" "F8 menu should run all diagnostics"
-Assert-Contains "Debug menu can run scenario diagnostics" $debugMenu "SendCmd\(`"diag`",\s*`"warmup_state`"\)" "F8 menu should run scenario diagnostics"
+Assert-Contains "Debug menu has diagnostics tab" $debugMenu "DrawDiagnosticsTab\(\)" "debug menu should expose diagnostic commands"
+Assert-Contains "Debug menu can run all diagnostics" $debugMenu "SendCmd\(`"diag_all`"\)" "debug menu should run all diagnostics"
+Assert-Contains "Debug menu can run scenario diagnostics" $debugMenu "SendCmd\(`"diag`",\s*`"warmup_state`"\)" "debug menu should run scenario diagnostics"
 Assert-FileExists "Autonomous smoke runner exists" "tools\autonomous_smoke.ps1"
 Assert-FileExists "Autonomous smoke cmd wrapper exists" "tools\autonomous_smoke.cmd"
 Assert-Contains "Smoke runner launches dedicated server" $smokeRunner "Puck Dedicated Server[\s\S]*Start-Process" "smoke runner should launch the dedicated server"
@@ -278,6 +278,19 @@ Assert-Contains "Batter contact records batting-team last touch" $ballManager "R
 Assert-Contains "Ball respawn clears fielder AI movement" $ballManager "Server_RespawnBall\(\)[\s\S]*ClearAllFielderMovement\(\)" "fielders should reset between plays"
 Assert-Contains "Ball respawn returns fielders" $ballManager "void Server_RespawnBall\([\s\S]*ReturnFielders\(afterPlay\)" "fielders should reset between plays"
 
+Write-Host "`nEnd of the game" -ForegroundColor Cyan
+$innings = Read-RepoText "src\Shared\InningManager.cs"
+$decided = Get-Region $innings "private static bool IsDecided" "private static void FinishGame"
+$endPlay = Get-Region $baseRunner "private static void EndPlay" "private static void ResolveSharedBases"
+Assert-Contains "Red gets its turn in extra innings" $decided "HomeRuns\s*>\s*AwayRuns\s*&&\s*Half\s*==\s*1\s*&&\s*halfOver" "Blue may only win after Red has batted"
+Assert-Contains "Red wins without a bottom half it doesn't need" $decided "AwayRuns\s*>\s*HomeRuns\)\s*return\s*Half\s*==\s*1\s*\|\|\s*halfOver" "Red ahead after the top, or in the bottom, ends the game"
+Assert-Contains "Walk-offs wait for the end of the play" $endPlay "FlushPendingBatterResult[\s\S]*Server_EndIfWon\(\)\)\s*return;[\s\S]*Server_RespawnBall\(\)" "a force out can still take the winning run back"
+Assert-Contains "Bases-loaded walks can win the game" $atBat "TeleportForcedRunnersToBases\(\);[\s\S]*!InningManager\.Server_EndIfWon\(\)\)\s*EndPitch\(\)" "a run walked in should end the game"
+Assert-Contains "Bots don't pitch after the game" $botAI "!BallManager\.IsBallLive\s*\|\|\s*InningManager\.GameOver" "auto-pitch should stop when the game is over"
+Assert-Contains "Inning sync reads added fields only if sent" $innings "if\s*\(reader\.Length\s*>\s*reader\.Position\)" "an older server sends fewer fields"
+Assert-Contains "Painted sheets have no colliders" (Read-RepoText "src\Shared\StadiumReplacer.cs") "GetComponent<Collider>\(\) != null \|\| IsPaintedOnField\(smr\.gameObject\)" "shadow edges stop a rolling ball"
+Assert-Contains "Dive key is ignored while typing" (Read-RepoText "src\Client\DiveInput.cs") "InputUtils\.IsGameplayInputAllowed\(\)" "F in the chat should not dive"
+
 Write-Host "`nRunner traversal" -ForegroundColor Cyan
 Assert-Contains "Base touch rejects occupied bases" $baseRunner "IsHeldByOtherRunner\(id,\s*next\)\)\s*continue;" "runners should not be credited with a base still held by the runner ahead"
 Assert-Contains "Bot runner tracks bases" $botAI "class RunnerPlan[\s\S]*runnerPlans" "bot runners should plan from base to base, not to loose world positions"
@@ -288,6 +301,31 @@ Assert-Contains "Batter may overrun first base" $tagOuts "IsOverrunningFirst\(id
 Assert-Contains "Weak throws come back to the pitcher" $ballManager "IsWarmupPhase\(\)\)\s*\{[\s\S]*CheckFailedPitch\(\)[\s\S]*IsOutOfPitchersReach\(\)[\s\S]*body\.transform\.position" "a ball resting out of the pitcher's reach should go back; the reach is measured from the pitcher"
 Assert-Contains "Positions are unpacked through a static method" (Read-RepoText "src\Shared\NetworkBoundsPatches.cs") "nameof\(Unpack\)[\s\S]*static Vector3 Unpack\(ref SynchronizedObjectData" "patching SynchronizedObjectData.GetPosition itself puts everyone at (0,0,0) on Mono"
 Assert-Contains "Pickoffs and steals between pitches" $ballManager "IsWarmupPhase\(\)\)\s*\{[\s\S]*CheckPickoffThrow\(\)" "a ball thrown off the mound should be live while runners are on"
+
+Write-Host "`nPitching by hand" -ForegroundColor Cyan
+$pitchingServer = Read-RepoText "src\Server\PitchingServer.cs"
+$pitchInput = Read-RepoText "src\Client\PitchInput.cs"
+$pitchView = Read-RepoText "src\Client\PitchView.cs"
+$pitchRecorder = Read-RepoText "src\Server\PitchRecorder.cs"
+$whoHasIt = Get-Region $pitchingServer "private static Player WhoHasIt" "private static void Take"
+Assert-Contains "Mode starts and stops pitching by hand" $baseballMode "PitchingServer\.Initialize, PitchingServer\.Shutdown\)[\s\S]*PitchView\.Initialize, PitchView\.Shutdown\)[\s\S]*PitchInput\.Initialize, PitchInput\.Shutdown\)" "server, view and input all belong to the mode"
+Assert-Contains "Ball is in hand only before a pitch" $whoHasIt "BaseballState\.PrePitch \|\| StrikeZone\.IsPitchActive\) return null;[\s\S]*!BallManager\.IsBallLive \|\| InningManager\.GameOver \|\| PitchRecorder\.IsPlaying \|\| PitchRecorder\.IsRecording\) return null;" "a kinematic ball during a play would stop the game"
+Assert-Contains "Older clients still shoot the ball off the mound" $pitchingServer "PitchesByHand\(ulong clientId\)[\s\S]*!PitchRecorder\.HasRecordings : hands\.ContainsKey\(clientId\)" "a pitcher whose client never sent its hand must find the ball on the mound"
+Assert-Contains "Clients wait for a server with pitching by hand" $pitchInput "if\s*\(!PitchView\.Heard\)\s*return;" "an older server doesn't know the message"
+Assert-Contains "A click without a swing is no pitch" $pitchingServer "held >= SHORTEST_HOLD && peak >= SLOWEST_SWING" "left click has other uses too"
+Assert-Contains "Moving the ball takes it out of the hand first" $ballManager "void Server_ResetBallToMound\([\s\S]*?PitchingServer\.LetGo\(\)" "the hand would pull the ball back"
+Assert-Contains "Clients draw the strike zone the server calls" ($strikeZone + $pitchView) "StrikeZoneShape\.ToLocal[\s\S]*StrikeZoneShape\.PointAt\(-1f, -1f\)" "both sides should use StrikeZoneShape"
+Assert-Contains "A pitch that bounced is no strike" $strikeZone "inZone \|\| sweptZone\) && !wasInZone && !bounced" "a ball in the dirt can't be called a strike"
+Assert-Contains "Recorded pitches start on the mound, not in it" $pitchRecorder "MoundBallPosition = new Vector3\(-13\.576f, 0\.612f, 13\.581f\)" "the ground kicks up a ball that starts inside it"
+Assert-Contains "Clearing the bots doesn't start itself again" $debugCommands "void OnPlayerRemoved\([\s\S]*?if \(clearingBots" "each bot that leaves raises the same event; without the guard the server crashes when the last person leaves"
+
+Write-Host "`nBat" -ForegroundColor Cyan
+$batView = Read-RepoText "src\Client\BatView.cs"
+Assert-FileExists "Bat picture exists" "assets\bat.png"
+Assert-Contains "Mode starts and stops the bat" $baseballMode "BatView\.Initialize, BatView\.Shutdown\)" "the batter should have a bat, and nobody after baseball"
+Assert-Contains "Bat follows the batter" $batView "OnCountChanged \+= Refresh;[\s\S]*StickSpawned[\s\S]*AtBatManager\.BatterId" "the count message says who is at bat, and sticks are respawned"
+Assert-Contains "The hockey stick comes back" $batView "void OnDestroy\(\)[\s\S]*forceRenderingOff = false" "the stick should be visible again after the at-bat"
+Assert-NotContains "Bat is only a picture" $batView "AddComponent<[A-Za-z]*Collider>" "the server plays with the stick's blade"
 
 Write-Host "`nResult splash UI" -ForegroundColor Cyan
 Assert-FileExists "Result splash bundle exists" "assets\puckbaseball_ui.bundle"

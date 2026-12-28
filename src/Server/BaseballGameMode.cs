@@ -53,6 +53,31 @@ namespace PuckBaseball
             return base.Dispose();
         }
 
+        // ---- chat commands ----
+
+        protected override void RegisterChatCommands()
+        {
+            base.RegisterChatCommands();
+            ChatCommands.Add(new ChatCommand(new[] { "/howto" }, "", "How to play baseball",
+                (player, _) => GameTips.Everything(player.OwnerClientId)));
+            ChatCommands.Add(new ChatCommand(new[] { "/innings" }, "<count>", "Set how many innings a game has",
+                RunInningsCommand, PlayerPermission.Moderator, 1));
+        }
+
+        private void RunInningsCommand(Player player, string[] args)
+        {
+            if (!int.TryParse(args[0], out int innings) || innings < 1 || innings > MaxInnings)
+            {
+                Server_SendErrorMessage(player, $"Choose from 1 to {MaxInnings} innings");
+                return;
+            }
+            Config.innings = Config.maxPeriods = InningManager.RegulationInnings = innings;
+            InningManager.Server_Resend();
+            GameChat.Send($"{GameChat.Name(player.OwnerClientId)} set the game to {innings} {(innings == 1 ? "inning" : "innings")}", GameChat.Grey);
+        }
+
+        private const int MaxInnings = 20;
+
         // ---- match flow ----
 
         // The managers start over when they see the warmup, so a new game always goes through it.
@@ -110,6 +135,17 @@ namespace PuckBaseball
         }
 
         // ---- players ----
+
+        // The bots that fill in come and go with every game; nobody needs to read that.
+        protected override void HandlePlayerJoined(Player player)
+        {
+            if (!BotIdentity.IsFakeClientId(player.OwnerClientId)) base.HandlePlayerJoined(player);
+        }
+
+        protected override void HandlePlayerLeft(Player player)
+        {
+            if (!BotIdentity.IsFakeClientId(player.OwnerClientId)) base.HandlePlayerLeft(player);
+        }
 
         // Hockey sends everyone back to their starting position when a phase starts, and to position
         // select before a game. Here players keep their position, and BatterManager and

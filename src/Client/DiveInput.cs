@@ -65,7 +65,8 @@ namespace PuckBaseball
         {
             var nm = NetworkManager.Singleton;
             if (nm?.CustomMessagingManager == null || !nm.IsClient) return;
-            if (PuckPlayers.Local == null) return;
+            // Not while typing or in a menu
+            if (PuckPlayers.Local == null || !InputUtils.IsGameplayInputAllowed()) return;
 
             using var writer = new FastBufferWriter(1, Allocator.Temp);
             nm.CustomMessagingManager.SendNamedMessage(DiveProtocol.MessageName, NetworkManager.ServerClientId, writer);

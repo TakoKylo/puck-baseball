@@ -38,6 +38,8 @@ namespace PuckBaseball
         public static Vector3 MoundPosition => PitcherSpawn;
         private static readonly Vector3 PitchToPlateDir =
             new Vector3(HomePlate.x - PitcherSpawn.x, 0f, HomePlate.z - PitcherSpawn.z).normalized;
+        // Where a pitch starts when nobody has the ball in hand
+        public static Vector3 PitchStart => PitcherSpawn + PitchToPlateDir * 2f + Vector3.up * 0.7f;
 
         // Slight delay between respawns to let the current ball settle
         private static Coroutine respawnCoroutine = null;
@@ -127,10 +129,17 @@ namespace PuckBaseball
                 FoulDetector.Tick(Time.deltaTime);
                 ZoneDetector.Tick(Time.deltaTime);
                 UpdateLastIntentionalStickPlay();
-                CheckManualPitchFired();
-                CheckPickoffThrow();
-                CheckFailedPitch();
-                SettleOnMound();
+                if (PitchingServer.BallInHand)
+                {
+                    failedPitchTimer = 0f;
+                }
+                else
+                {
+                    CheckManualPitchFired();
+                    CheckPickoffThrow();
+                    CheckFailedPitch();
+                    SettleOnMound();
+                }
             }
 
             checkTimer += Time.deltaTime;
@@ -311,10 +320,6 @@ namespace PuckBaseball
         private const float INTENTIONAL_BLADE_TARGET_SPEED = 6f;
         private const float INTENTIONAL_STICK_ONLY_SPEED = 4f;
 
-        private const float BOT_STRIKE_RATE     = 0.68f;
-        private const float BOT_PITCH_MIN_SPEED = 21f;
-        private const float BOT_PITCH_MAX_SPEED = 29f;
-
         // The debug menu's pitch
         public static float PitchSpeed  = 25f;
         public static float PitchAimY   = 3.5f;
@@ -406,28 +411,6 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: puck last played by {playerName} ({team}) via {reason}");
         }
 
-        // Bots throw about two strikes out of three, at different speeds and places.
-        public static void Server_BotPitch()
-        {
-            if (currentBall?.Rigidbody == null)
-            {
-                Server_Pitch();
-                return;
-            }
-
-            float across = UnityEngine.Random.Range(-0.8f, 0.8f);
-            if (UnityEngine.Random.value > BOT_STRIKE_RATE)
-                across = UnityEngine.Random.value < 0.75f
-                    ? UnityEngine.Random.Range(1.25f, 1.9f)
-                    : UnityEngine.Random.Range(-1.35f, -1.2f); // not into the batter
-            Vector3 target = StrikeZone.PointAt(across, UnityEngine.Random.Range(-0.6f, 0.6f));
-
-            Vector3 start = PitcherSpawn + PitchToPlateDir * 2f + Vector3.up * 0.7f;
-            Vector3 way = target - start;
-            float speed = UnityEngine.Random.Range(BOT_PITCH_MIN_SPEED, BOT_PITCH_MAX_SPEED);
-            Server_Pitch(start, VelocityTo(way, way.magnitude / speed, currentBall.Rigidbody.linearDamping));
-        }
-
         // The speed and direction to start with to be that far away after this time. The same formula
         // as the game's PuckTrajectory, solved for the velocity.
         public static Vector3 VelocityTo(Vector3 way, float seconds, float damping)
@@ -461,6 +444,7 @@ namespace PuckBaseball
 
         private static IEnumerator PitchCoroutine(Vector3 ballStart, Vector3 velocity)
         {
+            PitchingServer.LetGo();
             if (currentBall != null && !StrikeZone.IsPitchActive)
             {
                 // Ball is already sitting at the mound — launch it directly.
@@ -548,6 +532,7 @@ namespace PuckBaseball
                 if (currentBall != null)
                 {
                     currentBall.Rigidbody.linearVelocity = Vector3.zero;
+                    BallBody.Attach(currentBall);
                     BallAudioCollisionWatcher.Attach(currentBall);
                     BallAirCatchWatcher.Attach(currentBall);
                     Debug.Log($"[{Plugin.MOD_NAME}] BallManager: baseball spawned at pitcher ({PitcherSpawn})");
@@ -564,6 +549,7 @@ namespace PuckBaseball
         private static void DespawnBall()
         {
             if (currentBall == null) return;
+            PitchingServer.LetGo();
 
             try
             {
@@ -577,6 +563,7 @@ namespace PuckBaseball
         public static void Server_ResetBallToMound()
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
+            PitchingServer.LetGo();
             BallAirCatchWatcher.ClearBattedBall();
             PuckLastTouchedByClientId = ulong.MaxValue;
             PuckLastTouchedByTeam = PlayerTeam.None;

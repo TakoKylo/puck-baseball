@@ -6,7 +6,7 @@ using UnityEngine.UI;
 
 namespace PuckBaseball
 {
-    // Balls, strikes, outs and occupied bases on the left, runs and the batting team on the right.
+    // Balls, strikes, outs and occupied bases on the left, inning, runs and the batting team on the right.
     // The picture is one strip across a 1920x1080 screen with everything switched off; its two ends
     // are placed separately, and lights are laid over it. Positions are pixels in that strip.
     public class ScoreCountUI : MonoBehaviour
@@ -17,16 +17,16 @@ namespace PuckBaseball
         private const float LEFT_TOP = 572f;   // just below the chat
         private const float RIGHT_TOP = 173f;
 
-        private static readonly Color BallColor   = new Color(0.36f, 0.86f, 0.38f);
-        private static readonly Color StrikeColor = new Color(1f, 0.82f, 0.2f);
-        private static readonly Color OutColor    = new Color(0.95f, 0.28f, 0.24f);
+        internal static readonly Color BallColor   = new Color(0.36f, 0.86f, 0.38f);
+        internal static readonly Color StrikeColor = new Color(1f, 0.82f, 0.2f);
+        internal static readonly Color OutColor    = new Color(0.95f, 0.28f, 0.24f);
 
         private static ScoreCountUI instance;
 
         private readonly List<UnityEngine.Object> made = new List<UnityEngine.Object>();
         private readonly List<Image> balls = new List<Image>(), strikes = new List<Image>(), outs = new List<Image>(), bases = new List<Image>();
         private Image blueBats, redBats;
-        private Text blueRuns, redRuns;
+        private Text blueRuns, redRuns, inning;
         private GameObject canvasGo;
 
         public static void Initialize()
@@ -92,6 +92,7 @@ namespace PuckBaseball
             redBats.enabled = !blueBats.enabled;
             blueRuns.text = InningManager.HomeRuns.ToString();
             redRuns.text = InningManager.AwayRuns.ToString();
+            inning.text = InningManager.GameOver ? "FINAL" : $"{(InningManager.Half == 0 ? "TOP" : "BOT")} {InningManager.Inning}";
         }
 
         private static void Light(List<Image> lights, int count)
@@ -126,22 +127,24 @@ namespace PuckBaseball
             var left = Slice(strip, "Count", 0f, LEFT_WIDTH, new Vector2(0f, 1f), LEFT_TOP);
             var right = Slice(strip, "Runs", RIGHT_START, STRIP_WIDTH - RIGHT_START, new Vector2(1f, 1f), RIGHT_TOP);
 
-            Sprite dot = Shape(p => 0.94f - p.magnitude);
+            Sprite dot = Shape(made, p => 0.94f - p.magnitude);
             foreach (float x in new[] { 154f, 198f, 242f }) balls.Add(Lamp(left, dot, x, 30f, 25f, BallColor));
             foreach (float x in new[] { 154f, 198f }) strikes.Add(Lamp(left, dot, x, 75f, 25f, StrikeColor));
             foreach (float x in new[] { 154f, 198f }) outs.Add(Lamp(left, dot, x, 120f, 25f, OutColor));
 
-            Sprite diamond = Shape(p => (0.98f - Mathf.Abs(p.x) - Mathf.Abs(p.y)) * 0.7f);
+            Sprite diamond = Shape(made, p => (0.98f - Mathf.Abs(p.x) - Mathf.Abs(p.y)) * 0.7f);
             bases.Add(Lamp(left, diamond, 395.5f, 76f, 29f, StrikeColor));
             bases.Add(Lamp(left, diamond, 360.5f, 45.5f, 29f, StrikeColor));
             bases.Add(Lamp(left, diamond, 327.5f, 76f, 29f, StrikeColor));
 
             // Pointing down at the face of the team at bat
-            Sprite arrow = Shape(p => Mathf.Min(0.76f - p.y, (p.y + 0.76f) * 0.55f - Mathf.Abs(p.x) * 0.84f));
+            Sprite arrow = Shape(made, p => Mathf.Min(0.76f - p.y, (p.y + 0.76f) * 0.55f - Mathf.Abs(p.x) * 0.84f));
             blueBats = Lamp(right, arrow, 1482.5f - RIGHT_START, 28f, 38f, StrikeColor);
             redBats = Lamp(right, arrow, 1851f - RIGHT_START, 28f, 38f, StrikeColor);
-            blueRuns = Number(right, 1585f - RIGHT_START, 104f);
-            redRuns = Number(right, 1733f - RIGHT_START, 104f);
+            blueRuns = Number(right, 1585f - RIGHT_START, 104f, 54);
+            redRuns = Number(right, 1733f - RIGHT_START, 104f, 54);
+            inning = Number(right, 1659f - RIGHT_START, 25f, 32);
+            inning.color = StrikeColor;
 
             Refresh();
             Debug.Log($"[{Plugin.MOD_NAME}] ScoreCountUI: canvas built");
@@ -179,11 +182,11 @@ namespace PuckBaseball
             return image;
         }
 
-        private static Text Number(RectTransform parent, float x, float y)
+        private static Text Number(RectTransform parent, float x, float y, int size)
         {
-            var label = Place(parent, "Runs", x, y, new Vector2(120f, 80f)).gameObject.AddComponent<Text>();
+            var label = Place(parent, "Number", x, y, new Vector2(160f, 80f)).gameObject.AddComponent<Text>();
             label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            label.fontSize = 54;
+            label.fontSize = size;
             label.fontStyle = FontStyle.Bold;
             label.alignment = TextAnchor.MiddleCenter;
             label.color = Color.white;
@@ -202,7 +205,7 @@ namespace PuckBaseball
         }
 
         // A white shape with soft edges. inside: distance to the edge, for points from -1 to 1.
-        private Sprite Shape(Func<Vector2, float> inside)
+        internal static Sprite Shape(List<UnityEngine.Object> made, Func<Vector2, float> inside)
         {
             const int size = 64;
             var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };

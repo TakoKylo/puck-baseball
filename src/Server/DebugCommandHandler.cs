@@ -186,9 +186,10 @@ namespace PuckBaseball
 
         // ── Command dispatcher ────────────────────────────────────────────────
 
+        // Also called for every bot that ClearBots takes away.
         private static void OnPlayerRemoved(PlayerDespawned _)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
+            if (clearingBots || NetworkManager.Singleton?.IsServer != true) return;
             if (CountRealPlayers() > 0) return;
 
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: last real player left, clearing bots");
@@ -205,8 +206,9 @@ namespace PuckBaseball
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: {cmd} ({args}) from {senderClientId}");
 
             // These start matches and score runs: for the server's admins only.
+            var sender = PuckPlayers.ByClientId(senderClientId);
             if (senderClientId != NetworkManager.ServerClientId
-                && (PuckPlayers.ByClientId(senderClientId)?.AdminLevel ?? 0) < 1)
+                && (sender == null || !PlayerUtils.HasPermission(sender, PlayerPermission.Moderator)))
             {
                 SendResponse(senderClientId, false, "Only admins can use the debug menu");
                 return;
@@ -450,8 +452,11 @@ namespace PuckBaseball
             }
         }
 
+        private static bool clearingBots;
+
         private static void ClearBots()
         {
+            clearingBots = true;
             BotAIManager.ClearAllFielderMovement();
             BotAIManager.ClearAllRunnerMovement();
 
@@ -478,6 +483,7 @@ namespace PuckBaseball
                 }
                 catch { }
             }
+            clearingBots = false;
             fakePlayers.Clear();
             botIndex = 0;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");

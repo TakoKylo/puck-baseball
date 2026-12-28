@@ -4,15 +4,15 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Server-side strike zone detection.
-    // Geometry mirrors the Unity scene object the user placed at home plate.
+    // Server-side strike zone detection (the zone itself is StrikeZoneShape).
     // Detects when a pitched ball passes through the zone (strike) or misses it (ball).
     public static class StrikeZone
     {
-        // Transform from Unity inspector
-        private static readonly Vector3    Center     = new Vector3(-0.474f, 1.518f, 0.54f);
-        private static readonly Quaternion InvRot     = Quaternion.Inverse(Quaternion.Euler(0f, -44.87f, 0f));
-        private static readonly Vector3    HalfExtents = new Vector3(1.65f / 2f, 2.98f / 2f, 1f / 2f);
+        // The middle of the ball may be this far outside.
+        private const float EDGE = BallBody.Radius * 0.5f;
+        private static readonly Vector3 Reach = StrikeZoneShape.Half + new Vector3(EDGE, EDGE, 0f);
+        // A pitch that has been this low has touched the ground, and is a ball wherever it bounces to.
+        private const float BOUNCED_HEIGHT = BallBody.Radius + 0.05f;
 
         // Pitch is live for this many seconds before auto-resolving
         private const float PITCH_TIMEOUT = 4f;
@@ -24,6 +24,8 @@ namespace PuckBaseball
         private static bool  pitchActive    = false;
         private static bool  zoneWasCrossed = false;
         private static bool  wasInZone      = false;
+        private static bool  bounced        = false;
+        private static bool  crossedPlate   = false;
         private static bool  hasPreviousBallPos = false;
         private static float pitchTimer     = 0f;
         private static Vector3 previousBallPos = Vector3.zero;
@@ -40,16 +42,6 @@ namespace PuckBaseball
 
         public static bool IsPitchActive => pitchActive;
 
-        // Across and up from the middle of the zone: 1 is the edge.
-        public static Vector3 PointAt(float across, float up) =>
-            Center + Quaternion.Inverse(InvRot) * new Vector3(across * HalfExtents.x, up * HalfExtents.y, 0f);
-
-        public static Vector2 Fractions(Vector3 world)
-        {
-            Vector3 local = InvRot * (world - Center);
-            return new Vector2(local.x / HalfExtents.x, local.y / HalfExtents.y);
-        }
-
         // True once the live pitch's ball is close enough to the plate that a
         // swing could plausibly make contact. Returns false during the wind-up
         // and early flight, so very early swings can be ignored.
@@ -57,7 +49,7 @@ namespace PuckBaseball
         {
             var ball = BallManager.CurrentBall;
             if (ball == null) return false;
-            return Vector3.Distance(ball.transform.position, Center) <= SWING_WINDOW_DISTANCE;
+            return Vector3.Distance(ball.transform.position, StrikeZoneShape.Center) <= SWING_WINDOW_DISTANCE;
         }
 
         // Call when a pitch is fired. Resets state and starts the detection window.
@@ -79,6 +71,8 @@ namespace PuckBaseball
             pitchActive    = true;
             zoneWasCrossed = false;
             wasInZone      = false;
+            bounced        = false;
+            crossedPlate   = false;
             hasPreviousBallPos = false;
             pitchTimer     = 0f;
             ClearPendingSwing();
@@ -96,7 +90,8 @@ namespace PuckBaseball
             GameStateManager.TransitionTo(BaseballState.Pitching);
             BaseRunnerTracker.OnPitch();
             SpawnPointManager.RememberFieldersAtPitch();
-            BotAIManager.OnPitchFired();
+            BotAIManager.OnPitchFired(pitchSpeed);
+            PitchingServer.OnPitchFired(pitchSpeed);
             // Snap a wandering batter back to the box so the strike/ball call always
             // judges a pitch with a real batter at the plate.
             BatterManager.LockBatterInBox();
@@ -123,45 +118,59 @@ namespace PuckBaseball
             {
                 // ── Strike zone crossing ─────────────────────────────────────────
                 Vector3 currentBallPos = ball.transform.position;
+                bounced |= currentBallPos.y < BOUNCED_HEIGHT;
                 bool inZone = Contains(currentBallPos);
                 bool sweptZone = hasPreviousBallPos && SegmentIntersects(previousBallPos, currentBallPos);
-                if ((inZone || sweptZone) && !wasInZone)
+                if ((inZone || sweptZone) && !wasInZone && !bounced)
                 {
                     zoneWasCrossed = true;
                     Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: ball entered zone{(sweptZone && !inZone ? " (swept)" : "")}");
                 }
                 wasInZone = inZone;
+                if (hasPreviousBallPos && !crossedPlate) TellCrossing(previousBallPos, currentBallPos);
                 previousBallPos = currentBallPos;
                 hasPreviousBallPos = true;
             }
 
             // Resolve when ball passes home plate (Z drops below threshold) or timeout
-            bool pastPlate = ball == null || ball.transform.position.z < Center.z - 1.5f;
+            bool pastPlate = ball == null || ball.transform.position.z < StrikeZoneShape.Center.z - 1.5f;
             if (pastPlate || pitchTimer >= PITCH_TIMEOUT)
                 Resolve();
+        }
+
+        // Where it came past the plate, for the clients to show.
+        private static void TellCrossing(Vector3 from, Vector3 to)
+        {
+            Vector3 start = StrikeZoneShape.ToLocal(from);
+            Vector3 end = StrikeZoneShape.ToLocal(to);
+            if (start.z <= 0f || end.z > 0f) return;
+            crossedPlate = true;
+            Vector3 at = Vector3.Lerp(start, end, start.z / (start.z - end.z));
+            Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: past the plate at {at.x / StrikeZoneShape.Half.x:F2} across {at.y / StrikeZoneShape.Half.y:F2} up");
+            PitchingServer.OnPitchCrossed(at);
         }
 
         // ── Geometry ──────────────────────────────────────────────────────────
 
         public static bool Contains(Vector3 world)
         {
-            Vector3 local = InvRot * (world - Center);
-            return Mathf.Abs(local.x) <= HalfExtents.x
-                && Mathf.Abs(local.y) <= HalfExtents.y
-                && Mathf.Abs(local.z) <= HalfExtents.z;
+            Vector3 local = StrikeZoneShape.ToLocal(world);
+            return Mathf.Abs(local.x) <= Reach.x
+                && Mathf.Abs(local.y) <= Reach.y
+                && Mathf.Abs(local.z) <= Reach.z;
         }
 
         private static bool SegmentIntersects(Vector3 startWorld, Vector3 endWorld)
         {
-            Vector3 start = InvRot * (startWorld - Center);
-            Vector3 end = InvRot * (endWorld - Center);
+            Vector3 start = StrikeZoneShape.ToLocal(startWorld);
+            Vector3 end = StrikeZoneShape.ToLocal(endWorld);
             Vector3 delta = end - start;
 
             float tMin = 0f;
             float tMax = 1f;
-            return Slab(start.x, delta.x, HalfExtents.x, ref tMin, ref tMax)
-                && Slab(start.y, delta.y, HalfExtents.y, ref tMin, ref tMax)
-                && Slab(start.z, delta.z, HalfExtents.z, ref tMin, ref tMax);
+            return Slab(start.x, delta.x, Reach.x, ref tMin, ref tMax)
+                && Slab(start.y, delta.y, Reach.y, ref tMin, ref tMax)
+                && Slab(start.z, delta.z, Reach.z, ref tMin, ref tMax);
         }
 
         private static bool Slab(float start, float delta, float halfExtent, ref float tMin, ref float tMax)
@@ -258,6 +267,8 @@ namespace PuckBaseball
             pitchActive = false;
             zoneWasCrossed = false;
             wasInZone = false;
+            bounced = false;
+            crossedPlate = false;
             hasPreviousBallPos = false;
             pitchTimer = 0f;
             previousBallPos = Vector3.zero;

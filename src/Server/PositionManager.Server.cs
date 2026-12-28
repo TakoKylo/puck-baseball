@@ -252,7 +252,7 @@ namespace PuckBaseball
                     var occupant = PuckPlayers.ByClientId(ownerId);
                     string occupantName = occupant?.Username ?? $"id:{ownerId}";
                     Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {requestedPos} already claimed on {team} by {ownerId}, rejecting {clientId}");
-                    GameChat.Send($"[POS] {requestedPos} on {team} is taken by {occupantName}");
+                    GameChat.Tell(clientId, $"{requestedPos} is already taken by {occupantName}", GameChat.Red);
                     return;
                 }
 
@@ -285,6 +285,9 @@ namespace PuckBaseball
             ForceSetPosition(clientId, team, requestedPos);
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {player.Username} claimed {requestedPos} on {team}");
             TransitionPlayerToPlay(player, team, requestedPos);
+
+            GameTips.Welcome(clientId);
+            if (!BallManager.IsWarmupPhase() && team == InningManager.FieldingTeam) GameTips.Fielder(player);
         }
 
         // Claims the game's slot for this position, if it has one, and gives up any other.

@@ -21,6 +21,7 @@ namespace PuckBaseball
 
         public static bool IsRecording { get; private set; } = false;
         public static bool IsPlaying   { get; private set; } = false;
+        public static bool HasRecordings => sequences.Count > 0;
         public static ulong RecordingPitcherClientId { get; private set; } = ulong.MaxValue;
         public static ulong PlaybackPitcherClientId  { get; private set; } = ulong.MaxValue;
 
@@ -64,7 +65,8 @@ namespace PuckBaseball
 
         private const float LAUNCH_DIST_XZ  = 0.3f;
         private static readonly Vector3 MoundXZ = new Vector3(-13.576f, 0f, 13.581f);
-        private static readonly Vector3 MoundBallPosition = new Vector3(-13.576f, 0.500f, 13.581f);
+        // Where a ball rests on the mound. A little lower, and the ground kicks it up as it is pitched.
+        private static readonly Vector3 MoundBallPosition = new Vector3(-13.576f, 0.612f, 13.581f);
         private const float LAUNCH_VELOCITY_WINDOW = 0.25f;
         private const float MIN_LAUNCH_ASSIST_SPEED = 5f;
 
@@ -276,6 +278,7 @@ namespace PuckBaseball
             nextSeqIndex = (nextSeqIndex + 1) % sequences.Count;
 
             StopPlayback();
+            PitchingServer.LetGo();
 
             // Snap kinematic for the immediate teleport, then freeze with constraints so
             // the live puck scripts do not write velocity onto a kinematic body during windup.

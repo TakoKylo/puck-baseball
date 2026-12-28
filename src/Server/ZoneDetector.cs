@@ -62,7 +62,7 @@ namespace PuckBaseball
                 // Bounced over the fence. Anything else just comes back off the wall.
                 if (Zone == ZoneType.HomeRun && pos.y > FENCE_HEIGHT && BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam)
                 {
-                    GameChat.Send("[GROUND RULE DOUBLE] The ball bounced over the fence. Everyone gets two bases.");
+                    GameChat.Send("[GROUND RULE DOUBLE] The ball bounced over the fence. Everyone gets two bases.", GameChat.Gold);
                     BaseRunnerTracker.AwardBases(2, "ground rule double");
                 }
                 return;

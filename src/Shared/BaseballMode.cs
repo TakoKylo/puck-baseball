@@ -53,6 +53,7 @@ namespace PuckBaseball
             new Part("SwingDetector", SwingDetector.Initialize, SwingDetector.Shutdown),
             new Part("BaseRunnerTracker", BaseRunnerTracker.Initialize, BaseRunnerTracker.Shutdown),
             new Part("PitchRecorder", PitchRecorder.Initialize, PitchRecorder.Shutdown),
+            new Part("PitchingServer", PitchingServer.Initialize, PitchingServer.Shutdown),
             new Part("BotAIManager", BotAIManager.Initialize, BotAIManager.Shutdown),
             new Part("BaseballDiagnostics", BaseballDiagnostics.Initialize, BaseballDiagnostics.Shutdown),
             new Part("DiveServer", DiveServer.Initialize, DiveServer.Shutdown),
@@ -63,6 +64,10 @@ namespace PuckBaseball
             // Client-only UI (excluded from Server deploy)
             new Part("ResultSplashUI", ResultSplashUI.Initialize, ResultSplashUI.Shutdown),
             new Part("ScoreCountUI", ScoreCountUI.Initialize, ScoreCountUI.Shutdown),
+            new Part("BallView", BallView.Initialize, BallView.Shutdown),
+            new Part("BatView", BatView.Initialize, BatView.Shutdown),
+            new Part("PitchView", PitchView.Initialize, PitchView.Shutdown),
+            new Part("PitchInput", PitchInput.Initialize, PitchInput.Shutdown),
             new Part("PositionSelectUI", PositionSelectUI.Initialize, PositionSelectUI.Shutdown),
             new Part("PitchClockUI", PitchClockUI.Initialize, PitchClockUI.Shutdown),
             new Part("DiveInput", DiveInput.Initialize, DiveInput.Shutdown),
