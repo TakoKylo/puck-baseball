@@ -5,12 +5,17 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // Server-side foul ball detector.
-    // After contact is made (AtBatManager.OnHit), monitors the ball until it lands.
-    // Cross-product test against the 1B and 3B foul lines determines fair vs foul.
+    // Follows a batted ball (AtBatManager.OnHit) until it comes down, and calls it fair or foul there.
+    // The chalk belongs to the field: a ball that touches it is fair. One that comes down before the
+    // bases is judged by where it rolls past them, or stops. A ball that somebody touches first is
+    // judged by where that was.
     public static class FoulDetector
     {
         // ── Field geometry ────────────────────────────────────────────────────
+        // The outer edges of the chalk run from (0, 0), the point of the plate: along z to first base,
+        // and along -x to third.
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0f, 0.253f);
+        private const float TO_THE_BASES = 26.5f;
 
         // ── Tuning ────────────────────────────────────────────────────────────
         private const float GROUND_THRESHOLD    = 0.8f;  // y ≤ this → treat as landed
@@ -18,6 +23,7 @@ namespace PuckBaseball
         private const float BUNT_SECONDS        = 1f;    // ... unless it hasn't by then
         private const float FAIR_TIMEOUT        = 10f;   // seconds in air → assume fair (HR arc)
         private const float FOUL_RESOLVE_DELAY  = 2f;    // seconds after foul lands → respawn
+        private const float TOUCHED_ANGLE       = 5f;    // degrees off its way; the ground doesn't turn a ball
 
         // ── State ─────────────────────────────────────────────────────────────
         public static bool BallInPlay { get; private set; } = false;
@@ -25,13 +31,20 @@ namespace PuckBaseball
         // A foul has landed and the ball is not back yet
         public static bool FoulDead => foulResolveWaiting;
 
+        // Still in the air, but it will come down foul unless a fielder gets to it.
+        public static bool GoingFoul => BallInPlay && goingFoul;
+
         private static string currentBatter      = "";
+        private static bool   goingFoul          = false;
+        private static Vector3 way;                        // along the ground, as it left the bat
+        private static bool   touchedFoul        = false;
         private static float  timer              = 0f;
         private static bool   foulResolveWaiting = false;
         private static float  foulResolveTimer   = 0f;
 
         // ── Public API ────────────────────────────────────────────────────────
 
+        // Called when the ball has left the bat.
         public static void StartBallInPlay(string playerName = "")
         {
             BallInPlay         = true;
@@ -39,7 +52,11 @@ namespace PuckBaseball
             timer              = 0f;
             foulResolveWaiting = false;
             foulResolveTimer   = 0f;
-            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: ball in play — watching for landing");
+            touchedFoul        = false;
+            var ball = BallManager.CurrentBall;
+            way = ball != null ? AlongGround(ball.Rigidbody.linearVelocity) : Vector3.zero;
+            goingFoul = ball != null && ComesDownFoul(ball.Rigidbody.position, ball.Rigidbody.linearVelocity, ball.Rigidbody.linearDamping);
+            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: ball in play — watching for landing{(goingFoul ? ", going foul" : "")}");
         }
 
         // Called by BallManager.Update() every frame (server only).
@@ -54,7 +71,6 @@ namespace PuckBaseball
                 if (foulResolveTimer <= 0f)
                 {
                     foulResolveWaiting = false;
-                    BatterManager.LockBatterInBox(); // snap batter back after delay
                     BallManager.Server_RespawnBall();
                 }
                 return;
@@ -71,10 +87,6 @@ namespace PuckBaseball
                 return;
             }
 
-            Vector3 pos  = ball.transform.position;
-            float   dist = Vector3.Distance(new Vector3(pos.x, 0f, pos.z),
-                                            new Vector3(HomePlate.x, 0f, HomePlate.z));
-
             if (timer >= FAIR_TIMEOUT)
             {
                 Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: timeout → fair");
@@ -82,11 +94,21 @@ namespace PuckBaseball
                 return;
             }
 
-            // Wait until ball has left home plate area and dropped near the ground
-            if (pos.y > GROUND_THRESHOLD || dist < MIN_TRAVEL_DIST && timer < BUNT_SECONDS) return;
+            Vector3 pos = ball.transform.position, velocity = ball.Rigidbody.linearVelocity;
+            if (!touchedFoul && Vector3.Angle(AlongGround(velocity), way) > TOUCHED_ANGLE)
+            {
+                touchedFoul = IsFoulTerritory(pos);
+                Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: touched at {pos} → {(touchedFoul ? "foul unless it is caught" : "FAIR")}");
+                if (!touchedFoul)
+                {
+                    Resolve(fair: true);
+                    return;
+                }
+            }
+            if (!HasLanded(pos, timer)) return;
 
-            bool isFoul = IsFoulTerritory(pos);
-            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: landed at {pos} dist={dist:F1} → {(isFoul ? "FOUL" : "FAIR")}");
+            bool isFoul = touchedFoul || IsFoulTerritory(WhereItCounts(pos, velocity, ball.Rigidbody.linearDamping));
+            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: landed at {pos} dist={FromHome(pos):F1} → {(isFoul ? "FOUL" : "FAIR")}");
             Resolve(fair: !isFoul);
         }
 
@@ -115,12 +137,52 @@ namespace PuckBaseball
             BallAirCatchWatcher.ClearBattedBall();
         }
 
-        public static bool IsFoulTerritory(Vector3 worldPos)
-        {
-            return worldPos.x >= HomePlate.x || worldPos.z <= HomePlate.z;
-        }
+        // For the middle of the ball
+        public static bool IsFoulTerritory(Vector3 ball) => ball.x > BallBody.Radius || ball.z < -BallBody.Radius;
 
         // ── Internal ──────────────────────────────────────────────────────────
+
+        private static float FromHome(Vector3 at) => new Vector2(at.x - HomePlate.x, at.z - HomePlate.z).magnitude;
+
+        private static Vector3 AlongGround(Vector3 velocity) => new Vector3(velocity.x, 0f, velocity.z);
+
+        // Down on the ground, and away from the plate unless it stays there
+        private static bool HasLanded(Vector3 at, float seconds) =>
+            at.y <= GROUND_THRESHOLD && (FromHome(at) >= MIN_TRAVEL_DIST || seconds >= BUNT_SECONDS);
+
+        // For a ball that is almost down: where it touches the ground, or further on if that is before the
+        // bases. On the ground it only slows down, and keeps its direction.
+        private static Vector3 WhereItCounts(Vector3 at, Vector3 velocity, float damping)
+        {
+            Vector3 along = AlongGround(velocity);
+            if (velocity.y < 0f)
+            {
+                float height = Mathf.Max(0f, at.y - BallBody.Radius), pull = -Physics.gravity.y;
+                at += along * ((velocity.y + Mathf.Sqrt(velocity.y * velocity.y + 2f * pull * height)) / pull);
+            }
+            float go = 1f / Mathf.Max(damping, 0.01f); // seconds at this speed until it stops
+            if (along.z > 0f) go = Mathf.Min(go, Mathf.Max(0f, TO_THE_BASES - at.z) / along.z);
+            if (along.x < 0f) go = Mathf.Min(go, Mathf.Max(0f, TO_THE_BASES + at.x) / -along.x);
+            return at + along * go;
+        }
+
+        // Step by step, as the physics engine does it: the pull, the damping, the move.
+        private static bool ComesDownFoul(Vector3 at, Vector3 velocity, float damping)
+        {
+            float step = Time.fixedDeltaTime;
+            for (float seconds = 0f; seconds < FAIR_TIMEOUT; seconds += step)
+            {
+                velocity = (velocity + Physics.gravity * step) * (1f - damping * step);
+                at += velocity * step;
+                if (at.y < BallBody.Radius)
+                {
+                    at.y = BallBody.Radius;
+                    velocity.y = 0f;
+                }
+                if (HasLanded(at, seconds)) return IsFoulTerritory(WhereItCounts(at, velocity, damping));
+            }
+            return false;
+        }
 
         private static void Resolve(bool fair)
         {

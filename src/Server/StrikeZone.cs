@@ -17,13 +17,16 @@ namespace PuckBaseball
         private const float BOUNCED_HEIGHT = BallBody.Radius + 0.05f;
 
         // A ball that has stopped, or bounced back off something, isn't coming any more.
-        private const float SLOWEST = 1f;           // m/s towards the plate
+        private const float SLOWEST = 5f;           // m/s towards the plate; the slowest pitch still has 12 there
         private const float STOPPED_SECONDS = 0.15f;
-        private const float PITCH_TIMEOUT = 4f;
+        private const float PITCH_TIMEOUT = 3f;
+        // Behind the batter nobody can hit the ball any more, but they can still swing at it: too late.
+        private const float LATE_SWING = 0.2f;      // seconds
 
         private static bool  pitchActive;
         private static float pitchTimer;
         private static float stoppedTimer;
+        private static float pastTimer;             // since the ball went past the batter
         private static bool  bounced;
         private static bool  crossedPlate;
         private static bool  inZone;
@@ -88,7 +91,9 @@ namespace PuckBaseball
             var ball = BallManager.CurrentBall;
             if (ball == null || ball.Rigidbody == null)
             {
-                Resolve();
+                // Taken away in the middle of the pitch, so there is nothing to call. BallManager brings a new one.
+                Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: the ball is gone, no call");
+                Reset();
                 return;
             }
 
@@ -105,7 +110,9 @@ namespace PuckBaseball
 
             // A late swing can still get a ball that is past the middle of the zone.
             if (BattingServer.MeetBall(world, dt)) return;
-            if (BattingServer.IsPastBatter || stoppedTimer >= STOPPED_SECONDS || pitchTimer >= PITCH_TIMEOUT) Resolve();
+            if (BattingServer.IsPastBatter) pastTimer += dt;
+            bool over = pastTimer > 0f ? swung || pastTimer >= LATE_SWING : stoppedTimer >= STOPPED_SECONDS;
+            if (over || pitchTimer >= PITCH_TIMEOUT) Resolve();
         }
 
         // at: from the middle of the zone. The clients show it too.
@@ -145,6 +152,7 @@ namespace PuckBaseball
             pitchActive = false;
             pitchTimer = 0f;
             stoppedTimer = 0f;
+            pastTimer = 0f;
             bounced = false;
             crossedPlate = false;
             inZone = false;

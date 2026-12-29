@@ -185,7 +185,7 @@ namespace PuckBaseball
         private static bool IsFielding(Player player, BaseballPosition position) =>
             player.Team == InningManager.FieldingTeam && PositionManager.GetPositionForPlayer(player) == position;
 
-        private static bool ZoneMatters(Player me) => stage != PitchStage.None && me != null
+        private static bool ZoneMatters(Player me) => (stage == PitchStage.Ready || stage == PitchStage.Flying) && me != null
             && (AtBatManager.BatterId == me.OwnerClientId || IsFielding(me, BaseballPosition.Pitcher) || IsFielding(me, BaseballPosition.Catcher));
 
         private void ShowZone(Player me)

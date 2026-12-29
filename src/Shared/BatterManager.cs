@@ -157,21 +157,9 @@ namespace PuckBaseball
             {
                 reader.ReadValueSafe(out ulong clientId);
                 reader.ReadByte(out byte tossedByte);
-                reader.ReadValueSafe(out float px);
-                reader.ReadValueSafe(out float py);
-                reader.ReadValueSafe(out float pz);
-                reader.ReadValueSafe(out float rx);
-                reader.ReadValueSafe(out float ry);
-                reader.ReadValueSafe(out float rz);
-                reader.ReadValueSafe(out float rw);
-                reader.ReadByte(out byte teamByte);
-
-                ApplyClientStickTossState(
-                    clientId,
-                    tossedByte != 0,
-                    new Vector3(px, py, pz),
-                    new Quaternion(rx, ry, rz, rw),
-                    (PlayerTeam)teamByte);
+                // The rest is only for older versions. They moved the stick there themselves, which the
+                // server does anyway, and so the bat jumped in the batter's hands.
+                ApplyClientStickTossState(clientId, tossedByte != 0);
             }
             catch (System.Exception ex)
             {
@@ -599,9 +587,10 @@ namespace PuckBaseball
 
             var battingTeam = InningManager.BattingTeam;
             var lineup      = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
+            ulong? nextId   = FindNextEligibleBatter(battingTeam, lineup);
 
-            // Retire current batter to bench on strikeout
-            if (retireCurrentBatter && CurrentBatterClientId.HasValue)
+            // Retire current batter to bench on strikeout. Someone who bats alone is next again, and stays.
+            if (retireCurrentBatter && CurrentBatterClientId.HasValue && CurrentBatterClientId != nextId)
             {
                 var retired = PuckPlayers.ByClientId(CurrentBatterClientId.Value);
                 if (retired != null)
@@ -618,7 +607,6 @@ namespace PuckBaseball
                 }
             }
 
-            ulong? nextId = FindNextEligibleBatter(battingTeam, lineup);
             if (!nextId.HasValue)
             {
                 // No one left to bat (everyone real is on base, no bots queued). Clear
@@ -715,6 +703,7 @@ namespace PuckBaseball
             Quaternion rot = Batting.Facing(player.Handedness);
             BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username} target={pos}");
             ServerHooks.ApplyRoleForHalf(player);
+            if (IsReadyInBox(player)) return;
             sticklessRunners.Remove(player.OwnerClientId);
             tossedStickStates.Remove(player.OwnerClientId);
             EnsureStickSpawned(player);
@@ -739,8 +728,16 @@ namespace PuckBaseball
             }
         }
 
-        // Puts the batter back into the box, where BattingServer keeps them until they hit the ball:
-        // after a foul, a strike or a ball, and before each pitch.
+        // In the box with the bat in hand, where BattingServer keeps them. There is nothing to put right, and
+        // everything that puts a player in place would only stop the bat in the middle of a move.
+        private static bool IsReadyInBox(Player player) =>
+            player.PlayerBody != null
+            && player.Stick != null && player.Stick.NetworkObject != null && player.Stick.NetworkObject.IsSpawned
+            && !sticklessRunners.Contains(player.OwnerClientId)
+            && Vector3.Distance(player.PlayerBody.transform.position, SpawnPointManager.GetBatterSpawnForPlayer(player)) <= ALREADY_AT_TARGET_TOLERANCE;
+
+        // Puts a batter who isn't there back into the box, where BattingServer keeps them until they hit
+        // the ball.
         public static void LockBatterInBox()
         {
             if (!CurrentBatterClientId.HasValue) return;
@@ -750,7 +747,7 @@ namespace PuckBaseball
             if (ServerHooks.IsLiveRunner(id)) return;
 
             var batter = PuckPlayers.ByClientId(id);
-            if (batter?.PlayerBody == null) return;
+            if (batter?.PlayerBody == null || IsReadyInBox(batter)) return;
             Vector3 spawn = SpawnPointManager.GetBatterSpawnForPlayer(batter);
             Quaternion rot = Batting.Facing(batter.Handedness);
             EnsureStickSpawned(batter);
@@ -870,7 +867,7 @@ namespace PuckBaseball
             if (nm == null || messaging == null) return;
 
             if (nm.IsClient)
-                ApplyClientStickTossState(clientId, tossed, propPosition, propRotation, team);
+                ApplyClientStickTossState(clientId, tossed);
 
             foreach (ulong targetId in nm.ConnectedClientsIds)
             {
@@ -889,12 +886,7 @@ namespace PuckBaseball
             }
         }
 
-        private static void ApplyClientStickTossState(
-            ulong clientId,
-            bool tossed,
-            Vector3 propPosition,
-            Quaternion propRotation,
-            PlayerTeam team)
+        private static void ApplyClientStickTossState(ulong clientId, bool tossed)
         {
             var player = PuckPlayers.ByClientId(clientId);
             Stick stick = player?.Stick;
@@ -929,28 +921,6 @@ namespace PuckBaseball
                 {
                     SetEnabled(stick.GetComponentsInChildren<Collider>(true), true);
                     SetEnabled(stick.GetComponentsInChildren<Renderer>(true), true);
-                }
-
-                if (stick.Rigidbody != null)
-                {
-                    bool hasExplicitPosition = propPosition != Vector3.zero;
-                    Vector3 stickPos = hasExplicitPosition
-                        ? propPosition
-                        : player.StickPositioner != null
-                        ? player.StickPositioner.RaycastOriginPosition
-                        : (player.PlayerBody != null ? player.PlayerBody.transform.position : stick.transform.position);
-                    Quaternion stickRot = hasExplicitPosition
-                        ? propRotation
-                        : stick.transform.rotation;
-
-                    stick.Rigidbody.isKinematic = false;
-                    stick.Rigidbody.constraints = RigidbodyConstraints.None;
-                    stick.Rigidbody.linearVelocity = Vector3.zero;
-                    stick.Rigidbody.angularVelocity = Vector3.zero;
-                    stick.transform.position = stickPos;
-                    stick.transform.rotation = stickRot;
-                    stick.Rigidbody.position = stickPos;
-                    stick.Rigidbody.rotation = stickRot;
                 }
             }
         }

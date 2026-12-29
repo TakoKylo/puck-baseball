@@ -54,7 +54,8 @@ namespace PuckBaseball
             bool mine = batter != null && batter == me && IsInBox(me);
             if (batting != null && (!mine || batting != me)) StepOut();
             if (mine) Bat(me);
-            ShowCircle(me, batter);
+            // The catcher may go in for a foul ball, or to tag a runner.
+            ShowCircle(me, PitchView.Stage == PitchStage.Played ? null : batter);
         }
 
         private static bool IsInBox(Player player) => player.PlayerBody != null && player.PlayerInput != null && player.Stick != null

@@ -103,9 +103,10 @@ namespace PuckBaseball
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("hit");
             BatterManager.BeginStickTossWatch();
-            BaseRunnerTracker.OnContact(BatterManager.CurrentBatterClientId ?? ulong.MaxValue);
             BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
             FoulDetector.StartBallInPlay(playerName);
+            // There is nowhere to run on a foul: the batter stays in the box, ready for the next pitch.
+            BaseRunnerTracker.OnContact(FoulDetector.GoingFoul ? NoBatter : BatterManager.CurrentBatterClientId ?? NoBatter);
         }
 
         // With runners on base this is called at the catch, because the ball stays live and they may
@@ -178,8 +179,8 @@ namespace PuckBaseball
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Foul);
             Broadcast();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
-            // Batter stays free to move until the foul delay expires — LockBatterInBox is
-            // called by FoulDetector when it finally triggers Server_RespawnBall.
+            // The next pitch has to wait until FoulDetector brings the ball back. A batter who ran on a ball
+            // that looked fair is put back into the box right away (BattingServer).
         }
 
         // ── Networking ───────────────────────────────────────────────────────

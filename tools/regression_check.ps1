@@ -240,6 +240,10 @@ Assert-Contains "FillBots requires real players" $debugCommands "FillBots\(ulong
 Assert-Contains "ClearBots scans active fake clients" $debugCommands "void ClearBots\(\)[\s\S]*PuckPlayers\.All[\s\S]*IsFakeClientId\(player\.OwnerClientId\)" "ClearBots should remove orphan fake players, not only list members"
 Assert-Contains "ClearBots clears fielder movement" $debugCommands "ClearAllFielderMovement\(\)" "bot cleanup should stop fielder AI"
 Assert-Contains "ClearBots clears runner movement" $debugCommands "ClearAllRunnerMovement\(\)" "bot cleanup should stop runner AI"
+Assert-Contains "Bots take no place on the server" $debugCommands "FreePlace\(fakeId\);[\s\S]*void FreePlace\([\s\S]*?ConnectedClientsList as List<NetworkClient>\)\?\.Remove\(client\)" "the game counts its clients for the server browser and when it turns people away"
+Assert-Contains "A bot's client goes with the bot" $debugCommands "RemoveBot\(player\);[\s\S]*?DisconnectClient\(id\);[\s\S]*void RemoveBot\([\s\S]*?BotManager\.Server_DespawnBot\(bot\);" "a client that stays is counted as a player long after baseball"
+Assert-Contains "No bot comes after the bots are cleared" $debugCommands "void ClearBots\(\)\s*\{[^}]*StopAllCoroutines\(\);\s*botFillInProgress = false;" "one that was still on its way would be left in the next game mode"
+Assert-Contains "A position people leave gets its bot back" $debugCommands "void Update\(\)[\s\S]*?BaseballState\.PrePitch && Managers\.Game\?\.Phase == GamePhase\.Play\) FillGaps\(\);" "without a pitcher the next pitch never comes"
 
 Write-Host "`nIn-game diagnostics hooks" -ForegroundColor Cyan
 Assert-FileExists "BaseballDiagnostics file exists" "src\Server\BaseballDiagnostics.cs"
@@ -348,7 +352,22 @@ Assert-Contains "The hands go along with small steps" $battingServer "body\.SetP
 Assert-Contains "On an older server the batter keeps their view" $battingView "IsInBox\([\s\S]*Quaternion\.Angle\([^\r\n]*Batting\.Facing\(" "servers get a Workshop update later than players do"
 Assert-Contains "The wheel moves the bat, and is given back" $battingView "Turn\(input, choke\)[\s\S]*void StepOut\(\)[\s\S]*Turn\(player\.PlayerInput, blade\)" "after the at-bat the wheel turns the blade again"
 Assert-Contains "Nobody on the bench has a stick" $benched "TakeStick\(" "people in the dugout played hockey"
+Assert-Contains "Only the pitcher stands in the pitch's way" $battingServer "pitcher = [^;]*GetFieldingTeamPitcher\(\);[\s\S]*OwnerClientId == pitcher\) continue;\s*PushBack\(" "the batter has to see the ball come"
+Assert-Contains "One swing for each pitch" $battingServer "if \(spent \|\| gone \|\| !Batting\.Meet\(" "a second try at the same ball made double hits"
+Assert-Contains "On a foul the batter stays in the box" $atBat "OnContact\(FoulDetector\.GoingFoul \? NoBatter" "every foul took the batter's place and bat away"
+Assert-Contains "A batter who stands ready is left alone" $batterManager "void TeleportToBatterBox\([\s\S]*?if \(IsReadyInBox\(player\)\) return;[\s\S]*void LockBatterInBox\(\)[\s\S]*?IsReadyInBox\(batter\)\) return;" "putting them in place again resets their bat"
 Assert-Contains "Runners wait for the pitch" $baseRunner "CurrentState != BaseballState\.PrePitch\) return;[\s\S]*BattingServer\.PushBack\(rb, -way\.normalized, way\.magnitude - LEAD_STOPS\)" "a steal starts with the pitch, whether it is a ball or a strike"
+$runnerGuard = Read-RepoText "src\Server\RunnerGuard.cs"
+Assert-Contains "Mode starts and stops the runners' guard" $baseballMode "RunnerGuard\.Initialize, RunnerGuard\.Shutdown\)" "hockey players should bump into each other again"
+Assert-Contains "Nobody blocks the batter or a runner" $runnerGuard "IsHeld\(id\) \|\| BaseRunnerTracker\.IsLiveRunner\(id\) \|\| BaseRunnerTracker\.IsAirborneBatter\(id\)" "people could stop a runner by standing in the way"
+Assert-Contains "The guard knows both ways the game pushes players" $runnerGuard "excludeLayers = playersAndBall;[\s\S]*SetSoftCollisionIgnored\(" "SoftCollider uses rays, which know nothing of the excluded layers"
+
+Write-Host "`nCalls" -ForegroundColor Cyan
+$foulDetector = Read-RepoText "src\Server\FoulDetector.cs"
+Assert-Contains "The chalk is fair" $foulDetector "ball\.x > BallBody\.Radius \|\| ball\.z < -BallBody\.Radius" "a ball that touches the line is in"
+Assert-Contains "A rolling ball is judged at the bases" $foulDetector "IsFoulTerritory\(WhereItCounts\(pos, velocity," "where it first touches the ground doesn't decide for a ground ball"
+Assert-Contains "Every pitch gets its call" $strikeZone "if \(over \|\| pitchTimer >= PITCH_TIMEOUT\) Resolve\(\);" "a pitch without a call never ended"
+Assert-Contains "No pitch while the sides change" $ballManager "bool IsBallLive =>[\s\S]*?Phase == GamePhase\.Play;" "a pitch before the batter is there can't be called"
 
 Write-Host "`nResult splash UI" -ForegroundColor Cyan
 Assert-FileExists "Result splash bundle exists" "assets\puckbaseball_ui.bundle"

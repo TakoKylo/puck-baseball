@@ -176,7 +176,7 @@ namespace PuckBaseball
 
         private static void CheckManualPitchFired()
         {
-            if (currentBall?.Rigidbody == null) return;
+            if (!IsBallLive || currentBall.Rigidbody == null) return;
             if (StrikeZone.IsPitchActive) return;
             if (GameStateManager.CurrentState != BaseballState.PrePitch) return;
 
@@ -266,12 +266,13 @@ namespace PuckBaseball
             && DistanceFromMound() <= MOUND_RADIUS
             && (currentBall.Rigidbody.isKinematic || currentBall.Rigidbody.linearVelocity.magnitude < 3f);
 
-        // Runners can advance and be put out. Not between plays, and not after a foul.
+        // The pitcher can throw, and runners can advance and be put out. Not while the teams change sides,
+        // not between plays, and not after a foul.
         public static bool IsBallLive =>
             currentBall != null
             && !FoulDetector.FoulDead
             && GameStateManager.CurrentState != BaseballState.PlayDead
-            && !IsWarmupPhase();
+            && Managers.Game?.Phase == GamePhase.Play;
 
         private void CheckBallInPlay()
         {

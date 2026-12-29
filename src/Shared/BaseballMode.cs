@@ -55,6 +55,7 @@ namespace PuckBaseball
             new Part("PitchRecorder", PitchRecorder.Initialize, PitchRecorder.Shutdown),
             new Part("PitchingServer", PitchingServer.Initialize, PitchingServer.Shutdown),
             new Part("BattingServer", BattingServer.Initialize, BattingServer.Shutdown),
+            new Part("RunnerGuard", RunnerGuard.Initialize, RunnerGuard.Shutdown),
             new Part("BotAIManager", BotAIManager.Initialize, BotAIManager.Shutdown),
             new Part("BaseballDiagnostics", BaseballDiagnostics.Initialize, BaseballDiagnostics.Shutdown),
             new Part("DebugCommandHandler", DebugCommandHandler.Initialize, DebugCommandHandler.Shutdown),

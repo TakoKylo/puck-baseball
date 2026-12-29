@@ -138,6 +138,22 @@ namespace PuckBaseball
         private static void OnBaseballStateChanged(BaseballState prev, BaseballState next)
         {
             if (next != BaseballState.PrePitch) return;
+            nextLook = 0f;
+            FillGaps();
+        }
+
+        // People leave between two pitches too, and without a pitcher the next one never comes.
+        private void Update()
+        {
+            if (Time.time < nextLook) return;
+            nextLook = Time.time + 1f;
+            if (GameStateManager.CurrentState == BaseballState.PrePitch && Managers.Game?.Phase == GamePhase.Play) FillGaps();
+        }
+
+        private static float nextLook;
+
+        private static void FillGaps()
+        {
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (botFillInProgress) return;
             if (CountRealPlayers() == 0) return;
@@ -217,7 +233,11 @@ namespace PuckBaseball
             switch (cmd)
             {
                 case "fill_bots":    instance?.StartCoroutine(FillBots(senderClientId)); break;
-                case "clear_bots":   ClearBots(); SendResponse(senderClientId, true, "Bots cleared"); break;
+                case "clear_bots":
+                    ClearBots();
+                    nextLook = float.MaxValue; // Until the next pitch. They would be back in a second.
+                    SendResponse(senderClientId, true, "Bots cleared");
+                    break;
                 case "start_warmup": StartWarmup(senderClientId); break;
                 case "start_match":  StartMatch(senderClientId); break;
                 case "next_inning":  NextInning(senderClientId); break;
@@ -401,6 +421,7 @@ namespace PuckBaseball
                             IsBot: true,
                             Spawned: spawnedPlayer => player = spawnedPlayer));
                         if (player == null) throw new InvalidOperationException("the game did not spawn the player");
+                        FreePlace(fakeId);
 
                         PositionManager.ForceSetPosition(fakeId, team, pos);
                         PositionManager.TransitionPlayerToPlay(player, team, pos);
@@ -456,37 +477,54 @@ namespace PuckBaseball
 
         private static void ClearBots()
         {
-            clearingBots = true;
-            BotAIManager.ClearAllFielderMovement();
-            BotAIManager.ClearAllRunnerMovement();
+            // Bots that are still on their way would come after all.
+            if (instance != null) instance.StopAllCoroutines();
+            botFillInProgress = false;
 
-            var playersToClear = new HashSet<Player>(fakePlayers.Where(p => p != null));
+            NetworkManager net = NetworkManager.Singleton;
+            if (net == null || !net.IsServer) return;
+
+            clearingBots = true;
             try
             {
+                BotAIManager.ClearAllFielderMovement();
+                BotAIManager.ClearAllRunnerMovement();
                 foreach (var player in PuckPlayers.All)
-                {
-                    if (IsFakeClientId(player.OwnerClientId))
-                        playersToClear.Add(player);
-                }
+                    if (IsFakeClientId(player.OwnerClientId)) RemoveBot(player);
+                // Nobody is behind these any more.
+                foreach (ulong id in net.ConnectedClients.Keys.Where(IsFakeClientId).ToList()) net.DisconnectClient(id);
             }
-            catch { }
-
-            foreach (var player in playersToClear)
+            finally
             {
-                try
-                {
-                    if (player.PlayerPosition != null)
-                        player.PlayerPosition.Server_Unclaim();
-                    PositionManager.ClearPlayerClaimAcrossTeams(player.OwnerClientId);
-                    player.Server_DespawnCharacter();
-                    player.NetworkObject.Despawn(true);
-                }
-                catch { }
+                clearingBots = false;
             }
-            clearingBots = false;
             fakePlayers.Clear();
             botIndex = 0;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
+        }
+
+        // The netcode makes up a client for every bot. The game counts its list of clients for the server browser,
+        // and turns people away when it is full. So a bot is taken off that list as soon as it is there, and
+        // its client goes when it goes.
+        private static void FreePlace(ulong botId)
+        {
+            NetworkManager net = NetworkManager.Singleton;
+            if (net.ConnectedClients.TryGetValue(botId, out NetworkClient client))
+                (net.ConnectedClientsList as List<NetworkClient>)?.Remove(client);
+        }
+
+        private static void RemoveBot(Player bot)
+        {
+            ulong id = bot.OwnerClientId;
+            try
+            {
+                PositionManager.ClearPlayerClaimAcrossTeams(id);
+                BotManager.Server_DespawnBot(bot);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[{Plugin.MOD_NAME}] DebugCommandHandler: bot {id} could not be removed: {ex}");
+            }
         }
 
         // Despawn a single bot by client id. Returns true if a live bot was
@@ -494,8 +532,8 @@ namespace PuckBaseball
         // case the stale claim is still scrubbed, so callers can safely
         // re-claim the position). Called by PositionManager when a real
         // player claims a position currently held by a bot — bots yield to
-        // real players. The roster gap is not auto-filled; next FaceOff
-        // auto-fill (or manual /fill_bots) will top off if desired.
+        // real players. When that player leaves it again, FillGaps puts a
+        // new bot there.
         public static bool EvictBot(ulong fakeClientId)
         {
             if (!IsFakeClientId(fakeClientId)) return false;
@@ -519,19 +557,7 @@ namespace PuckBaseball
             }
             if (target == null) return false;
 
-            try
-            {
-                if (target.PlayerPosition != null)
-                    target.PlayerPosition.Server_Unclaim();
-                target.Server_DespawnCharacter();
-                if (target.NetworkObject != null && target.NetworkObject.IsSpawned)
-                    target.NetworkObject.Despawn(true);
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"[{Plugin.MOD_NAME}] DebugCommandHandler: EvictBot {fakeClientId} error: {ex.Message}");
-            }
-
+            RemoveBot(target);
             fakePlayers.Remove(target);
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: evicted bot id:{fakeClientId} (yielded to real player)");
             return true;

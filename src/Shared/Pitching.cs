@@ -92,7 +92,9 @@ namespace PuckBaseball
     // The throw button. Dropped: a menu opened or the like, so it isn't a throw.
     public enum Grip : byte { Released, Held, Dropped }
 
-    public enum PitchStage : byte { None, Ready, Flying }
+    // Played: the pitch is over, but the batter is still in the box, because the ball goes foul or a runner is
+    // stealing. Versions that don't know it only have to see that it isn't None.
+    public enum PitchStage : byte { None, Ready, Flying, Played }
 
     // Message names, and the first byte of View. Older versions of the mod ignore both messages.
     public static class PitchProtocol

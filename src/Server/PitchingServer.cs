@@ -143,7 +143,8 @@ namespace PuckBaseball
         {
             if (BallManager.IsWarmupPhase() || InningManager.GameOver) return PitchStage.None;
             if (StrikeZone.IsPitchActive) return PitchStage.Flying;
-            return GameStateManager.CurrentState == BaseballState.PrePitch ? PitchStage.Ready : PitchStage.None;
+            if (GameStateManager.CurrentState == BaseballState.PrePitch) return PitchStage.Ready;
+            return BattingServer.IsBatterIn ? PitchStage.Played : PitchStage.None;
         }
 
         private static void SendState(ulong client)

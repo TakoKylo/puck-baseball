@@ -34,13 +34,17 @@ Hold the bat back, and swing it just before the ball gets to the plate. Early pu
 - The movement keys take small steps in the box.
 - A bat that is only held out is a bunt.
 
-A swing and a miss is a strike. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first. What happens after the ball is past the batter doesn't count.
+You have one swing for each pitch. A miss is a strike, also if you swing just after the ball. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first.
 
-Until the ball is hit nobody can get into the circle around the batter, and a pitch flies through everyone in its way.
+The white lines are fair. A ball in the air counts where it lands, one on the ground where it passes first or third base, stops, or is touched by a fielder. After a foul you are still in the box, as after a strike or a ball.
+
+Until the ball is hit nobody can get into the circle around the batter, and only the pitcher can stand between the mound and the plate. A pitch flies through everyone in its way.
 
 ### Running
 
 Run for first base when the ball lands fair. On a base, take a few steps towards the next one. You can only run for it once the pitch is thrown, and then it doesn't matter whether that pitch is a ball or a strike.
+
+Nobody can block a runner. Fielders and the ball go right through you, so they have to get you out with the ball: at the base you must go to, or next to you while you are off base.
 
 ## Prerequisites
 
@@ -122,7 +126,7 @@ tools/
 - A throw too weak to be a pitch goes back to the mound
 - Stadium scoreboard with runs by inning, hits, the count and the batter
 - Private tips in the chat the first time you bat, pitch, field or reach a base
-- Single real-player support: bots fill the pitcher and the outfield on both teams
+- Single real-player support: bots fill the pitcher and the outfield on both teams. They take nobody's place on the server, and the server browser counts only people
 
 ### Bot Runners and Fielders
 
