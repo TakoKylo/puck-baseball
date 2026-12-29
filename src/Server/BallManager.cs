@@ -36,6 +36,9 @@ namespace PuckBaseball
         private const float MOUND_SPOT = 0.3f;       // this close to where it spawns, the ball counts as put back
         private const float FAILED_PITCH_SPEED = 3f; // out of reach and slower than this
         private const float FAILED_PITCH_SECONDS = 2f;
+        private const float SUNK = -0.3f;            // lower than anything on the field
+        private const float GROUND_SEEN_FROM = 2f;   // higher than the mound
+        private static int ground;                   // the layer everything in the stadium is on
         public static Vector3 MoundPosition => PitcherSpawn;
         private static readonly Vector3 PitchToPlateDir =
             new Vector3(HomePlate.x - PitcherSpawn.x, 0f, HomePlate.z - PitcherSpawn.z).normalized;
@@ -52,6 +55,7 @@ namespace PuckBaseball
             var go = new GameObject("BaseballBallManager");
             DontDestroyOnLoad(go);
             instance = go.AddComponent<BallManager>();
+            ground = LayerMask.GetMask("Ice");
 
             ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
             ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
@@ -124,12 +128,12 @@ namespace PuckBaseball
         private void Update()
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
+            RaiseSunkBall();
 
             if (!IsWarmupPhase())
             {
                 FoulDetector.Tick(Time.deltaTime);
                 ZoneDetector.Tick(Time.deltaTime);
-                UpdateLastIntentionalStickPlay();
                 if (PitchingServer.BallInHand)
                 {
                     failedPitchTimer = 0f;
@@ -161,19 +165,6 @@ namespace PuckBaseball
             return gm != null && gm.Phase == GamePhase.Warmup;
         }
 
-        private static void UpdateLastIntentionalStickPlay()
-        {
-            if (currentBall == null) return;
-            Vector3 ballPos = currentBall.transform.position;
-
-            foreach (var stick in SwingDetector.ActiveSticks)
-            {
-                if (stick == null || stick.Player == null) continue;
-                if (Vector3.Distance(stick.BladeHandlePosition, ballPos) <= LAST_TOUCH_RADIUS)
-                    TryRegisterStickPlay(stick, "near-puck");
-            }
-        }
-
         private static void CheckManualPitchFired()
         {
             if (!IsBallLive || currentBall.Rigidbody == null) return;
@@ -191,6 +182,15 @@ namespace PuckBaseball
             Vector3 horizontal = new Vector3(velocity.x, 0f, velocity.z);
             if (horizontal.sqrMagnitude < 0.01f) return;
             if (Vector3.Dot(horizontal.normalized, PitchToPlateDir) < MANUAL_PITCH_DIRECTION_DOT) return;
+
+            if (PitchingServer.SecondsToWait > 0f)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: the batter isn't ready for a pitch, ball back to the mound");
+                Server_ResetBallToMound();
+                ulong? pitcher = BotAIManager.GetFieldingTeamPitcher();
+                if (pitcher.HasValue) GameTips.TooSoon(pitcher.Value);
+                return;
+            }
 
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: manual pitch detected speed={speed:F1}");
             StrikeZone.OnPitchFired(speed);
@@ -211,7 +211,7 @@ namespace PuckBaseball
             }
 
             Server_GiveToFieldingTeam();
-            BaseRunnerTracker.BeginPlay("ball left the mound", steal: true);
+            BaseRunnerTracker.BeginPlay("ball left the mound", pickoff: true);
         }
 
         // A throw that was too weak to be a pitch ends up out of the pitcher's reach, so it goes back.
@@ -317,19 +317,35 @@ namespace PuckBaseball
             catch { }
         }
 
-        // ── Ball spawning ────────────────────────────────────────────────────
+        // The mound is higher than the field, and a ball that starts inside the ground falls through it.
+        public static Vector3 AboveGround(Vector3 spot)
+        {
+            if (Physics.Raycast(new Vector3(spot.x, GROUND_SEEN_FROM, spot.z), Vector3.down, out RaycastHit hit, 10f, ground))
+                spot.y = Mathf.Max(spot.y, hit.point.y + BallBody.Radius);
+            return spot;
+        }
 
-        // Force/tag outs only become eligible after the fielding team actively plays the puck.
+        // A stick can press the ball through the ground. The play goes on where it was.
+        private static void RaiseSunkBall()
+        {
+            if (currentBall == null || currentBall.transform.position.y > SUNK) return;
+            Vector3 sunk = currentBall.transform.position, up = AboveGround(sunk);
+            if (up.y <= sunk.y) return;
+            Debug.Log($"[{Plugin.MOD_NAME}] BallManager: ball under the ground at {sunk}, back up");
+            Rigidbody rb = currentBall.Rigidbody;
+            currentBall.transform.position = rb.position = up;
+            if (!rb.isKinematic) rb.linearVelocity = Vector3.zero;
+        }
+
+        // ── Who has touched the ball ─────────────────────────────────────────
+
+        // Nobody is out by a ball that no fielder has touched, and being near it is not a touch: a hit that
+        // rolls over first base must not get the batter out.
         public static ulong PuckLastTouchedByClientId { get; private set; } = ulong.MaxValue;
         public static PlayerTeam PuckLastTouchedByTeam { get; private set; } = PlayerTeam.None;
-        private const float LAST_TOUCH_RADIUS = 1.75f;
-        private const float INTENTIONAL_STICK_ANGULAR_SPEED = 5.5f;
-        private const float INTENTIONAL_BLADE_TARGET_SPEED = 6f;
-        private const float INTENTIONAL_STICK_ONLY_SPEED = 4f;
-
-        // The debug menu's pitch
-        public static float PitchSpeed  = 25f;
-        public static float PitchAimY   = 3.5f;
+        // A fielder sent it on its way with the stick. It didn't just bounce off them.
+        public static bool WasThrown { get; private set; }
+        private const float THROWING_SPEED = 4f; // m/s of the aim, without the skating
 
         public static void RegisterBatterHit()
         {
@@ -347,36 +363,26 @@ namespace PuckBaseball
 
             PlayerTeam team = player?.Team ?? InningManager.BattingTeam;
             string playerName = player?.Username ?? "batter";
-            SetPuckLastPlayedBy(batterId, team, playerName, "batter-hit", forceLog: true);
+            SetPuckLastPlayedBy(batterId, team, playerName, "batter-hit", thrown: false);
         }
 
-        public static bool TryRegisterStickPlay(Stick stick, string reason = "stick")
+        // The ball meets a player or their stick, or leaves the stick. The batting team may not play the ball,
+        // and the batter's hit is registered on its own.
+        public static void RegisterTouch(Player player, Stick stick)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return false;
-            if (stick?.Player == null || stick.Rigidbody == null) return false;
-            // The batting team may not play the ball. The batter's hit is registered on its own.
-            if (stick.Player.Team != InningManager.FieldingTeam) return false;
-            if (!IsIntentionalStickPlay(stick)) return false;
+            if (NetworkManager.Singleton?.IsServer != true || player == null) return;
+            if (player.Team != InningManager.FieldingTeam) return;
 
-            SetPuckLastPlayedBy(
-                stick.Player.OwnerClientId,
-                stick.Player.Team,
-                stick.Player.Username,
-                reason);
-            return true;
+            bool same = PuckLastTouchedByClientId == player.OwnerClientId && PuckLastTouchedByTeam == player.Team;
+            bool thrown = IsThrowing(stick) || same && WasThrown;
+            if (same && thrown == WasThrown) return;
+            SetPuckLastPlayedBy(player.OwnerClientId, player.Team, player.Username, thrown ? "throw" : "touch", thrown);
         }
 
-        public static void RegisterStickControl(Stick stick, string reason = "stick-control")
+        public static void RegisterStickControl(Stick stick, string reason, bool thrown = false)
         {
-            if (NetworkManager.Singleton?.IsServer != true) return;
-            if (stick?.Player == null) return;
-
-            SetPuckLastPlayedBy(
-                stick.Player.OwnerClientId,
-                stick.Player.Team,
-                stick.Player.Username,
-                reason,
-                forceLog: true);
+            if (NetworkManager.Singleton?.IsServer != true || stick?.Player == null) return;
+            SetPuckLastPlayedBy(stick.Player.OwnerClientId, stick.Player.Team, stick.Player.Username, reason, thrown);
         }
 
         // A ball that wasn't hit belongs to the defence, whoever touched it last.
@@ -384,39 +390,38 @@ namespace PuckBaseball
         {
             PuckLastTouchedByClientId = ulong.MaxValue;
             PuckLastTouchedByTeam = InningManager.FieldingTeam;
+            WasThrown = false;
         }
 
-        private static bool IsIntentionalStickPlay(Stick stick)
+        // By the player's aim and not by the stick itself, which a hard ball moves too
+        private static bool IsThrowing(Stick stick)
         {
-            float angularSpeed = stick.Rigidbody.angularVelocity.magnitude;
-            if (angularSpeed >= INTENTIONAL_STICK_ANGULAR_SPEED)
-                return true;
-
-            float targetSpeed = stick.StickPositioner != null
-                ? stick.StickPositioner.BladeTargetVelocity.magnitude
-                : 0f;
-            if (targetSpeed >= INTENTIONAL_BLADE_TARGET_SPEED)
-                return true;
-
-            float bladePointSpeed = stick.Rigidbody.GetPointVelocity(stick.BladeHandlePosition).magnitude;
-            float bodyPointSpeed = stick.PlayerBody?.Rigidbody != null
-                ? stick.PlayerBody.Rigidbody.GetPointVelocity(stick.BladeHandlePosition).magnitude
-                : 0f;
-            return Mathf.Max(0f, bladePointSpeed - bodyPointSpeed) >= INTENTIONAL_STICK_ONLY_SPEED;
+            Rigidbody body = stick?.PlayerBody?.Rigidbody;
+            if (body == null || stick.StickPositioner == null) return false;
+            return (stick.StickPositioner.BladeTargetVelocity - body.linearVelocity).magnitude >= THROWING_SPEED;
         }
 
-        private static void SetPuckLastPlayedBy(ulong clientId, PlayerTeam team, string playerName, string reason, bool forceLog = false)
+        private static void SetPuckLastPlayedBy(ulong clientId, PlayerTeam team, string playerName, string reason, bool thrown)
         {
             if (team == PlayerTeam.None) return;
-
-            bool changed = PuckLastTouchedByClientId != clientId || PuckLastTouchedByTeam != team;
             PuckLastTouchedByClientId = clientId;
             PuckLastTouchedByTeam = team;
-
-            if (reason == "near-puck") return;
-            if (!forceLog && !changed) return;
+            WasThrown = thrown;
             Debug.Log($"[{Plugin.MOD_NAME}] BallManager: puck last played by {playerName} ({team}) via {reason}");
         }
+
+        private static void ForgetTouches()
+        {
+            PuckLastTouchedByClientId = ulong.MaxValue;
+            PuckLastTouchedByTeam = PlayerTeam.None;
+            WasThrown = false;
+        }
+
+        // ── Ball spawning ────────────────────────────────────────────────────
+
+        // The debug menu's pitch
+        public static float PitchSpeed  = 25f;
+        public static float PitchAimY   = 3.5f;
 
         // The speed and direction to start with to be that far away after this time. The same formula
         // as the game's PuckTrajectory, solved for the velocity.
@@ -496,8 +501,7 @@ namespace PuckBaseball
             if (instance == null) return;
 
             FoulDetector.ClearBallInPlay();
-            PuckLastTouchedByClientId = ulong.MaxValue;
-            PuckLastTouchedByTeam = PlayerTeam.None;
+            ForgetTouches();
             BotAIManager.ClearAllFielderMovement();
             SpawnPointManager.ReturnFielders(afterPlay);
             if (!afterPlay && currentBall != null)
@@ -539,8 +543,7 @@ namespace PuckBaseball
                 passedBall = null;
                 BaseRunnerTracker.ReturnWanderers();
                 BallAirCatchWatcher.ClearBattedBall();
-                PuckLastTouchedByClientId = ulong.MaxValue;
-                PuckLastTouchedByTeam = PlayerTeam.None;
+                ForgetTouches();
 
                 currentBall = PuckPucks.Server_Spawn(PitcherSpawn, Quaternion.identity);
 
@@ -580,8 +583,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             PitchingServer.LetGo();
             BallAirCatchWatcher.ClearBattedBall();
-            PuckLastTouchedByClientId = ulong.MaxValue;
-            PuckLastTouchedByTeam = PlayerTeam.None;
+            ForgetTouches();
 
             if (currentBall != null)
             {

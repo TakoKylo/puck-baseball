@@ -17,22 +17,25 @@ namespace PuckBaseball
         private const float TURN_SPEED = 400f;      // degrees per second, for a left-hander off to first base
         private const float TURN_SECONDS = 0.25f;
         private const float PUSH = 8f, HARDEST_PUSH = 4f; // m/s for each metre behind an invisible wall, and at most
-        private const float LANE = 2f;              // metres to each side of the way from the mound to the plate
+        private const float LANE = 3.5f;            // metres to each side of the way from the mound to the plate
 
         private const float PITCHER_REACH = 3f;     // from the mound; nearer than that the pitcher can touch it
         private const float CATCHERS_BALL = -1.9f;  // metres behind the zone; from there on the pitch is the catcher's
         private const float CLEAR_SECONDS = 0.2f;   // for a hit to get away from the plate
 
-        // There is one swing for each pitch. It counts once the bat comes square, and is over when the bat
-        // has come round and stops, or is on its way back: nobody gets a second try at the same ball.
+        // There is one swing for each pitch. It counts once the bat has really come round: past square, after a
+        // good turn. One that is stopped before that is a checked swing, and counts for nothing. The swing is
+        // over when the bat stops, or is on its way back: nobody gets a second try at the same ball.
         private const float SWING_SPEED = 5f;       // rad/s
         private const float UNSEEN = 0.2f;          // seconds; nobody can have swung at a pitch that soon
-        private const float ROUND = 60f, BACK = 20f; // degrees
+        private const float THROUGH = 15f, TURNED = 45f; // degrees: past square, and in all
+        private const float ROUND = 60f, BACK = 20f, WOBBLE = 10f;
 
         private static BattingServer instance;
         private static int stickAndBall, everyone;
 
         private static Player held;                 // in the batter's box
+        private static ulong lastUp = AtBatManager.NoBatter;
         private static Vector2 step;                // how far from the middle of it
         // Where everyone stood when they last batted in this game
         private static readonly Dictionary<ulong, (PlayerHandedness hand, Vector2 step)> stood = new Dictionary<ulong, (PlayerHandedness, Vector2)>();
@@ -47,14 +50,18 @@ namespace PuckBaseball
         private static float choke;
         private static Batting.Bat before;
         private static bool hasBefore;
-        private static bool swung, spent;
-        private static float furthest;              // degrees; as far as the bat came round
+        private static bool round, swung, spent;
+        private static float from, furthest;        // degrees; where the bat started to come round, and how far it got
+        private static float speed;                 // rad/s
 
         public static bool IsBatterIn => held != null;
         public static bool IsHeld(ulong clientId) => held != null && held.OwnerClientId == clientId;
 
         // The pitch is behind the batter, and stays there even if it comes back off the catcher.
         public static bool IsPastBatter { get; private set; }
+
+        // The bat is on its way round, and it isn't sure yet whether it goes all the way.
+        public static bool IsSwinging => hasBefore && !swung && speed >= SWING_SPEED;
 
         public static void Initialize()
         {
@@ -76,6 +83,7 @@ namespace PuckBaseball
             turning = null;
             hitAt = -1f;
             IsPastBatter = false;
+            lastUp = AtBatManager.NoBatter;
             stood.Clear();
             Destroy(instance.gameObject);
             instance = null;
@@ -116,6 +124,8 @@ namespace PuckBaseball
             {
                 held = player;
                 hasBefore = false;
+                if (player.OwnerClientId != lastUp) PitchingServer.OnNewBatter();
+                lastUp = player.OwnerClientId;
                 step = stood.TryGetValue(player.OwnerClientId, out var last) && last.hand == player.Handedness ? last.step : Vector2.zero;
                 if (player.PlayerInput != null) choke = Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue);
             }
@@ -182,25 +192,31 @@ namespace PuckBaseball
 
         private static void MakeRoom(Player batter)
         {
-            Vector3 centre = Batting.RoomCentre(batter.Handedness);
+            Vector3 centre = Batting.RoomCentre;
+            Vector3 right = StrikeZoneShape.Rotation * Vector3.right, back = StrikeZoneShape.Rotation * Vector3.back;
             float laneEnds = StrikeZoneShape.ToLocal(BallManager.MoundPosition).z + LANE;
             ulong? pitcher = PitchRecorder.IsRecording ? PitchRecorder.RecordingPitcherClientId : BotAIManager.GetFieldingTeamPitcher();
             foreach (var player in PuckPlayers.All)
             {
-                // A runner who steals home has to get to the plate, and goes through the batter (RunnerGuard).
-                if (player == batter || player.PlayerBody == null || BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)) continue;
+                if (player == batter || player.PlayerBody == null) continue;
                 Rigidbody rb = player.PlayerBody.Rigidbody;
                 if (rb == null) continue;
                 Vector3 way = rb.position - centre;
                 way.y = 0f;
-                Vector3 outward = way.sqrMagnitude > 0.01f ? way.normalized : StrikeZoneShape.Rotation * Vector3.back;
-                PushBack(rb, outward, Batting.RoomRadius - way.magnitude);
+                Vector3 at = StrikeZoneShape.ToLocal(rb.position);
+                bool inside = way.magnitude < Batting.RoomRadius;
+                if (inside && at.z < 0f && PositionManager.GetPositionForPlayer(player) == BaseballPosition.Catcher)
+                {
+                    PushBack(rb, back, at.z + Batting.CatcherBehind);
+                    PushBack(rb, at.x < 0f ? right : -right, Mathf.Abs(at.x) - Batting.CatcherAside);
+                    continue;
+                }
+                if (inside) PushBack(rb, way.sqrMagnitude > 0.01f ? way.normalized : back, Batting.RoomRadius - way.magnitude);
 
                 // The pitch goes through people, but the batter has to see it come. So only the pitcher stands
                 // in its way, or on the mound.
-                Vector3 at = StrikeZoneShape.ToLocal(rb.position);
                 if (at.z < 0f || at.z > laneEnds || player.OwnerClientId == pitcher) continue;
-                PushBack(rb, StrikeZoneShape.Rotation * (at.x < 0f ? Vector3.left : Vector3.right), LANE - Mathf.Abs(at.x));
+                PushBack(rb, at.x < 0f ? -right : right, LANE - Mathf.Abs(at.x));
             }
         }
 
@@ -233,7 +249,8 @@ namespace PuckBaseball
         public static void OnPitchFired()
         {
             flown = 0f;
-            IsPastBatter = hasBefore = swung = spent = false;
+            speed = 0f;
+            IsPastBatter = hasBefore = round = swung = spent = false;
         }
 
         // Called by StrikeZone, for bots too.
@@ -263,28 +280,34 @@ namespace PuckBaseball
             if (!hasBefore)
             {
                 hasBefore = true;
+                from = furthest = Batting.Angle(now);
                 return false;
             }
 
             FollowSwing(Batting.Angle(was), Batting.Angle(now), dt);
-            if (spent || gone || !Batting.Meet(was, now, ballWas, ball, dt, out var contact)) return false;
+            bool bunting = held.PlayerInput != null && held.PlayerInput.StopInput.ServerValue;
+            if (spent || gone || !Batting.Meet(was, now, ballWas, ball, dt, bunting, out var contact)) return false;
             Hit(contact, (ball - ballWas) / dt);
             return true;
         }
 
         // Degrees ahead of square, before and after this step
-        private static void FollowSwing(float from, float to, float dt)
+        private static void FollowSwing(float was, float now, float dt)
         {
-            float speed = (to - from) * Mathf.Deg2Rad / dt;
+            speed = (now - was) * Mathf.Deg2Rad / dt;
             if (!swung)
             {
-                if (from >= 0f || to < 0f || speed < SWING_SPEED || flown < UNSEEN) return;
+                if (now < from || now < furthest - WOBBLE) from = furthest = now; // on its way back
+                furthest = Mathf.Max(furthest, now);
+                bool already = round;
+                round = now >= THROUGH && now - from >= TURNED;
+                if (!round || already || speed < SWING_SPEED || flown < UNSEEN) return;
                 swung = true;
-                furthest = to;
                 StrikeZone.RecordSwing(held.Username.ToString(), speed);
+                SwingDetector.OnSwing(held, speed);
             }
-            furthest = Mathf.Max(furthest, to);
-            spent |= to < furthest - BACK || to > ROUND && speed < SWING_SPEED;
+            furthest = Mathf.Max(furthest, now);
+            spent |= now < furthest - BACK || now > ROUND && speed < SWING_SPEED;
         }
 
         private static void Hit(in Batting.Contact contact, Vector3 pitch)

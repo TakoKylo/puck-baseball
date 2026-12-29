@@ -4,15 +4,12 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Base running for bots. They lead off, sometimes steal, run on contact with two outs, tag up on
-    // fly balls and take the next base when they expect to beat the throw.
+    // Base running for bots. They lead off, run on contact with two outs, tag up on fly balls and take the
+    // next base when they expect to beat the throw.
     public partial class BotAIManager
     {
         // ── Tuning ───────────────────────────────────────────────────────────
         private const float LEAD_DISTANCE        = 3.3f;  // just off the base, close enough to get back
-        private const float STEAL_SECOND_CHANCE  = 0.10f; // per pitch
-        private const float STEAL_THIRD_CHANCE   = 0.04f;
-        private const float STEAL_NO_CATCHER     = 1.8f;  // times more often without a catcher
         private const float SAFE_MARGIN          = 0.5f;  // seconds a bot wants to be ahead of the ball
         private const float TWO_OUT_MARGIN       = 0.2f;
         private const float RUNNER_THINK_SECONDS = 0.15f;
@@ -27,7 +24,6 @@ namespace PuckBaseball
         {
             public int   From;
             public bool  Going;
-            public bool  Stealing;
             public bool  RunThrough; // carry on past the next base
             public float NextThink;
         }
@@ -97,30 +93,20 @@ namespace PuckBaseball
         private static void Think(ulong id, Player player, RunnerPlan plan)
         {
             int next = (plan.From + 1) % 4;
-            plan.Going = WantsNextBase(id, player, plan, next);
+            plan.Going = WantsNextBase(id, player, next);
             // The batter may overrun 1B, so he doesn't slow down for it.
             plan.RunThrough = plan.Going && (plan.From == 0
                 || (next != 0 && GameStateManager.CurrentState == BaseballState.InPlay
                     && CanTakeBase(id, player, (next + 1) % 4, viaNext: true)));
         }
 
-        private static bool WantsNextBase(ulong id, Player player, RunnerPlan plan, int next)
+        private static bool WantsNextBase(ulong id, Player player, int next)
         {
-            if (!BallManager.IsBallLive || BaseRunnerTracker.MustTagUp(id)) return false;
+            if (!BaseRunnerTracker.CanAdvance || !BallManager.IsBallLive || BaseRunnerTracker.MustTagUp(id)) return false;
             if (BaseRunnerTracker.TryGetForcedBase(id, out _)) return true;
 
             // Ball in the air: wait on the base if it may be caught, unless that ends the inning anyway.
-            if (FoulDetector.BallInPlay)
-            {
-                plan.Stealing = false;
-                return (InningManager.Outs == 2 || !CanBeCaught()) && IsNextBaseFree(id, next);
-            }
-
-            if (GameStateManager.CurrentState != BaseballState.InPlay)
-                return plan.Stealing && StrikeZone.IsPitchActive;
-
-            // A steal is a race with the catcher's throw. Only turn back if the ball is already there.
-            if (plan.Stealing && !BaseRunnerTracker.DefenceHoldsBase(next)) return true;
+            if (FoulDetector.BallInPlay) return (InningManager.Outs == 2 || !CanBeCaught()) && IsNextBaseFree(id, next);
 
             return CanTakeBase(id, player, next, viaNext: false);
         }
@@ -158,45 +144,10 @@ namespace PuckBaseball
                 if (other == id || !BaseRunnerTracker.TryGetRunnerLastBase(other, out int on) || on != next) continue;
                 bool leaving = BaseRunnerTracker.TryGetForcedBase(other, out _)
                     || BaseRunnerTracker.IsGoing(other)
-                    || (runnerPlans.TryGetValue(other, out RunnerPlan plan) && (plan.Going || plan.Stealing));
+                    || (runnerPlans.TryGetValue(other, out RunnerPlan plan) && plan.Going);
                 if (!leaving) return false;
             }
             return true;
-        }
-
-        // Called as the pitch is thrown.
-        private static void DecideSteals()
-        {
-            bool fullCountTwoOuts = InningManager.Outs == 2
-                && AtBatManager.Balls == AtBatManager.MAX_BALLS - 1
-                && AtBatManager.Strikes == AtBatManager.MAX_STRIKES - 1;
-            float factor = HasCatcher() ? 1f : STEAL_NO_CATCHER;
-
-            foreach (ulong id in BaseRunnerTracker.GetLiveRunners())
-            {
-                if (!BotIdentity.IsFakeClientId(id) || !BaseRunnerTracker.TryGetRunnerLastBase(id, out int last)) continue;
-                RunnerPlan plan = GetPlan(id, last);
-                plan.NextThink = 0f;
-                plan.Stealing = false;
-                if (last < 1 || last > 2 || !IsNextBaseFree(id, last + 1)) continue;
-
-                // Nothing to lose: a strike ends the inning, a ball walks everyone along, and a hit
-                // needs him to run.
-                bool runWithPitch = fullCountTwoOuts && last == 1;
-                float chance = (last == 1 ? STEAL_SECOND_CHANCE : STEAL_THIRD_CHANCE) * factor;
-                plan.Stealing = runWithPitch || Random.value < chance;
-                if (plan.Stealing)
-                    Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: bot {id} steals {BaseRunnerTracker.GetBaseName(last + 1)}");
-            }
-        }
-
-        private static bool HasCatcher()
-        {
-            foreach (var player in PuckPlayers.All)
-                if (player.Team == InningManager.FieldingTeam
-                    && PositionManager.GetPositionForPlayer(player) == BaseballPosition.Catcher)
-                    return true;
-            return false;
         }
 
         // ── Estimates, in seconds ────────────────────────────────────────────
@@ -245,8 +196,7 @@ namespace PuckBaseball
                 ? toBase.magnitude / velocity.magnitude
                 : reach + (ball.Rigidbody.isKinematic ? FIELD_RELEASE_CATCH : FIELD_RELEASE) + FlatDistance(where, goal) / FIELD_THROW_SPEED;
 
-            NearestFielder(goal, first, out float toCover);
-            float cover = Mathf.Max(0f, toCover - BaseRunnerTracker.BASE_RADIUS) / FIELD_SPEED;
+            float cover = CoverSeconds(goal, first);
             float byCarrying = reach + FlatDistance(where, goal) / FIELD_SPEED;
             return Mathf.Min(Mathf.Max(byThrow, cover), byCarrying);
         }

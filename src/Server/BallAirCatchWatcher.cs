@@ -7,8 +7,8 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // Server-side airborne catches. A batted ball remains fly-out catchable until
-    // it touches the field/stadium, and defensive airborne passes can be received
-    // with the same short stick hold without creating an out.
+    // it touches the field/stadium. After that, and when a teammate throws it, it can
+    // be received with the same short stick hold without creating an out.
     public class BallAirCatchWatcher : MonoBehaviour
     {
         private const float AIRBORNE_MIN_Y = 0.8f;
@@ -193,8 +193,7 @@ namespace PuckBaseball
             // Bots take a teammate's throw in BotAIManager.
             bool passCatch = !flyOutCatch
                 && !BotIdentity.IsFakeClientId(stick.Player.OwnerClientId)
-                && GameStateManager.CurrentState == BaseballState.InPlay
-                && BallManager.PuckLastTouchedByTeam == InningManager.FieldingTeam;
+                && GameStateManager.CurrentState == BaseballState.InPlay;
             if (!flyOutCatch && !passCatch) return;
 
             Vector3 holdPosition = GetStickyHoldPosition(collision);
@@ -245,8 +244,7 @@ namespace PuckBaseball
                     yield break;
                 }
 
-                Vector3 heldPosition = stick.transform.TransformPoint(localHoldPosition);
-                rb.MovePosition(heldPosition);
+                rb.MovePosition(BallManager.AboveGround(stick.transform.TransformPoint(localHoldPosition)));
                 rb.MoveRotation(heldRotation);
 
                 timer += Time.fixedDeltaTime;
@@ -256,7 +254,7 @@ namespace PuckBaseball
             Vector3 releasePosition = stick != null
                 ? stick.transform.TransformPoint(localHoldPosition) + Vector3.down * 0.25f
                 : rb.position + Vector3.down * 0.25f;
-            rb.position = releasePosition;
+            rb.position = BallManager.AboveGround(releasePosition);
             RestorePuckColliders();
             rb.isKinematic = false;
             rb.constraints = RigidbodyConstraints.None;

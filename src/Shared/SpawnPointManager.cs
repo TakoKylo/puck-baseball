@@ -12,7 +12,7 @@ namespace PuckBaseball
             = new Dictionary<BaseballPosition, Vector3>
         {
             { BaseballPosition.Pitcher,     new Vector3(-13.020f,  0.650f,  15.610f) },
-            { BaseballPosition.Catcher,     new Vector3(  1.713f,  0.000f,  -1.657f) }, // right behind Batting.RoomRadius
+            { BaseballPosition.Catcher,     Batting.CatcherSpot(0f, 0.2f) },
             { BaseballPosition.FirstBase,   new Vector3( -5.967f,  0.000f,  29.337f) },
             { BaseballPosition.SecondBase,  new Vector3(-20.040f,  0.000f,  30.820f) },
             { BaseballPosition.Shortstop,   new Vector3(-29.610f,  0.000f,  17.750f) },
@@ -62,19 +62,14 @@ namespace PuckBaseball
             new Vector3(22.870f, 0.0f,  6.280f), // slot 8 (RF)
         };
 
-        public static Vector3 GetBenchPosition(PlayerTeam team, int index)
+        // Everyone has the seat of their position, so no two ever share one.
+        public static Vector3 GetBenchPosition(Player player)
         {
-            var arr = team == PlayerTeam.Red ? RedBenchPositions : BlueBenchPositions;
-            if (index < 0 || index >= arr.Length) return Vector3.zero;
-            return arr[index];
+            int seat = GetSlotIndex(PositionManager.GetPositionForPlayer(player));
+            return seat < 0 ? Vector3.zero : BenchOf(player.Team)[seat];
         }
 
-        public static int GetBenchIndexForPosition(BaseballPosition pos)
-        {
-            int index = GetSlotIndex(pos);
-            if (index < 0) return 0;
-            return Mathf.Clamp(index, 0, 8);
-        }
+        private static Vector3[] BenchOf(PlayerTeam team) => team == PlayerTeam.Red ? RedBenchPositions : BlueBenchPositions;
 
         // Deterministic bench slot for a player without any baseball position.
         // Used so 7th+ players on a team don't all stack at Puck's default
@@ -84,8 +79,7 @@ namespace PuckBaseball
             if (player == null) return Vector3.zero;
             PlayerTeam team = player.Team;
             if (team != PlayerTeam.Red && team != PlayerTeam.Blue) return Vector3.zero;
-            int slot = (int)(player.OwnerClientId % 9);
-            return GetBenchPosition(team, slot);
+            return BenchOf(team)[player.OwnerClientId % 9];
         }
 
         private static readonly Vector3 HomePlate   = new Vector3(-0.257f, 0f,  0.253f);

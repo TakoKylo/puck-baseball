@@ -6,14 +6,13 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Server-side base running, after Roblox HCBB: runners are free to move whenever the ball is
-    // live, so they can lead off, steal, take an extra base or tag up, and the defence can throw
-    // them out while they are off a base.
+    // Server-side base running. After a hit runners go as far as they dare: they can take an extra base
+    // or tag up, and the defence can throw them out while they are off a base.
     //
-    //   Steal     starts with the pitch. Until then a runner gets no further than a lead. Whether the
-    //             pitch is a ball or a strike makes no difference.
-    //   Force     the batter must reach 1B, and pushes the runners in front of him. The ball at the
-    //             base he has to reach is enough for the out.
+    //   Lead      there is no stealing. Until the ball is hit runners get no further than a few steps from
+    //             their base, also when the pitcher throws there to catch them off it.
+    //   Force     the batter must reach 1B, and pushes the runners in front of him. It is enough for the
+    //             out if a fielder has the ball at the base he has to reach, or throws it there.
     //   Tag       any other runner is out if a fielder has the ball next to him off a base, or if a
     //             fielder is waiting with the ball at the base he comes to.
     //   Fly out   runners who left their base early must touch it again before they can advance, and
@@ -35,7 +34,7 @@ namespace PuckBaseball
 
         public  const float BASE_RADIUS   = 2.5f;  // touching a base
         public  const float LEAD_LIMIT    = 6f;    // farther from the base than this, a runner is running
-        private const float LEAD_STOPS    = 5.8f;  // before the pitch
+        private const float LEAD_STOPS    = 5.8f;  // until the ball is hit
         private const float GOING_SPEED   = 3f;    // m/s towards the next base
         private const float TAG_RADIUS    = 2.0f;  // ball to runner
         private const float FIELDER_REACH = 3.0f;  // a fielder this close to a slow ball has it
@@ -46,9 +45,9 @@ namespace PuckBaseball
         private const float CHECK_INTERVAL   = 0.1f;
         private const float SETTLED_REQUIRED = 1.5f; // everyone on a base
         private const float MOUND_REQUIRED   = 0.7f; // ball back on the mound
-        private const float CALM_REQUIRED    = 2f;   // no batted ball, and nobody is stealing any more
         private const float IDLE_LIMIT       = 10f;  // nobody moves
         private const float PLAY_LIMIT       = 45f;  // no base and no out
+        private const float PICKOFF_LIMIT    = 5f;   // ... after a throw to a base: time to tag a runner who stays off it
         // When a runner-out and a batter-advance fire on the same play, the out
         // announcer hits the serial channel and the hit announcer hits the SFX
         // channel — without an offset they layer and sound terrible. ~1.2s lines
@@ -80,11 +79,10 @@ namespace PuckBaseball
         private static bool  pendingBatterScored;
 
         // ── Play state ───────────────────────────────────────────────────────
-        private static bool  stealPlay;          // the play began without a batted ball
+        private static bool  pickoffPlay;        // it began with a throw to a base, not with a hit
         private static int   runsThisPlay;
         private static float settledTimer;
         private static float moundTimer;
-        private static float calmTimer;
         private static float lastOutTime  = -10f;
         private static float lastEventTime;      // last base or out
         private static float lastMoveTime;
@@ -180,11 +178,10 @@ namespace PuckBaseball
             offBase.Clear();
             movementMarks.Clear();
             overrunId = ulong.MaxValue;
-            stealPlay = false;
+            pickoffPlay = false;
             runsThisPlay = 0;
             settledTimer = 0f;
             moundTimer = 0f;
-            calmTimer = 0f;
         }
 
         private static void Forget(ulong id)
@@ -203,6 +200,10 @@ namespace PuckBaseball
         // ── Queries ──────────────────────────────────────────────────────────
 
         public static bool HasRunners => liveRunners.Count > 0;
+
+        // Only a hit lets runners go on. It is in the air first, and then in play.
+        public static bool CanAdvance => FoulDetector.BallInPlay
+            || GameStateManager.CurrentState == BaseballState.InPlay && !pickoffPlay;
 
         public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId);
 
@@ -265,7 +266,7 @@ namespace PuckBaseball
             return Vector3.Dot(GetVelocity(id), towardsNext) >= GOING_SPEED;
         }
 
-        public static bool AnyRunnerGoing() => liveRunners.Any(IsGoing);
+        public static bool HasRunner(int baseIdx) => runnerLastBase.ContainsValue(baseIdx);
 
         // A fielder is at this base with the ball under control.
         public static bool DefenceHoldsBase(int baseIdx) =>
@@ -417,14 +418,13 @@ namespace PuckBaseball
             EndPlay(reason, announceHit: count < 4); // the home run has been announced already
         }
 
-        // Everyone starts running or throwing. Called for a fair ball, and without one when a runner
-        // is stealing as the pitch ends, the pitcher throws to a base, or runners may tag up.
-        public static void BeginPlay(string reason, bool steal)
+        // Everyone starts running or throwing: after a fair ball, after a catch that runners may tag up on,
+        // and when the pitcher throws to a base.
+        public static void BeginPlay(string reason, bool pickoff = false)
         {
             settledTimer = 0f;
             moundTimer = 0f;
-            calmTimer = 0f;
-            stealPlay = steal;
+            pickoffPlay = pickoff;
             runsThisPlay = 0;
             lastEventTime = Time.time;
             lastMoveTime = Time.time;
@@ -479,17 +479,22 @@ namespace PuckBaseball
             CheckPlayEnd();
         }
 
+        // Holds runners near their base until the ball is hit. Not after a play or a foul, when they may be
+        // anywhere: ReturnWanderers takes care of those.
         private void FixedUpdate()
         {
-            if (NetworkManager.Singleton?.IsServer != true || GameStateManager.CurrentState != BaseballState.PrePitch) return;
-            if (FoulDetector.FoulDead || BallManager.IsWarmupPhase()) return;
+            if (NetworkManager.Singleton?.IsServer != true || CanAdvance || Managers.Game?.Phase != GamePhase.Play) return;
+            if (GameStateManager.CurrentState == BaseballState.PlayDead || FoulDetector.FoulDead) return;
 
             foreach (ulong id in liveRunners)
             {
                 Rigidbody rb = PuckPlayers.ByClientId(id)?.PlayerBody?.Rigidbody;
                 if (rb == null) continue;
                 Vector3 way = Flat(rb.position - Bases[runnerLastBase[id]]);
-                BattingServer.PushBack(rb, -way.normalized, way.magnitude - LEAD_STOPS);
+                float tooFar = way.magnitude - LEAD_STOPS;
+                if (tooFar <= 0f) continue;
+                BattingServer.PushBack(rb, -way.normalized, tooFar);
+                GameTips.LeadEnds(id);
             }
         }
 
@@ -525,7 +530,7 @@ namespace PuckBaseball
                 if (current != 0) offBase.Add(id);
 
                 int next = (current + 1) % 4;
-                if (mustTagUp.Contains(id) || !Touches(pos, next)) continue;
+                if (!CanAdvance || mustTagUp.Contains(id) || !Touches(pos, next)) continue;
                 if (next != 0 && IsHeldByOtherRunner(id, next)) continue;
 
                 if (!forced && !inAir && DefenceHoldsBase(next))
@@ -537,7 +542,7 @@ namespace PuckBaseball
                 if (next == 0)
                 {
                     if (inAir) reachedHomeInAir.Add(id);
-                    else Score(id, stealPlay ? "steals home!" : "scores!");
+                    else Score(id, "scores!");
                     continue;
                 }
 
@@ -552,13 +557,8 @@ namespace PuckBaseball
                     overrunUntil = Time.time + OVERRUN_SECONDS;
                 }
 
-                bool stolen = GameStateManager.CurrentState != BaseballState.InPlay || stealPlay;
-                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} {(stolen ? "steals" : "on")} {BaseNames[next]}");
-                if (!inAir)
-                {
-                    if (stolen) GameChat.Send($"[STEAL] {GameChat.Name(id)} steals {BaseNames[next]}!", GameChat.Green);
-                    else GameChat.Send($"[BASE] {GameChat.Name(id)} reaches {BaseNames[next]}");
-                }
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} on {BaseNames[next]}");
+                if (!inAir) GameChat.Send($"[BASE] {GameChat.Name(id)} reaches {BaseNames[next]}");
             }
         }
 
@@ -579,13 +579,13 @@ namespace PuckBaseball
         {
             foreach (var kvp in forcedRunners)
             {
-                if (!BallAtBase(kvp.Value)) continue;
+                if (!DefencePlaysBase(kvp.Value)) continue;
                 RecordOut(kvp.Key, $"is forced out at {BaseNames[kvp.Value]}");
                 return true;
             }
             foreach (ulong id in mustTagUp)
             {
-                if (!BallAtBase(runnerLastBase[id])) continue;
+                if (!DefencePlaysBase(runnerLastBase[id])) continue;
                 RecordOut(id, $"is doubled off at {BaseNames[runnerLastBase[id]]}");
                 return true;
             }
@@ -637,15 +637,7 @@ namespace PuckBaseball
                 return;
             }
 
-            bool calm = !unfinished && !AnyRunnerGoing();
-            calmTimer = calm && stealPlay ? calmTimer + CHECK_INTERVAL : 0f;
-            if (calmTimer >= CALM_REQUIRED)
-            {
-                EndPlay("runners are staying");
-                return;
-            }
-
-            bool onMound = calm && BallManager.IsBallOnMound();
+            bool onMound = !unfinished && !liveRunners.Any(IsGoing) && BallManager.IsBallOnMound();
             moundTimer = onMound ? moundTimer + CHECK_INTERVAL : 0f;
             if (moundTimer >= MOUND_REQUIRED)
             {
@@ -672,7 +664,7 @@ namespace PuckBaseball
                 }
                 EndPlay("nobody is moving");
             }
-            else if (Time.time - lastEventTime >= PLAY_LIMIT)
+            else if (Time.time - lastEventTime >= (pickoffPlay ? PICKOFF_LIMIT : PLAY_LIMIT))
             {
                 foreach (var kvp in forcedRunners.OrderBy(kv => kv.Value == 0 ? 0 : 4 - kv.Value).ToArray())
                 {
@@ -873,6 +865,11 @@ namespace PuckBaseball
             return rb != null && !rb.isKinematic ? Flat(rb.linearVelocity) : Vector3.zero;
         }
 
+        // A fielder has the ball at this base, or has thrown it there. A hit that comes past, or bounces off
+        // somebody, gets nobody out.
+        private static bool DefencePlaysBase(int baseIdx) =>
+            BallAtBase(baseIdx) && (BallManager.WasThrown || DefenceHasBall());
+
         private static bool BallAtBase(int baseIdx) =>
             BallManager.CurrentBall != null
             && BallManager.PuckLastTouchedByTeam == InningManager.FieldingTeam
@@ -909,10 +906,7 @@ namespace PuckBaseball
             try
             {
                 var player = PuckPlayers.ByClientId(id);
-                if (player == null) return;
-                var pos = PositionManager.GetPositionForPlayer(player);
-                var bench = SpawnPointManager.GetBenchPosition(player.Team, SpawnPointManager.GetBenchIndexForPosition(pos));
-                if (bench != Vector3.zero) BatterManager.SendPlayerToBench(player, bench);
+                if (player != null) BatterManager.TeleportToBench(player);
             }
             catch (System.Exception ex)
             {

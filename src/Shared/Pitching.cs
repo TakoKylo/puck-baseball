@@ -92,8 +92,8 @@ namespace PuckBaseball
     // The throw button. Dropped: a menu opened or the like, so it isn't a throw.
     public enum Grip : byte { Released, Held, Dropped }
 
-    // Played: the pitch is over, but the batter is still in the box, because the ball goes foul or a runner is
-    // stealing. Versions that don't know it only have to see that it isn't None.
+    // Played: the pitch is over, but the batter is still in the box, because the ball goes foul or the pitcher
+    // has thrown it to a base. Versions that don't know it only have to see that it isn't None.
     public enum PitchStage : byte { None, Ready, Flying, Played }
 
     // Message names, and the first byte of View. Older versions of the mod ignore both messages.
@@ -104,7 +104,7 @@ namespace PuckBaseball
         public const string Hand = "baseball:PitchHand";
         public const string View = "baseball:PitchView"; // server to clients
 
-        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100)
+        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch
         public const byte Thrown = 1;   // sort or NoSort, m/s as it left the hand
         public const byte Crossed = 2;  // where it came past the plate: metres across and up from the middle of the zone
 

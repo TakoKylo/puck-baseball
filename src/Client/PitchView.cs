@@ -34,6 +34,7 @@ namespace PuckBaseball
         private static PitchStage stage;
         private static ulong holder = PitchProtocol.Nobody;
         private static float tired;
+        private static float readyAt;   // before that nobody can pitch
         private static string words = "";
         private static float thrownAt = -100f, crossedAt = -100f;
         private static Vector2? crossed;
@@ -80,7 +81,7 @@ namespace PuckBaseball
             Heard = false;
             stage = PitchStage.None;
             holder = PitchProtocol.Nobody;
-            tired = 0f;
+            tired = readyAt = 0f;
             thrownAt = crossedAt = -100f;
             crossed = null;
         }
@@ -108,6 +109,12 @@ namespace PuckBaseball
                     reader.ReadValueSafe(out byte percent);
                     stage = (PitchStage)newStage;
                     tired = percent / 100f;
+                    readyAt = 0f;
+                    if (reader.Length > reader.Position) // added later, see InningManager.BroadcastState
+                    {
+                        reader.ReadValueSafe(out byte tenths);
+                        readyAt = Time.unscaledTime + tenths * 0.1f;
+                    }
                     Heard = true;
                     break;
 
@@ -168,19 +175,25 @@ namespace PuckBaseball
 
         private static string Hint(Player me, bool mine)
         {
+            int wait = Mathf.CeilToInt(readyAt - Time.unscaledTime);
+            if (mine && wait > 0) return $"The batter is getting ready. You can pitch in {wait}.";
             if (mine)
                 return PitchInput.IsWindingUp
                     ? "Now swing the ball, and let go to throw it!"
                     : "Hold left click, swing the ball, and let go to throw. A faster swing is a faster pitch, and it goes where your hand was.";
 
             if (stage == PitchStage.Ready && me != null && me.OwnerClientId == AtBatManager.BatterId)
-                return "Hold the bat back, and swing it at the ball when it comes. Scroll wheel: bat closer or further out.";
+                return wait > 0 ? $"Get ready! The pitcher can throw in {wait}."
+                    : $"Hold the bat back, and swing it at the ball when it comes. Scroll wheel: bat closer or further out. Hold {BuntKey()} to bunt.";
 
             // Off the mound the pitcher loses the ball.
             if (stage != PitchStage.Ready || holder != PitchProtocol.Nobody || me?.PlayerBody == null || !IsFielding(me, BaseballPosition.Pitcher)) return "";
             Vector3 way = me.PlayerBody.transform.position - SpawnPointManager.PitcherSpawnByHand;
             return new Vector2(way.x, way.z).magnitude > Pitching.TakeDistance ? "Go to the mound to get the ball." : "";
         }
+
+        // Whatever the player has the stop key on: the server gets that one from every client.
+        private static string BuntKey() => InputManager.StopAction != null ? InputManager.GetKeyBindDisplayString(InputManager.StopAction) : "Stop key";
 
         private static bool IsFielding(Player player, BaseballPosition position) =>
             player.Team == InningManager.FieldingTeam && PositionManager.GetPositionForPlayer(player) == position;

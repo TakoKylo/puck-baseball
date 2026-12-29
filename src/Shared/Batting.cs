@@ -43,11 +43,16 @@ namespace PuckBaseball
 
         // ---- the batter's room ----
 
-        // Nobody else gets into this circle before the ball is hit: it holds the batter, the plate and the
-        // swing. A catcher can be right behind it.
-        public const float RoomRadius = 2.15f;  // to the middle of the other player
+        // Until the ball is hit nobody else gets this close to the plate. The batter has to see the pitch, and
+        // nobody's stick may get anywhere near the bat.
+        public const float RoomRadius = 9f;     // to the middle of the other player
         public const float BodyRadius = 0.4f;
-        public static Vector3 RoomCentre(PlayerHandedness hand) => OnGround(-0.6f * Side(hand), -0.4f);
+        public static Vector3 RoomCentre => OnGround(0f, 0f);
+
+        // Only the catcher has a place in there, behind the plate and this far to each side of it. A stick
+        // reaches 2.7 m, and from here that is not even level with the batter's back.
+        public const float CatcherBehind = 4.6f, CatcherAside = 2.5f;
+        public static Vector3 CatcherSpot(float aside, float further) => OnGround(aside, -CatcherBehind - further);
 
         // ---- the bat ----
 
@@ -100,9 +105,9 @@ namespace PuckBaseball
             public Vector3 Ball;    // where the ball was
         }
 
-        private const float SWINGS = 4f;        // m/s; slower than that the bat is just held out
-        private const float HELD_BACK = -25f;   // degrees; a bat at rest further back than that lets the ball past
-        private const float BACKWARDS = -1.5f;  // m/s; a bat on its way back does too
+        private const float SWINGS = 4f;        // m/s; a slower bat lets the ball past, unless they bunt
+        private const float HELD_BACK = -25f;   // degrees; nobody bunts with a bat further back than that
+        private const float BACKWARDS = -1.5f;  // m/s; or with one on its way back
         private const float LAST_CHANCE = -1.55f; // metres; behind that the ball is past the batter
         // Timing is the game. Height makes the hit, but a full swing may be this far off and still get it.
         private const float HEIGHT_HELP = 0.36f;
@@ -111,8 +116,8 @@ namespace PuckBaseball
         public static bool IsPast(Vector3 ball) => StrikeZoneShape.ToLocal(ball).z < LAST_CHANCE;
 
         // The first moment of a step at which the bat touches the ball. Both are walked together, so neither
-        // can skip past the other.
-        public static bool Meet(in Bat before, in Bat now, Vector3 ballBefore, Vector3 ballNow, float seconds, out Contact contact)
+        // can skip past the other. A bat that isn't swung only stops the ball if its owner wants to bunt.
+        public static bool Meet(in Bat before, in Bat now, Vector3 ballBefore, Vector3 ballNow, float seconds, bool bunting, out Contact contact)
         {
             contact = default;
             Bat a = Local(before), b = Local(now);
@@ -131,7 +136,7 @@ namespace PuckBaseball
                 float along = Mathf.Clamp01(Vector3.Dot(ball - bat.Knob, line) / line.sqrMagnitude);
                 float speed = Vector3.Dot(b.At(along) - a.At(along), Front(line)) / seconds;
                 float angle = Angle(line);
-                if (speed < BACKWARDS || speed < SWINGS && angle < HELD_BACK) continue;
+                if (speed < SWINGS && (!bunting || speed < BACKWARDS || angle < HELD_BACK)) continue;
 
                 Vector3 off = ball - bat.At(along);
                 float under = off.y;

@@ -83,16 +83,9 @@ namespace PuckBaseball
             }
         }
 
-        // The ball goes back to the pitcher, unless a runner is stealing: then it stays live and the
-        // catcher can throw him out. The same batter stays up either way.
+        // The ball goes back to the pitcher. Nobody runs on a pitch that wasn't hit.
         private static void EndPitch()
         {
-            if (BaseRunnerTracker.AnyRunnerGoing())
-            {
-                BallManager.Server_GiveToFieldingTeam();
-                BaseRunnerTracker.BeginPlay("runner going on the pitch", steal: true);
-                return;
-            }
             GameStateManager.TransitionTo(BaseballState.PrePitch);
             BallManager.Server_RespawnBall(afterPlay: false);
         }
@@ -132,7 +125,7 @@ namespace PuckBaseball
             BaseRunnerTracker.OnFlyCaught();
             if (BaseRunnerTracker.HasRunners)
             {
-                BaseRunnerTracker.BeginPlay("fly caught", steal: false);
+                BaseRunnerTracker.BeginPlay("fly caught");
             }
             else
             {
@@ -150,7 +143,7 @@ namespace PuckBaseball
                 ulong id = BatterManager.CurrentBatterClientId.Value;
                 BaseRunnerTracker.RegisterBatterAsRunner(id);
             }
-            BaseRunnerTracker.BeginPlay("fair ball", steal: false);
+            BaseRunnerTracker.BeginPlay("fair ball");
             BatterManager.QueueBatterAdvance(retire: false); // fires when ball goes out of play
             Reset();
         }

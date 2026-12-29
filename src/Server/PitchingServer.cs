@@ -17,6 +17,9 @@ namespace PuckBaseball
         private static readonly Vector3 BALL_ON_STICK = new Vector3(0f, 0.24f, 1.7f); // in the stick's space
         private const float KEEP_DISTANCE = 4.5f;   // from the mound; they get it closer than that
         private const float SETTLE_SECONDS = 0.8f;  // from getting the ball until it can be thrown
+        // Nobody can pitch before the batter is ready: seconds after the last pitch or play, and after a new
+        // batter has stepped in. Throwing to a base is always fine.
+        private const float AFTER_PITCH = 3f, NEW_BATTER = 5f;
         private const float BALL_SPIN = 25f;        // rad/s, only for the look of it
 
         private const float PICKOFF_SLOW = 18f, PICKOFF_FAST = 28f; // m/s
@@ -42,20 +45,22 @@ namespace PuckBaseball
         private static Puck ball;
         private static Player pitcher;
         private static float heldSince;
+        private static float readyAt;
 
         // The pitch in the air
         private static byte flyingSort = Pitching.NoSort; // while StrikeZone hears of a pitch that was thrown
         private static Vector3 breaking; // m/s²
         public static float BreakSize { get; private set; } // of the last pitch: 1 is as much as a person's can
 
-        private static readonly (PitchStage stage, ulong holder, byte tired) Nothing = (PitchStage.None, PitchProtocol.Nobody, 0);
-        private static (PitchStage stage, ulong holder, byte tired) told = Nothing;
+        private static readonly (PitchStage stage, ulong holder, byte tired, float readyAt) Nothing = (PitchStage.None, PitchProtocol.Nobody, 0, 0f);
+        private static (PitchStage stage, ulong holder, byte tired, float readyAt) told = Nothing;
         private static PitchingServer instance;
         private static bool messageRegistered;
 
         public static bool BallInHand => holding;
         public static bool HasBall(ulong clientId) => holding && pitcher != null && pitcher.OwnerClientId == clientId;
         public static bool IsWindingUp => holding && pitcher != null && GripOf(pitcher.OwnerClientId) == Grip.Held;
+        public static float SecondsToWait => Mathf.Max(0f, readyAt - Time.time);
 
         // Bots too, unless there are recorded pitches for them to play: those shoot the ball off the mound.
         public static bool PitchesByHand(ulong clientId) =>
@@ -72,6 +77,7 @@ namespace PuckBaseball
 
             ModeEvents.Subscribe<LevelSpawned>(OnLevelStarted);
             ModeEvents.Subscribe<GameStateChanged>(OnGamePhaseChanged);
+            GameStateManager.OnStateChanged += OnStateChanged;
             ServerHooks.PitchesByHand = PitchesByHand;
             ServerHooks.ResendPitching = SendState;
             RegisterMessageHandler();
@@ -82,6 +88,7 @@ namespace PuckBaseball
             if (instance == null) return;
             ModeEvents.Unsubscribe<LevelSpawned>(OnLevelStarted);
             ModeEvents.Unsubscribe<GameStateChanged>(OnGamePhaseChanged);
+            GameStateManager.OnStateChanged -= OnStateChanged;
             ServerHooks.PitchesByHand = _ => false;
             ServerHooks.ResendPitching = _ => { };
             if (messageRegistered) NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(PitchProtocol.Hand);
@@ -91,6 +98,7 @@ namespace PuckBaseball
             breaking = Vector3.zero;
             flyingSort = Pitching.NoSort;
             told = Nothing;
+            readyAt = 0f;
             hands.Clear();
             pitches.Clear();
             Destroy(instance.gameObject);
@@ -104,6 +112,16 @@ namespace PuckBaseball
             // A new game, and fresh arms
             if (PuckApiCompat.TryGetGamePhaseChange(message, out _, out var phase) && phase == GamePhase.Warmup) pitches.Clear();
         }
+
+        private static void OnStateChanged(BaseballState before, BaseballState now)
+        {
+            if (now == BaseballState.PrePitch) Wait(AFTER_PITCH);
+        }
+
+        // Called by BattingServer when somebody else is at bat than before.
+        public static void OnNewBatter() => Wait(NEW_BATTER);
+
+        private static void Wait(float seconds) => readyAt = Mathf.Max(readyAt, Time.time + seconds);
 
         // ── Messages ─────────────────────────────────────────────────────────
 
@@ -133,7 +151,7 @@ namespace PuckBaseball
         private static void TellState()
         {
             var now = (Stage(), holding && pitcher != null ? pitcher.OwnerClientId : PitchProtocol.Nobody,
-                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f));
+                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f), readyAt);
             if (now == told) return;
             told = now;
             foreach (ulong client in NetworkManager.Singleton.ConnectedClientsIds) SendState(client);
@@ -154,6 +172,7 @@ namespace PuckBaseball
             writer.WriteValueSafe((byte)told.stage);
             writer.WriteValueSafe(told.holder);
             writer.WriteValueSafe(told.tired);
+            writer.WriteValueSafe((byte)Mathf.Min(255, Mathf.CeilToInt(SecondsToWait * 10f))); // added later
             NetworkManager.Singleton?.CustomMessagingManager?.SendNamedMessage(PitchProtocol.View, client, writer);
         }
 
@@ -268,9 +287,7 @@ namespace PuckBaseball
         {
             Stick stick = pitcher.Stick;
             Vector3 spot = stick.transform.TransformPoint(BALL_ON_STICK);
-            spot += stick.Rigidbody.GetPointVelocity(spot) * ahead;
-            spot.y = Mathf.Max(spot.y, pitcher.PlayerBody.transform.position.y + BallBody.Radius);
-            return spot;
+            return BallManager.AboveGround(spot + stick.Rigidbody.GetPointVelocity(spot) * ahead);
         }
 
         private static void Carry()
@@ -297,6 +314,11 @@ namespace PuckBaseball
 
             float effort = Pitching.Effort(peak);
             if (TryPickoff(effort)) return;
+            if (SecondsToWait > 0f)
+            {
+                GameTips.TooSoon(pitcher.OwnerClientId);
+                return;
+            }
 
             float tired = Tired(pitcher.OwnerClientId);
             var wild = new Vector2(Random.Range(-1f, 1f), Random.Range(-1f, 1f));
@@ -335,12 +357,18 @@ namespace PuckBaseball
                 to = i;
             }
             if (to == 0) return false;
+            // Nobody to get out there: the ball would only roll away, so they keep it.
+            if (!BaseRunnerTracker.HasRunner(to))
+            {
+                GameTips.NobodyThere(pitcher.OwnerClientId);
+                return true;
+            }
 
             Puck thrown = ball;
             Stick stick = pitcher.Stick;
             LetGo();
             BallManager.Server_GiveToFieldingTeam();
-            BaseRunnerTracker.BeginPlay($"pickoff throw to {BaseRunnerTracker.GetBaseName(to)}", steal: true);
+            BaseRunnerTracker.BeginPlay($"pickoff throw to {BaseRunnerTracker.GetBaseName(to)}", pickoff: true);
             BotAIManager.ThrowBall(thrown, stick, BaseRunnerTracker.GetBasePosition(to), Mathf.Lerp(PICKOFF_SLOW, PICKOFF_FAST, effort));
             return true;
         }

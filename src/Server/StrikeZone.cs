@@ -22,6 +22,7 @@ namespace PuckBaseball
         private const float PITCH_TIMEOUT = 3f;
         // Behind the batter nobody can hit the ball any more, but they can still swing at it: too late.
         private const float LATE_SWING = 0.2f;      // seconds
+        private const float SWING_TIME = 0.25f;     // seconds more to see how a swing ends that has begun by then
 
         private static bool  pitchActive;
         private static float pitchTimer;
@@ -111,7 +112,8 @@ namespace PuckBaseball
             // A late swing can still get a ball that is past the middle of the zone.
             if (BattingServer.MeetBall(world, dt)) return;
             if (BattingServer.IsPastBatter) pastTimer += dt;
-            bool over = pastTimer > 0f ? swung || pastTimer >= LATE_SWING : stoppedTimer >= STOPPED_SECONDS;
+            float patience = BattingServer.IsSwinging ? LATE_SWING + SWING_TIME : LATE_SWING;
+            bool over = pastTimer > 0f ? swung || pastTimer >= patience : stoppedTimer >= STOPPED_SECONDS;
             if (over || pitchTimer >= PITCH_TIMEOUT) Resolve();
         }
 

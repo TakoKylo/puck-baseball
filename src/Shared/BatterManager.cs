@@ -370,7 +370,7 @@ namespace PuckBaseball
             var lineup = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
             var index  = battingTeam == PlayerTeam.Blue ? indexBlue  : indexRed;
 
-            // Real-player lineup: first bats, rest fill ordered bench slots
+            // Real-player lineup: first bats, the rest sit in the dugout
             for (int i = 0; i < lineup.Count; i++)
             {
                 int slot   = (index + i) % lineup.Count;
@@ -384,18 +384,10 @@ namespace PuckBaseball
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username} up to bat");
                     if (announce) AnnounceBatter(player);
                 }
-                else
-                {
-                    Vector3 bench = SpawnPointManager.GetBenchPosition(battingTeam, i - 1);
-                    if (bench != Vector3.zero)
-                        TeleportToBench(player, bench);
-                }
+                else TeleportToBench(player);
             }
 
-            // Non-lineup players (bots) go to their position-based bench slot.
-            // This matches TryGetBattingSpawnForPlayer so Puck's own FaceOff respawn
-            // lands at the same position as our explicit teleport.
-            // When no real players bat, designate the first available bot as batter.
+            // Bots sit there too. When no real players bat, the first available bot does.
             var lineupSet = new System.Collections.Generic.HashSet<ulong>(lineup);
             ulong botBatterId = 0;
             foreach (var player in PuckPlayers.All)
@@ -415,13 +407,7 @@ namespace PuckBaseball
                     continue;
                 }
 
-                var claimedPos = PositionManager.GetPositionForPlayer(player);
-                if (claimedPos == BaseballPosition.None) continue;
-
-                int benchIdx = SpawnPointManager.GetBenchIndexForPosition(claimedPos);
-                Vector3 bench = SpawnPointManager.GetBenchPosition(battingTeam, benchIdx);
-                if (bench == Vector3.zero) continue;
-                TeleportToBench(player, bench);
+                TeleportToBench(player);
             }
         }
 
@@ -533,51 +519,12 @@ namespace PuckBaseball
             if (IsWarmupPhase()) return false;
             if (player.Team != InningManager.BattingTeam) return false;
 
-            var lineup = player.Team == PlayerTeam.Blue ? lineupBlue : lineupRed;
-            int index = player.Team == PlayerTeam.Blue ? indexBlue : indexRed;
-
-            int playerIndex = lineup.IndexOf(player.OwnerClientId);
-            if (playerIndex < 0)
-            {
-                // If this bot was designated the batter, send to batter's box
-                if (CurrentBatterClientId.HasValue && CurrentBatterClientId.Value == player.OwnerClientId)
-                {
-                    spawn = SpawnPointManager.GetBatterSpawnForPlayer(player);
-                    BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} non-lineup-current-batter target={spawn}");
-                    return true;
-                }
-
-                // Otherwise bench by claimed position
-                var claimedPos = PositionManager.GetPositionForPlayer(player);
-                if (claimedPos == BaseballPosition.None) return false;
-
-                spawn = SpawnPointManager.GetBenchPosition(
-                    player.Team,
-                    SpawnPointManager.GetBenchIndexForPosition(claimedPos));
-                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} non-lineup-bench pos={claimedPos} target={spawn}");
-                return spawn != Vector3.zero;
-            }
-
-            if (!CurrentBatterClientId.HasValue || CurrentBatterClientId.Value == player.OwnerClientId)
-            {
-                spawn = SpawnPointManager.GetBatterSpawnForPlayer(player);
-                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} lineup-current-batter target={spawn} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
-                return true;
-            }
-
-            // The last offset is the player the index points at, when someone else is batting.
-            for (int offset = 1; offset <= lineup.Count; offset++)
-            {
-                int slot = (index + offset) % lineup.Count;
-                if (lineup[slot] != player.OwnerClientId) continue;
-
-                spawn = SpawnPointManager.GetBenchPosition(player.Team, offset - 1);
-                BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} lineup-bench offset={offset} target={spawn}");
-                return spawn != Vector3.zero;
-            }
-
-            BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} lineup-no-spawn playerIndex={playerIndex} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
-            return false;
+            // Without a batter the next one is fetched from their seat in a moment.
+            spawn = CurrentBatterClientId == player.OwnerClientId
+                ? SpawnPointManager.GetBatterSpawnForPlayer(player)
+                : SpawnPointManager.GetBenchPosition(player);
+            BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} target={spawn} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
+            return spawn != Vector3.zero;
         }
 
         public static void AdvanceBatter(bool retireCurrentBatter = false)
@@ -593,18 +540,7 @@ namespace PuckBaseball
             if (retireCurrentBatter && CurrentBatterClientId.HasValue && CurrentBatterClientId != nextId)
             {
                 var retired = PuckPlayers.ByClientId(CurrentBatterClientId.Value);
-                if (retired != null)
-                {
-                    Vector3 bench;
-                    if (lineup.Contains(CurrentBatterClientId.Value))
-                        bench = SpawnPointManager.GetBenchPosition(battingTeam, System.Math.Max(0, lineup.Count - 2));
-                    else
-                    {
-                        var rPos = PositionManager.GetPositionForPlayer(retired);
-                        bench = SpawnPointManager.GetBenchPosition(battingTeam, SpawnPointManager.GetBenchIndexForPosition(rPos));
-                    }
-                    if (bench != Vector3.zero) TeleportToBench(retired, bench);
-                }
+                if (retired != null) TeleportToBench(retired);
             }
 
             if (!nextId.HasValue)
@@ -1099,13 +1035,10 @@ namespace PuckBaseball
                     renderers[i].enabled = states[i];
         }
 
-        public static void SendPlayerToBench(Player player, Vector3 bench)
+        public static void TeleportToBench(Player player)
         {
-            TeleportToBench(player, bench);
-        }
-
-        private static void TeleportToBench(Player player, Vector3 bench)
-        {
+            Vector3 bench = SpawnPointManager.GetBenchPosition(player);
+            if (bench == Vector3.zero) return; // still choosing a position
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username} target={bench}");
             ServerHooks.ApplyRoleForHalf(player);

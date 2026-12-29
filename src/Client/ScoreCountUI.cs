@@ -15,6 +15,7 @@ namespace PuckBaseball
         private const float STRIP_WIDTH = 1920f, STRIP_HEIGHT = 151f;
         private const float LEFT_WIDTH = 480f, RIGHT_START = 1344f;
         private const float LEFT_TOP = 572f;   // just below the chat
+        private const float BESIDE_VOTES = 400f; // the game lists votes right there, that wide, when the chat is long
         private const float RIGHT_TOP = 173f;
 
         internal static readonly Color BallColor   = new Color(0.36f, 0.86f, 0.38f);
@@ -28,6 +29,7 @@ namespace PuckBaseball
         private Image blueBats, redBats;
         private Text blueRuns, redRuns, inning;
         private GameObject canvasGo;
+        private RectTransform count;
 
         public static void Initialize()
         {
@@ -79,6 +81,15 @@ namespace PuckBaseball
             bases.Clear();
         }
 
+        // Out of the way of a vote, for as long as this player sees one
+        private void Update()
+        {
+            if (count == null) return;
+            Player me = PuckPlayers.Local;
+            float x = VoteRegistry.HasTeamVote(me != null ? me.Team : PlayerTeam.None) ? BESIDE_VOTES : 0f;
+            if (count.anchoredPosition.x != x) count.anchoredPosition = new Vector2(x, -LEFT_TOP);
+        }
+
         private void Refresh()
         {
             if (canvasGo == null) return;
@@ -124,7 +135,7 @@ namespace PuckBaseball
             scaler.referenceResolution = new Vector2(STRIP_WIDTH, 1080f);
             scaler.matchWidthOrHeight = 1f;
 
-            var left = Slice(strip, "Count", 0f, LEFT_WIDTH, new Vector2(0f, 1f), LEFT_TOP);
+            var left = count = Slice(strip, "Count", 0f, LEFT_WIDTH, new Vector2(0f, 1f), LEFT_TOP);
             var right = Slice(strip, "Runs", RIGHT_START, STRIP_WIDTH - RIGHT_START, new Vector2(1f, 1f), RIGHT_TOP);
 
             Sprite dot = Shape(made, p => 0.94f - p.magnitude);

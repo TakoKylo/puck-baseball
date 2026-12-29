@@ -7,8 +7,9 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Hears the batter's stick whoosh: any fast move towards the field. Whether that is a swing at a pitch
-    // is up to BattingServer. Clients are told for the debug menu.
+    // The whoosh of the batter's bat: any fast move towards the field. While a pitch is on its way only a real
+    // swing at it sounds (BattingServer), so that nobody hears a swing and then a ball called. Clients are told
+    // for the debug menu.
     public class SwingDetector : MonoBehaviour
     {
         public const float SWING_THRESHOLD = 8f;   // rad/s angular velocity
@@ -25,10 +26,6 @@ namespace PuckBaseball
 
         // Per-stick: time of last detected swing
         private readonly Dictionary<Stick, float> cooldowns = new Dictionary<Stick, float>();
-
-        // Expose active sticks so BallManager can do last-touch proximity checks
-        public static IEnumerable<Stick> ActiveSticks =>
-            instance != null ? (IEnumerable<Stick>)instance.cooldowns.Keys : Enumerable.Empty<Stick>();
 
         // Public read-outs for the debug menu — updated on both server and clients
         public static int    TotalSwings { get; private set; } = 0;
@@ -137,7 +134,7 @@ namespace PuckBaseball
         private void FixedUpdate()
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
-            if (!BatterManager.CurrentBatterClientId.HasValue) return;
+            if (!BatterManager.CurrentBatterClientId.HasValue || StrikeZone.IsPitchActive) return;
 
             ulong batterId = BatterManager.CurrentBatterClientId.Value;
             if (BotIdentity.IsFakeClientId(batterId)) return;
@@ -161,6 +158,14 @@ namespace PuckBaseball
                 cooldowns[stick] = Time.time;
                 RegisterSwing(stick, angVel);
             }
+        }
+
+        // Called by BattingServer for a swing at a pitch.
+        public static void OnSwing(Player batter, float velocity)
+        {
+            if (instance == null || batter?.Stick == null) return;
+            instance.cooldowns[batter.Stick] = Time.time;
+            RegisterSwing(batter.Stick, velocity);
         }
 
         private static void RegisterSwing(Stick stick, float velocity)

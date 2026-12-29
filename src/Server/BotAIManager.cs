@@ -79,10 +79,14 @@ namespace PuckBaseball
         private const float BOT_FIELDER_COVER_RESELECT_SECONDS = 0.75f;
         private const float BOT_FIELDER_COVER_ARRIVE_DIST = 1.2f;
         private const float BOT_FIELDER_RECEIVE_DIST = 2.4f;
-        private const float HUMAN_COVER_DIST = 5f;          // a person this close to the base covers it
+        private const float HUMAN_COVER_DIST = 4f;          // a person this close to the base covers it
+        private const float ON_THE_WAY = 3f;                // m/s; one who comes slower than that is just walking about
+        private const float NOBODY = 99f;                   // seconds, for a base that nobody covers
+        private const float RELAY_GAIN = 8f;                // metres closer to the mound, or it isn't worth it
+        private const float RELAY_SPEED = 22f;              // m/s; easy to take
         private const float PICKOFF_DELAY = 1.2f;           // bot pitcher looks at the runners
         private const float PICKOFF_CHANCE = 0.12f;         // ... and throws, per pitch
-        private const int   MOUND = -2;                     // BotDefensivePlay.BaseIndex
+        private const int   MOUND = -2, RELAY = -3;         // BotDefensivePlay.BaseIndex
 
         // ── State ────────────────────────────────────────────────────────────
         private static bool  swingFired     = false;
@@ -138,6 +142,7 @@ namespace PuckBaseball
             public bool IsForce;      // the ball at the base is enough, nobody has to tag
             public float ThrowSeconds;
             public float CoverSeconds; // until a second fielder is there
+            public float Speed;       // m/s
         }
 
         private static BotAIManager instance;
@@ -210,7 +215,6 @@ namespace PuckBaseball
             prePitchTimer = 0f;
             pitcherHitProtectUntil = -1f;
             ClearActiveBotSwing(resetStick: true);
-            DecideSteals();
         }
 
         public static void OnBattedBallHit()
@@ -279,8 +283,7 @@ namespace PuckBaseball
             return gm != null && gm.Phase != GamePhase.Warmup;
         }
         // Rules:
-        //   Runners        → always free, so they can lead off and steal; what they may take is up to
-        //                    BaseRunnerTracker
+        //   Runners        → always free, so they can lead off and run; how far is up to BaseRunnerTracker
         //   Bench (batting team, not runner, not batter) → always locked
         //   Batter         → locked in the box until they hit the ball (BattingServer)
         //   Fielders       → humans always free, so they can shift and cover bases for a pickoff;
@@ -466,6 +469,7 @@ namespace PuckBaseball
             // so the human sees how long they have left.
             float delay = isBotPitcher ? AUTO_PITCH_DELAY : HUMAN_PITCHER_FALLBACK_DELAY;
             prePitchTimer += Time.deltaTime;
+            if (PitchingServer.SecondsToWait > 0f) delay = Mathf.Max(delay, prePitchTimer + PitchingServer.SecondsToWait);
 
             if (isBotPitcher && BotPitcherChecksRunners(pitcherId.Value)) return;
 
@@ -505,11 +509,10 @@ namespace PuckBaseball
             foreach (ulong id in BaseRunnerTracker.GetLiveRunners())
             {
                 if (BaseRunnerTracker.IsOnOwnBase(id) || !BaseRunnerTracker.TryGetRunnerLastBase(id, out int last)) continue;
-                NearestFielder(GetBasePos(last), pitcher, out float cover);
-                if (cover > HUMAN_COVER_DIST || UnityEngine.Random.value > PICKOFF_CHANCE) continue;
+                if (CoverSeconds(GetBasePos(last), pitcher) > 0f || UnityEngine.Random.value > PICKOFF_CHANCE) continue;
 
                 BallManager.Server_GiveToFieldingTeam();
-                BaseRunnerTracker.BeginPlay($"pickoff throw to {BaseRunnerTracker.GetBaseName(last)}", steal: true);
+                BaseRunnerTracker.BeginPlay($"pickoff throw to {BaseRunnerTracker.GetBaseName(last)}", pickoff: true);
                 ThrowBall(BallManager.CurrentBall, pitcher.Stick, GetBasePos(last));
                 return true;
             }
@@ -716,7 +719,7 @@ namespace PuckBaseball
                 side.y = 0f;
                 rb.linearVelocity = Vector3.zero;
                 rb.angularVelocity = Vector3.zero;
-                ball.transform.position = rb.position = new Vector3(pos.x, 0.3f, pos.z) + side.normalized;
+                ball.transform.position = rb.position = BallManager.AboveGround(new Vector3(pos.x, 0.3f, pos.z) + side.normalized);
                 BallManager.RegisterStickControl(player.Stick, "bot-receive");
                 throwArrives = 0f;
                 nextFielderSelectTime = 0f;
@@ -778,6 +781,33 @@ namespace PuckBaseball
                     && FlatDistance(player.PlayerBody.transform.position, target) <= HUMAN_COVER_DIST)
                     return true;
             return false;
+        }
+
+        // Until somebody can take a throw there. Bots run to a base that is needed. People only count if they
+        // are there or on their way: a ball thrown to an empty base gives the runners everything.
+        private static float CoverSeconds(Vector3 target, Player thrower)
+        {
+            float best = NOBODY;
+            foreach (var player in PuckPlayers.All)
+            {
+                Rigidbody rb = player.PlayerBody != null ? player.PlayerBody.Rigidbody : null;
+                if (player == thrower || rb == null || player.Team != InningManager.FieldingTeam) continue;
+                Vector3 way = target - rb.position;
+                way.y = 0f;
+                float seconds;
+                if (BotIdentity.IsFakeClientId(player.OwnerClientId))
+                {
+                    if (!IsEligibleBotFielder(player)) continue;
+                    seconds = Mathf.Max(0f, way.magnitude - BaseRunnerTracker.BASE_RADIUS) / FIELD_SPEED;
+                }
+                else
+                {
+                    float left = Mathf.Max(0f, way.magnitude - HUMAN_COVER_DIST), coming = Vector3.Dot(rb.linearVelocity, way.normalized);
+                    seconds = left <= 0f ? 0f : coming > ON_THE_WAY ? left / coming : NOBODY;
+                }
+                best = Mathf.Min(best, seconds);
+            }
+            return best;
         }
 
         private static ulong SelectCoverFielder(Vector3 target, ulong primaryFielderId)
@@ -853,9 +883,8 @@ namespace PuckBaseball
                 }
 
                 Vector3 target = GetBasePos(baseIdx);
-                NearestFielder(target, thrower, out float cover);
                 float throwSeconds = FlatDistance(ballPos, target) / FIELD_THROW_SPEED;
-                float coverSeconds = Mathf.Max(0f, cover - BaseRunnerTracker.BASE_RADIUS) / FIELD_SPEED;
+                float coverSeconds = CoverSeconds(target, thrower);
                 float ready = 0.5f + (force ? throwSeconds : Mathf.Max(throwSeconds, coverSeconds));
                 float spare = EstimateRun(runner, target) - ready;
 
@@ -873,28 +902,38 @@ namespace PuckBaseball
                     Score = score,
                     IsForce = force,
                     ThrowSeconds = throwSeconds,
-                    CoverSeconds = coverSeconds
+                    CoverSeconds = coverSeconds,
+                    Speed = FIELD_THROW_SPEED
                 };
             }
 
             // Until the ball is down the batter isn't a runner yet, but he is on his way to 1B.
             if (!best.HasTarget && FoulDetector.BallInPlay)
-                best = new BotDefensivePlay { HasTarget = true, Target = Pos1B, BaseIndex = 1, RunnerId = ulong.MaxValue, Reason = "batter", IsForce = true };
+                best = new BotDefensivePlay { HasTarget = true, Target = Pos1B, BaseIndex = 1, RunnerId = ulong.MaxValue, Reason = "batter", IsForce = true, Speed = FIELD_THROW_SPEED };
 
-            // Runners off their base but nobody to get out: the ball back on the mound ends the play.
+            // Runners off their base but nobody to get out, or nobody there to do it: the ball back on the mound
+            // ends the play. If the pitcher has left it, whoever is closest to it gets the ball.
             if ((!best.HasTarget || (!best.IsForce && best.Score < -15f)) && anyoneOff)
             {
-                Vector3 mound = BallManager.MoundPosition;
-                NearestFielder(mound, thrower, out float cover);
+                Vector3 target = BallManager.MoundPosition;
+                float cover = CoverSeconds(target, thrower);
+                bool covered = cover <= FlatDistance(ballPos, target) / RELAY_SPEED;
+                if (!covered)
+                {
+                    Player relay = NearestFielder(target, thrower, out float off);
+                    if (relay == null || off > FlatDistance(ballPos, target) - RELAY_GAIN) return default;
+                    target = new Vector3(relay.PlayerBody.transform.position.x, target.y, relay.PlayerBody.transform.position.z);
+                }
                 best = new BotDefensivePlay
                 {
                     HasTarget = true,
-                    Target = mound,
-                    BaseIndex = MOUND,
+                    Target = target,
+                    BaseIndex = covered ? MOUND : RELAY,
                     RunnerId = ulong.MaxValue,
-                    Reason = "back to the mound",
-                    ThrowSeconds = FlatDistance(ballPos, mound) / FIELD_THROW_SPEED,
-                    CoverSeconds = Mathf.Max(0f, cover - BaseRunnerTracker.BASE_RADIUS) / FIELD_SPEED
+                    Reason = "nobody to get out",
+                    ThrowSeconds = FlatDistance(ballPos, target) / RELAY_SPEED,
+                    CoverSeconds = covered ? cover : 0f,
+                    Speed = RELAY_SPEED
                 };
             }
 
@@ -1036,12 +1075,11 @@ namespace PuckBaseball
             if (state?.Ball?.Rigidbody == null || state.Stick == null) return;
             if (!state.PlannedPlay.HasTarget || !IsWorthThrowing(state.PlannedPlay)) return;
 
-            float speed = ThrowBall(state.Ball, state.Stick, state.PlannedPlay.Target);
+            float speed = ThrowBall(state.Ball, state.Stick, state.PlannedPlay.Target, state.PlannedPlay.Speed);
             if (speed <= 0f) return;
 
-            string targetName = state.PlannedPlay.BaseIndex >= 0
-                ? BaseRunnerTracker.GetBaseName(state.PlannedPlay.BaseIndex)
-                : "the mound";
+            int baseIdx = state.PlannedPlay.BaseIndex;
+            string targetName = baseIdx >= 0 ? BaseRunnerTracker.GetBaseName(baseIdx) : baseIdx == MOUND ? "the mound" : "a teammate";
             Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {state.Fielder.Username} throws to {targetName} ({state.PlannedPlay.Reason}) speed={speed:F1}");
         }
 
@@ -1071,7 +1109,7 @@ namespace PuckBaseball
             rb.position = release;
             rb.linearVelocity = velocity;
             rb.angularVelocity = Vector3.Cross(Vector3.up, delta).normalized * BOT_FIELDER_THROW_SPIN;
-            BallManager.RegisterStickControl(stick, "bot-throw");
+            BallManager.RegisterStickControl(stick, "bot-throw", thrown: true);
             throwArrives = Time.time + seconds + 0.15f;
             return velocity.magnitude;
         }

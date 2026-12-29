@@ -4,7 +4,7 @@ Concise guidance for coding agents working in this repo.
 
 ## Project
 
-`puck-baseball` is a Puck mod that adds a `baseball` game mode with its own stadium. Running, stealing and the bots are modelled on Roblox HCBB; the rules are listed in `CLAUDE.md`. It must change nothing while another mode is played. Puck is Unity/Netcode-based, mouse + keyboard only.
+`puck-baseball` is a Puck mod that adds a `baseball` game mode with its own stadium. Running and the bots are modelled on Roblox HCBB, without stealing; the rules are listed in `CLAUDE.md`. It must change nothing while another mode is played. Puck is Unity/Netcode-based, mouse + keyboard only.
 
 Authoritative references:
 - Decompiled Puck source: `C:\Users\kyle\Developer\PuckMods\Puck\`

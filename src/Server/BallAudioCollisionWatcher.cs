@@ -93,8 +93,15 @@ namespace PuckBaseball
             // Not a pitch that has been called already and only flies on to the catcher
             if (puck == null || puck != BallManager.CurrentBall) return;
             PitchingServer.OnBallTouched();
-            if (stick != null)
-                BallManager.TryRegisterStickPlay(stick, "stick-collision");
+            BallManager.RegisterTouch(GetOtherPlayer(collision, stick), stick);
+        }
+
+        // Someone who has the ball at their stick throws it without a new contact.
+        private void OnCollisionExit(Collision collision)
+        {
+            if (NetworkManager.Singleton?.IsServer != true || puck == null || puck != BallManager.CurrentBall) return;
+            Stick stick = GetOtherStick(collision);
+            if (stick != null) BallManager.RegisterTouch(stick.Player, stick);
         }
 
         private static Stick GetOtherStick(Collision collision)

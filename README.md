@@ -1,6 +1,6 @@
 # puck-baseball
 
-A baseball game mode for [Puck](https://store.steampowered.com/app/2994020/Puck/): physics baseball in a custom stadium, played with mouse and keyboard. Running, stealing and the bots are modelled on Roblox HCBB.
+A baseball game mode for [Puck](https://store.steampowered.com/app/2994020/Puck/): physics baseball in a custom stadium, played with mouse and keyboard. Running and the bots are modelled on Roblox HCBB.
 
 ## Playing
 
@@ -22,7 +22,9 @@ The pitcher has the ball at the end of the stick. Hold left click, swing the bal
 | Tailer | breaks right |
 | Floater | slow, to fool the batter |
 
-With runners on base, face a base instead of the plate to throw there. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
+After each pitch the batter gets 3 seconds to be ready for the next one, and a new batter gets 5. Both of you see the time count down, and nobody can pitch before it is over.
+
+To catch a runner who has left a base, face that base instead of the plate and throw there. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
 
 The pitcher, the batter and the catcher see the strike zone and where the last pitch came past.
 
@@ -32,19 +34,21 @@ Hold the bat back, and swing it just before the ball gets to the plate. Early pu
 
 - The scroll wheel moves the bat a little closer to you or further out, for pitches on the inside and the outside.
 - The movement keys take small steps in the box.
-- A bat that is only held out is a bunt.
+- To bunt, hold the bat out over the plate and keep your stop key down (ALT, unless you changed it). Without that key a bat you don't swing lets the ball through.
 
-You have one swing for each pitch. A miss is a strike, also if you swing just after the ball. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first.
+You have one swing for each pitch. A miss is a strike, also if you swing just after the ball. If you stop the bat before it has come past the middle, it wasn't a swing. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first.
 
 The white lines are fair. A ball in the air counts where it lands, one on the ground where it passes first or third base, stops, or is touched by a fielder. After a foul you are still in the box, as after a strike or a ball.
 
-Until the ball is hit nobody can get into the circle around the batter, and only the pitcher can stand between the mound and the plate. A pitch flies through everyone in its way.
+Until the ball is hit a yellow line 9 metres around home plate keeps everyone out, and only the pitcher can stand between the mound and the plate. The catcher has a place behind the plate, too far back for any stick to reach the batter. A pitch flies through everyone in its way.
 
 ### Running
 
-Run for first base when the ball lands fair. On a base, take a few steps towards the next one. You can only run for it once the pitch is thrown, and then it doesn't matter whether that pitch is a ball or a strike.
+Run for first base when the ball lands fair, and on to the next bases if you think you can make it.
 
-Nobody can block a runner. Fielders and the ball go right through you, so they have to get you out with the ball: at the base you must go to, or next to you while you are off base.
+There is no stealing. On a base you can take a few steps towards the next one, but you get no further until somebody hits the ball. While you are off your base the pitcher can throw there to get you out. If a fly ball is caught, go back and touch your base before you run on.
+
+Nobody can block a runner. Fielders and the ball go right through you, so they have to get you out with the ball: at the base you must go to, or next to you while you are off base. A hit that rolls over a base gets nobody out until a fielder has the ball.
 
 ## Prerequisites
 
@@ -115,7 +119,7 @@ tools/
 ## Gameplay Features
 
 - Full 9-inning game with outs, balls, strikes, walks, fair/foul detection, extra innings and walk-offs
-- Free base running: leads, steals, pickoffs, force and tag outs, double plays, tagging up, overrunning first
+- Free base running once the ball is hit: extra bases, force and tag outs, double plays, tagging up, overrunning first. Before that short leads and pickoffs, but no stealing
 - Home runs and ground rule doubles
 - Pitching by hand: five kinds of pitch, and the speed and name of each one on screen
 - The batter has a baseball bat instead of the hockey stick, and the server works out where it sends the ball
@@ -130,10 +134,9 @@ tools/
 
 ### Bot Runners and Fielders
 
-- **Stealing**: a bot may go for 2B or 3B on any pitch (10% / 4%, more without a catcher) and only turns back if the ball is already waiting
 - **Extra bases**: runners compare their time to the next base with the defence's
 - **Fly balls**: runners wait on the base if the ball can be caught, and go when it can't
-- **Fielding**: the fielder who can have the ball first goes for it, another covers the base, and throws go to where an out is possible
+- **Fielding**: the fielder who can have the ball first goes for it, another covers the base, and throws go to where an out is possible. If nobody is there to take the throw, the ball goes back towards the mound
 
 ### Bot Batter AI
 
