@@ -14,8 +14,9 @@ namespace PuckBaseball
     // transitions, and the network broadcast.
     //
     // A player's baseball position is the real one. The game's own PlayerPosition
-    // slots only mirror it: there are six a team, so outfielders have none. The
-    // mirror is what the game shows on its position-select screen and scoreboard.
+    // slots only mirror it: there are six a team, and our own stand in for the
+    // outfield (SpawnPointManager). The mirror is what the game shows on its
+    // position-select screen and scoreboard, and what other mods go by.
     public static partial class PositionManager
     {
         // Per-team claim tracking — only populated on the server side.
@@ -290,12 +291,13 @@ namespace PuckBaseball
             if (!BallManager.IsWarmupPhase() && team == InningManager.FieldingTeam) GameTips.Fielder(player);
         }
 
-        // Claims the game's slot for this position, if it has one, and gives up any other.
+        // Claims the game's slot for this position, if it has one, and gives up any other. Our own for the
+        // outfield follow the claims by themselves (SpawnPointManager.ShowOutfieldClaims).
         private static void MirrorPuckSlot(Player player, PlayerTeam team, BaseballPosition pos)
         {
-            var slot = PuckApiCompat.GetPlayerPositions(team)
-                .FirstOrDefault(s => s.GetComponent<NetworkObject>() != null && SpawnPointManager.LabelToPosition(s.Name) == pos);
-            var previous = player.PlayerPosition;
+            var slots = PuckApiCompat.GetPlayerPositions(team).Where(s => s.GetComponent<NetworkObject>() != null).ToList();
+            var slot = slots.FirstOrDefault(s => SpawnPointManager.LabelToPosition(s.Name) == pos);
+            var previous = slots.FirstOrDefault(s => s.ClaimedByPlayer == player);
             if (slot == previous) return;
             if (slot != null) slot.Server_Claim(player);
             if (previous != null) previous.Server_Unclaim();

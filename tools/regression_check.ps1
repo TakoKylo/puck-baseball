@@ -245,6 +245,13 @@ Assert-Contains "A bot's client goes with the bot" $debugCommands "RemoveBot\(pl
 Assert-Contains "No bot comes after the bots are cleared" $debugCommands "void ClearBots\(\)\s*\{[^}]*StopAllCoroutines\(\);\s*botFillInProgress = false;" "one that was still on its way would be left in the next game mode"
 Assert-Contains "A position people leave gets its bot back" $debugCommands "void Update\(\)[\s\S]*?BaseballState\.PrePitch && Managers\.Game\?\.Phase == GamePhase\.Play\) FillGaps\(\);" "without a pitcher the next pitch never comes"
 
+Write-Host "`nCharacters and positions" -ForegroundColor Cyan
+Assert-Contains "No character stays when its player leaves the field" (Read-RepoText "src\Server\BaseballGameMode.cs") "void HandlePlayerPhaseChanged\([\s\S]*?PuckApiCompat\.DespawnCharacter\(player\);[\s\S]*?newPhase != PlayerPhase\.Play" "the game overlooks one without a stick, and its camera then holds the player's view at home plate"
+Assert-Contains "No character stays when its bot goes" $debugCommands "void RemoveBot\([\s\S]*?PuckApiCompat\.DespawnCharacter\(bot\);[\s\S]*?BotManager\.Server_DespawnBot\(bot\);" "the game overlooks one without a stick"
+Assert-Contains "The camera goes with an old body" (Read-RepoText "src\Shared\PlayerCharacterCleanup.cs") "GetComponentsInChildren<NetworkObject>\(true\)\)[\s\S]*?part\.Despawn\(true\);[\s\S]*?networkObject\.Despawn\(true\);" "camera and stick positioner are objects of their own, and stay if only the body goes"
+Assert-Contains "Outfielders have a position object on the server" $spawnPointManager "void CreateOutfieldPositions\(\)\s*\{\s*if \(NetworkManager\.Singleton == null\) return;" "other mods read Player.PlayerPosition in every physics step, and without it outfielders couldn't move"
+Assert-Contains "Leaving the field is no way around an out" $baseRunner "void PruneMissingRunners\(\)[\s\S]*?CurrentState == BaseballState\.InPlay\)\s*\{\s*RecordOut\(" "a runner about to be out could just open position select"
+
 Write-Host "`nIn-game diagnostics hooks" -ForegroundColor Cyan
 Assert-FileExists "BaseballDiagnostics file exists" "src\Server\BaseballDiagnostics.cs"
 Assert-Contains "Mode starts diagnostics" $baseballMode "BaseballDiagnostics\.Initialize," "starting baseball should start server diagnostics"

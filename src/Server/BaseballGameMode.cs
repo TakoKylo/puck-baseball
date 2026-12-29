@@ -161,6 +161,9 @@ namespace PuckBaseball
 
         protected override void HandlePlayerPhaseChanged(Player player, PlayerPhase oldPhase, PlayerPhase newPhase)
         {
+            // Nobody keeps their character when the phase changes. One that the game overlooks would leave its
+            // camera behind, and the player's view with it.
+            PuckApiCompat.DespawnCharacter(player);
             if (newPhase != PlayerPhase.Play)
             {
                 base.HandlePlayerPhaseChanged(player, oldPhase, newPhase);

@@ -460,7 +460,7 @@ namespace PuckBaseball
             if (checkTimer < CHECK_INTERVAL) return;
             checkTimer = 0f;
 
-            PruneDisconnectedRunners();
+            PruneMissingRunners();
             ShowOccupiedBases();
 
             if (!BallManager.IsBallLive) return;
@@ -714,14 +714,23 @@ namespace PuckBaseball
             AtBatManager.Server_Resend();
         }
 
-        // Drop runners whose player or body has disappeared. Runs every tick so stale
-        // entries don't pile up outside the InPlay window.
-        private static void PruneDisconnectedRunners()
+        // Drop runners whose player or body has disappeared: they left the server or went back to position
+        // select. Runs every tick so stale entries don't pile up outside the InPlay window.
+        private static void PruneMissingRunners()
         {
             foreach (ulong id in liveRunners.Where(id => PuckPlayers.ByClientId(id)?.PlayerBody == null).ToArray())
             {
+                if (!liveRunners.Contains(id)) return; // the one before was the third out
+                // Position select is no way around an out. While the ball is in the air nothing counts yet.
+                bool stillHere = PuckPlayers.ByClientId(id) != null;
+                if (stillHere && FoulDetector.BallInPlay) continue;
+                if (stillHere && GameStateManager.CurrentState == BaseballState.InPlay)
+                {
+                    RecordOut(id, "is out for leaving the field");
+                    continue;
+                }
                 Forget(id);
-                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: pruned disconnected runner id:{id}");
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: pruned missing runner id:{id}");
             }
         }
 

@@ -519,6 +519,7 @@ namespace PuckBaseball
             try
             {
                 PositionManager.ClearPlayerClaimAcrossTeams(id);
+                PuckApiCompat.DespawnCharacter(bot);
                 BotManager.Server_DespawnBot(bot);
             }
             catch (Exception ex)

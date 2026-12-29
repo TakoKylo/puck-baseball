@@ -161,6 +161,7 @@ Running and the bots follow Roblox HCBB where its rules are known, and normal ba
 - A ball that comes to rest out of the pitcher's reach (2.7 m from the pitcher, not from the mound) goes back to the mound after 2 s. The ground has no friction, so `SettleOnMound` brakes a slow ball there.
 - Force out: a fielder has the ball at the base, or has thrown it there (`DefencePlaysBase`). A hit that rolls over the base or bounces off somebody gets nobody out. Tag: a slow ball with a fielder near it, next to a runner who is off base. The batter may overrun 1B.
 - On a caught fly runners must tag up, and can be doubled off. No run counts if the third out is a force.
+- A runner who goes to position select or changes teams gives up their base. During a play they are out (`BaseRunnerTracker.PruneMissingRunners`).
 - Over the fence in the air is a home run, after a bounce two bases for everyone. Into the stands is a foul.
 - Red bats last. From the last inning on, the game ends as soon as the team that is behind has no turn left: no bottom half if Red leads after the top, and a walk-off when a play ends with Red ahead. Ties go on, and Red always gets its turn in an extra inning.
 - An out doesn't end the play. It ends when all runners stand on bases, the ball is back on the mound and nobody is going, or nobody moves for 10 s.
@@ -187,6 +188,8 @@ Running and the bots follow Roblox HCBB where its rules are known, and normal ba
 - Being near the ball is not a touch. Only a contact is (`BallAudioCollisionWatcher`, `BallManager.RegisterTouch`), and only a swing of the stick makes it a throw. Otherwise a hit past a fielder gets the batter out.
 - `CheckAutoPitch` may add to the pitch clock only while `SecondsToWait` is above 0. Otherwise it never runs out for someone who holds the pitch button.
 - Human fielders keep stick control when unlocked.
+- Take characters away with `PuckApiCompat.DespawnCharacter`. To the game a character without a stick is none, and runners and the bench have no stick: it leaves them standing when their player goes to position select. Their old camera then holds the player's view at home plate, and every camera too many makes them look around faster.
+- Everyone on the field has a `Player.PlayerPosition`, on the server too. The game has six a team, so outfielders get stand-ins from `SpawnPointManager`. Other mods take it for granted: CompetitiveAdjustments reads it in every physics step, and without it no outfielder could move.
 - The netcode makes up a client for each bot. The game counts its clients for the server browser and turns people away when they fill the server, so `FreePlace` takes bots off that list. Take a bot away with `RemoveBot` only: if just its player goes, the client stays, also after baseball.
 - The ball in the pitcher's hand is kinematic and has no collisions. Whatever else moves the ball between pitches calls `PitchingServer.LetGo()` first.
 - The ball lies 0.612 m high on the mound. One that is put lower starts inside the ground, which kicks it up or lets it fall through, and that ends the play without a result. `BallManager.AboveGround` gives the right height for any spot.

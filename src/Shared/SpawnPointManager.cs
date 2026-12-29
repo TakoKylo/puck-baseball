@@ -245,15 +245,17 @@ namespace PuckBaseball
         private static void OnPlayerSpawned(PlayerSpawned _) => ShowOutfieldClaims();
         private static void OnPlayerGameStateChanged(PlayerGameStateChanged _) => ShowOutfieldClaims();
 
-        // The game has six position objects a team, so on clients three more a team stand in for the
-        // outfield. They have no NetworkObject: they only make the position-select screen, the HUD and
-        // the scoreboard show the outfield like any other position. Clicks on them are handled by
-        // PositionSelectPatches.
+        // The game has six position objects a team, so three more a team stand in for the outfield. They have
+        // no NetworkObject. On clients they make the position-select screen, the HUD and the scoreboard show
+        // the outfield like any other position. Clicks on them are handled by PositionSelectPatches.
+        // On the server they give outfielders a Player.PlayerPosition like everyone else's. Other mods take
+        // for granted that whoever is on the field has one: CompetitiveAdjustments reads it in every physics
+        // step, and without it outfielders couldn't move.
         private static readonly List<PlayerPosition> outfieldSlots = new List<PlayerPosition>();
 
         private static void CreateOutfieldPositions()
         {
-            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsClient) return;
+            if (NetworkManager.Singleton == null) return;
 
             CleanupOutfieldPositions();
 
@@ -271,6 +273,7 @@ namespace PuckBaseball
                     pp.Role = PlayerRole.Attacker;
                     go.transform.position = Spawns[pos];
                     outfieldSlots.Add(pp);
+                    if (!NetworkManager.Singleton.IsClient) continue; // nobody there looks for free positions
                     PlayerRegistry.AddPosition(pp);
                     EventManager.Trigger(new PlayerPositionSpawned(pp));
                 }

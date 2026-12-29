@@ -78,6 +78,13 @@ namespace PuckBaseball
             player.Server_SpawnCharacter(position, rotation, role);
         }
 
+        // To the game a character without a stick is none: it leaves it standing when the player goes back to
+        // position select, or a bot goes. Runners and the bench have no stick.
+        public static void DespawnCharacter(Player player)
+        {
+            if (IsCharacterPartiallySpawned(player)) player.Server_DespawnCharacter();
+        }
+
         private static bool IsCharacterFullySpawned(Player player)
         {
             return player != null

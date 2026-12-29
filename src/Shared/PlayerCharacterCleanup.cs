@@ -71,6 +71,10 @@ namespace PuckBaseball
                 && networkObject != null
                 && networkObject.IsSpawned)
             {
+                // The camera and the stick positioner on it are objects of their own, and would stay. A client
+                // shows the player's oldest camera, and looks around faster with every one too many.
+                foreach (NetworkObject part in networkObject.GetComponentsInChildren<NetworkObject>(true))
+                    if (part != networkObject && part.IsSpawned) part.Despawn(true);
                 networkObject.Despawn(true);
                 return;
             }
