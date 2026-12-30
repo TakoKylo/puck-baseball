@@ -15,6 +15,8 @@ namespace PuckBaseball
         private static DebugCommandHandler instance;
 
         private static List<Player> fakePlayers = new List<Player>();
+        // Counts on when the bots are cleared. The clients of the old ones go at the end of the frame, and would
+        // take new bots with the same ids along.
         private static int botIndex = 0;
 
         // Message names live in Shared/DebugProtocol.cs so the client (DebugMenu)
@@ -88,17 +90,18 @@ namespace PuckBaseball
         private static void OnGamePhaseChanged(GameStateChanged msg)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
-            if (!PuckApiCompat.TryGetGamePhaseChange(msg, out _, out var phase)) return;
+            if (!PuckApiCompat.TryGetGamePhaseChange(msg, out var before, out var phase)) return;
 
             if (phase == GamePhase.Warmup)
             {
                 // Clear bots on warmup so restarts get a clean slate
                 ClearBots();
             }
-            else if (phase == GamePhase.FaceOff && fakePlayers.Count == 0)
+            else if (before == GamePhase.Warmup || phase == GamePhase.FaceOff && fakePlayers.Count == 0)
             {
-                // First FaceOff of this match — auto-fill unclaimed positions,
-                // then refresh batting/fielding setup so bots are positioned correctly.
+                // The match begins: auto-fill unclaimed positions, then refresh the
+                // batting/fielding setup so bots are positioned correctly. Some may be
+                // there since the warmup ("Fill All Positions" in the debug menu).
                 if (CountRealPlayers() == 0)
                     return;
 
@@ -106,8 +109,8 @@ namespace PuckBaseball
             }
         }
 
-        // Single flag for the entire bot-spawn pipeline (initial FaceOff
-        // auto-fill + per-PrePitch top-off). FillBots has a check-then-spawn
+        // Single flag for the entire bot-spawn pipeline (auto-fill before the
+        // first inning + per-PrePitch top-off). FillBots has a check-then-spawn
         // gap per slot — without this guard, two concurrent invocations could
         // both see an empty slot and double-spawn bots into it.
         private static bool botFillInProgress = false;
@@ -128,6 +131,7 @@ namespace PuckBaseball
             SpawnPointManager.TeleportFieldingTeamToSpawns();
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: auto-fill complete, {fakePlayers.Count} bots active");
             botFillInProgress = false;
+            SceneServer.Opening();
         }
 
         // PrePitch top-off: respawn bots at any Pitcher/OF slot that's gone
@@ -159,8 +163,7 @@ namespace PuckBaseball
             if (CountRealPlayers() == 0) return;
 
             // Skip during warmup — the warmup guard in BallManager etc. expects
-            // no bot churn there, and AutoFillBots already handles the first
-            // FaceOff after warmup ends.
+            // no bot churn there, and AutoFillBots handles the end of it.
             var gm = Managers.Game;
             if (gm != null && gm.Phase == GamePhase.Warmup) return;
 
@@ -389,7 +392,7 @@ namespace PuckBaseball
 
                     try
                     {
-                        ulong fakeId = 8888888UL + (ulong)botIndex++;
+                        ulong fakeId = BotIdentity.FirstFakeClientId + (ulong)(botIndex++ % BotIdentity.MaxFakeClients);
                         string posLabel = pos.ToString();
                         string teamLabel = team == PlayerTeam.Blue ? "B" : "R";
                         string botName = $"{teamLabel}_{posLabel}";
@@ -499,7 +502,6 @@ namespace PuckBaseball
                 clearingBots = false;
             }
             fakePlayers.Clear();
-            botIndex = 0;
             Debug.Log($"[{Plugin.MOD_NAME}] DebugCommandHandler: bots cleared");
         }
 

@@ -23,13 +23,16 @@ namespace PuckBaseball
                 { GamePhase.GameOver, 15 },
                 { GamePhase.PostGame, 10 },
             };
-            maxPeriods = 9;
+            maxPeriods = 7;
             goalSlowMotion = false;
             goalieCreaseProtection = false;
         }
 
         // Regulation innings. A tie goes to extra innings.
-        public int innings { get; set; } = 9;
+        public int innings { get; set; } = 7;
+
+        // Raised when a default changes that stands in every server's file already (BaseballGameMode.UpdateFile).
+        public int version { get; set; } = 2;
     }
 }
 #endif

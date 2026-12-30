@@ -34,13 +34,6 @@ namespace PuckBaseball
 
         public static string Team(PlayerTeam team) => PlayerUtils.WrapInTeamColor(team.ToString(), team);
 
-        // Send this before the out is counted: it says how many there are with it.
-        public static void Out(string text)
-        {
-            int outs = InningManager.Outs + 1;
-            Send($"[OUT] {text} ({outs} {(outs == 1 ? "out" : "outs")})", Red);
-        }
-
         // To one player only.
         public static void Tell(ulong clientId, string message, string color = Gold)
         {

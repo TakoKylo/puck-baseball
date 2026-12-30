@@ -46,7 +46,6 @@ namespace PuckBaseball
         private const float BOT_HIT_SPEED = 29.4f;
         private const float AUTO_PITCH_DELAY = 3f;
         private const float HUMAN_PITCHER_FALLBACK_DELAY = 15f; // pitch-clock auto-pitch deadline for human pitchers
-        private const float WINDUP_GRACE = 4f;                  // ... and more for someone who is about to throw
         private static float lastPitchClockBroadcast = -1f;
         private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
@@ -484,7 +483,6 @@ namespace PuckBaseball
             }
 
             if (isBotPitcher) PitchingServer.MoveBotArm(pitcherId.Value, delay - prePitchTimer);
-            else if (PitchingServer.IsWindingUp) delay += WINDUP_GRACE;
 
             if (prePitchTimer >= delay)
             {
@@ -499,7 +497,7 @@ namespace PuckBaseball
         // Now and then a bot pitcher throws to a base with a lead runner, if someone is there to take the ball.
         private static bool BotPitcherChecksRunners(ulong pitcherId)
         {
-            if (PitchRecorder.IsPlaying || !BaseRunnerTracker.HasRunners) return false;
+            if (PitchRecorder.IsPlaying || !BaseRunnerTracker.HasRunners || SceneServer.IsRunning) return false;
 
             if (pickoffConsidered || prePitchTimer < PICKOFF_DELAY) return false;
             pickoffConsidered = true;
@@ -521,13 +519,13 @@ namespace PuckBaseball
 
         // Pushes the current pitch-clock state to every client. Throttled to
         // PITCH_CLOCK_BROADCAST_INTERVAL so it doesn't flood the named-message
-        // channel; the special "hide" broadcast always goes out so clients
-        // clear the UI promptly when the pitch fires or state leaves PrePitch.
+        // channel; the "hide" broadcast goes out at once when the pitch fires or
+        // state leaves PrePitch, and only then. A client starts without a clock.
         private static void BroadcastPitchClock(byte remainingSeconds, bool visible)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
             var messaging = NetworkManager.Singleton.CustomMessagingManager;
-            if (messaging == null) return;
+            if (messaging == null || !visible && lastPitchClockBroadcast < 0f) return;
 
             float now = Time.time;
             if (visible && lastPitchClockBroadcast >= 0f && now - lastPitchClockBroadcast < PITCH_CLOCK_BROADCAST_INTERVAL)

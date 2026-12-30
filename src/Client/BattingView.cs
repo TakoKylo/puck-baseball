@@ -102,7 +102,7 @@ namespace PuckBaseball
 
         private void ShowLine(Player me, Player batter)
         {
-            bool shown = batter != null && batter != me && me != null && me.PlayerBody != null
+            bool shown = !SceneView.IsCovering && batter != null && batter != me && me != null && me.PlayerBody != null
                 && Flat(me.PlayerBody.transform.position - Batting.RoomCentre).magnitude <= LINE_NEAR;
             if (line == null)
             {

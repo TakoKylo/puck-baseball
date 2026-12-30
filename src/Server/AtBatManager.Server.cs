@@ -10,15 +10,11 @@ namespace PuckBaseball
     public static partial class AtBatManager
     {
         // ── At-bat events ────────────────────────────────────────────────────
-        // Balls, strikes and fouls stay out of the chat: the splash and the count already show them.
+        // Balls, strikes and fouls are no news: the splash and the count already show them.
 
-        private static string BatterName(string playerName)
-        {
-            if (BatterManager.CurrentBatterClientId.HasValue) return GameChat.Name(BatterManager.CurrentBatterClientId.Value);
-            return string.IsNullOrEmpty(playerName) ? "The batter" : playerName;
-        }
+        private static ulong Batter => BatterManager.CurrentBatterClientId ?? NoBatter;
 
-        public static void OnStrike(bool swinging, string playerName = "")
+        public static void OnStrike(bool swinging)
         {
             if (!NetworkManager.Singleton.IsServer) return;
             // Re-entry guard: once the at-bat ended this pitch (3 strikes), don't
@@ -32,8 +28,9 @@ namespace PuckBaseball
             if (Strikes >= MAX_STRIKES)
             {
                 bool endsHalfInning = InningManager.Outs + 1 >= 3;
-                GameChat.Out($"{BatterName(playerName)} strikes out {(swinging ? "swinging" : "looking")}");
+                PlayNews.Send(News.Strikeout, Batter, swinging ? 1 : 0);
                 BaseballResultSplash.Broadcast(BaseballResultSplashType.Strikeout);
+                SceneServer.Remember(BatterManager.CurrentBatterClientId, BaseballResultSplashType.Strikeout);
                 BaseballAudioManager.PlayStrikeout(BatterManager.CurrentBatterClientId);
                 BatterManager.QueueBatterAdvance(retire: true); // fires when PrePitch
                 InningManager.Server_AddOut();
@@ -50,7 +47,7 @@ namespace PuckBaseball
             }
         }
 
-        public static void OnBall(string playerName = "")
+        public static void OnBall()
         {
             if (!NetworkManager.Singleton.IsServer) return;
             // Re-entry guard: same as OnStrike — don't count a 5th ball.
@@ -61,9 +58,10 @@ namespace PuckBaseball
 
             if (Balls >= MAX_BALLS)
             {
-                GameChat.Send($"[WALK] {BatterName(playerName)} walks to first base", GameChat.Green);
-                BaseballResultSplash.Broadcast(BaseballResultSplashType.Ball);
+                PlayNews.Send(News.Walk, Batter);
+                BaseballResultSplash.Broadcast(BaseballResultSplashType.Walk);
                 BaseballAudioManager.PlayBallFour();
+                SceneServer.Remember(BatterManager.CurrentBatterClientId, BaseballResultSplashType.Walk);
                 if (BatterManager.CurrentBatterClientId.HasValue)
                 {
                     BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
@@ -91,31 +89,31 @@ namespace PuckBaseball
         }
 
         // Contact confirmed — defer fair/foul decision to FoulDetector.
-        public static void OnHit(string playerName = "")
+        public static void OnHit()
         {
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("hit");
             BatterManager.BeginStickTossWatch();
-            BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall, playerName);
-            FoulDetector.StartBallInPlay(playerName);
+            BallAirCatchWatcher.BeginBattedBall(BallManager.CurrentBall);
+            FoulDetector.StartBallInPlay();
             // There is nowhere to run on a foul: the batter stays in the box, ready for the next pitch.
-            BaseRunnerTracker.OnContact(FoulDetector.GoingFoul ? NoBatter : BatterManager.CurrentBatterClientId ?? NoBatter);
+            BaseRunnerTracker.OnContact(FoulDetector.GoingFoul ? NoBatter : Batter);
         }
 
         // With runners on base this is called at the catch, because the ball stays live and they may
         // tag up. Otherwise a moment later, so that players see the catch before the ball is gone.
-        public static void OnFlyOut(string batterName = "", string fielderName = "")
+        public static void OnFlyOut(ulong fielder)
         {
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("fly out");
 
-            string caughtBy = string.IsNullOrEmpty(fielderName) ? "" : $", caught by {fielderName}";
             bool endsHalfInning = InningManager.Outs + 1 >= 3;
 
             FoulDetector.ClearBallInPlay();
             BatterManager.CancelStickTossWatch(restoreStick: false);
-            GameChat.Out($"{BatterName(batterName)} flies out{caughtBy}");
+            PlayNews.Send(News.FlyOut, Batter, other: fielder);
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
+            SceneServer.Remember(BatterManager.CurrentBatterClientId, BaseballResultSplashType.Out);
             BaseballAudioManager.PlayOut();
             BatterManager.QueueBatterAdvance(retire: true);
             InningManager.Server_AddOut();
@@ -135,7 +133,7 @@ namespace PuckBaseball
         }
 
         // Called by FoulDetector when ball lands in fair territory.
-        public static void OnFairHit(string playerName = "")
+        public static void OnFairHit()
         {
             if (!NetworkManager.Singleton.IsServer) return;
             if (BatterManager.CurrentBatterClientId.HasValue)
@@ -149,19 +147,19 @@ namespace PuckBaseball
         }
 
         // Over the fence without touching the ground. Everyone scores without having to run.
-        public static void OnHomeRun(string playerName = "")
+        public static void OnHomeRun()
         {
             if (!NetworkManager.Singleton.IsServer || !BatterManager.CurrentBatterClientId.HasValue) return;
             PitchRecorder.CancelPlayback("home run");
-            GameChat.Send($"[HOME RUN!] {BatterName(playerName)} hits it over the fence!", GameChat.Gold);
-            BaseRunnerTracker.RegisterBatterAsRunner(BatterManager.CurrentBatterClientId.Value);
+            BaseRunnerTracker.RegisterBatterAsRunner(Batter);
+            PlayNews.Send(News.HomeRun, Batter, BaseRunnerTracker.GetLiveRunners().Count);
             BatterManager.QueueBatterAdvance(retire: false);
             Reset();
             BaseRunnerTracker.AwardBases(4, "home run");
         }
 
         // Called by FoulDetector when ball lands in foul territory.
-        public static void OnFoulBall(string playerName = "")
+        public static void OnFoulBall()
         {
             if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("foul");
@@ -183,15 +181,20 @@ namespace PuckBaseball
             var mgr = NetworkManager.Singleton?.CustomMessagingManager;
             if (mgr == null || !NetworkManager.Singleton.IsServer) return;
 
-            BatterId = BatterManager.CurrentBatterClientId ?? NoBatter;
+            BatterId = Batter;
+            OnDeckId = BatterManager.GetOnDeckBatterClientId() ?? NoBatter;
+            (AtBats, Hits) = SceneServer.Tally(BatterId);
 
             foreach (ulong clientId in NetworkManager.Singleton.ConnectedClientsIds)
             {
-                using var writer = new FastBufferWriter(16, Allocator.Temp);
+                using var writer = new FastBufferWriter(32, Allocator.Temp);
                 writer.WriteByte((byte)Balls);
                 writer.WriteByte((byte)Strikes);
                 writer.WriteByte((byte)Bases);
                 writer.WriteValueSafe(BatterId); // added later, see InningManager.BroadcastState
+                writer.WriteValueSafe(OnDeckId); // ... and even later
+                writer.WriteValueSafe((byte)AtBats);
+                writer.WriteValueSafe((byte)Hits);
                 mgr.SendNamedMessage(MSG_COUNT, clientId, writer);
             }
 

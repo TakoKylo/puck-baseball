@@ -77,7 +77,11 @@ namespace PuckBaseball
 
         private void Update()
         {
-            if (trail != null) trail.emitting = puck.PredictedSpeed >= TRAIL_SPEED;
+            bool hidden = SceneView.IsCovering;
+            if (ball.activeSelf == hidden) ball.SetActive(!hidden);
+            if (trail == null) return;
+            trail.emitting = !hidden && puck.PredictedSpeed >= TRAIL_SPEED;
+            if (hidden) trail.Clear();
         }
 
         private void OnDestroy()

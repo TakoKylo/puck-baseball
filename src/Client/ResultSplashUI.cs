@@ -15,6 +15,14 @@ namespace PuckBaseball
         private const float SettleSeconds = 0.12f;
         private const float HoldSeconds = 0.75f;
         private const float OutroSeconds = 0.25f;
+
+        // Two results came without a picture, so they are files of their own.
+        private static readonly (BaseballResultSplashType type, string file)[] Files =
+        {
+            (BaseballResultSplashType.HomeRun, "homerun.png"),
+            (BaseballResultSplashType.Walk, "walk.png"),
+        };
+
         private static readonly bool EnableSplashRendering = true;
 
         private static ResultSplashUI instance;
@@ -22,6 +30,7 @@ namespace PuckBaseball
         private readonly Dictionary<BaseballResultSplashType, Sprite> sprites =
             new Dictionary<BaseballResultSplashType, Sprite>();
 
+        private readonly List<Texture2D> loaded = new List<Texture2D>();
         private AssetBundle bundle;
         private CanvasGroup canvasGroup;
         private RectTransform imageRect;
@@ -65,9 +74,13 @@ namespace PuckBaseball
             instance?.Play(type);
         }
 
+        public static Sprite PictureOf(BaseballResultSplashType type) =>
+            instance != null && instance.TryGetSprite(type, out Sprite sprite) ? sprite : null;
+
         private void InitializeInternal()
         {
             LoadSprites();
+            LoadFiles();
             BuildCanvas();
         }
 
@@ -94,6 +107,18 @@ namespace PuckBaseball
             {
                 try { bundle.Unload(false); } catch { }
                 bundle = null;
+            }
+            foreach (Texture2D texture in loaded) Destroy(texture);
+        }
+
+        private void LoadFiles()
+        {
+            foreach (var (type, file) in Files)
+            {
+                Texture2D texture = Hud.Load(file);
+                if (texture == null) continue;
+                loaded.Add(texture);
+                sprites[type] = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height), new Vector2(0.5f, 0.5f));
             }
         }
 
@@ -193,22 +218,9 @@ namespace PuckBaseball
 
         private void BuildCanvas()
         {
-            var canvasGo = new GameObject("ResultSplashCanvas");
-            canvasGo.transform.SetParent(transform, false);
-
-            var canvas = canvasGo.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 5000;
-
-            var scaler = canvasGo.AddComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.matchWidthOrHeight = 0.5f;
-
-            canvasGo.AddComponent<GraphicRaycaster>();
-
+            HudLayer layer = HudLayer.Create(transform, "Calls", HudLayer.Calls);
             var imageGo = new GameObject("ResultImage");
-            imageGo.transform.SetParent(canvasGo.transform, false);
+            imageGo.transform.SetParent(layer.transform, false);
             image = imageGo.AddComponent<Image>();
             image.preserveAspect = true;
             image.raycastTarget = false;
@@ -244,8 +256,7 @@ namespace PuckBaseball
 
             if (type == BaseballResultSplashType.ChangeSides)
             {
-                Debug.LogWarning($"[{Plugin.MOD_NAME}] ResultSplashUI: suppressing ChangeSides sprite; bundle asset renders incorrectly");
-                return;
+                return; // comes with the teams changing sides (SceneView)
             }
 
             if (!TryGetSprite(type, out _))
@@ -272,7 +283,7 @@ namespace PuckBaseball
             if (!TryGetSprite(type, out Sprite sprite)) return;
             image.sprite = sprite;
             image.SetNativeSize();
-            FitToMaxSize(imageRect, 430f, 125f);
+            FitToMaxSize(imageRect, type == BaseballResultSplashType.HomeRun ? 640f : 430f, 125f);
         }
 
         private bool TryGetSprite(BaseballResultSplashType type, out Sprite sprite)

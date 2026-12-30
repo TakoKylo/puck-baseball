@@ -3,9 +3,9 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // Pitching by hand, ported from PuckSlapball by lanedav51 (github.com/lanedav51/PuckSlapball) with
-    // their permission. The pitcher has the ball at the end of the stick, holds a button, swings it and
-    // lets go. The fastest moment of the swing decides: its speed is the speed of the pitch, and where
-    // the hand was is where it goes. The sort of pitch they chose decides how it flies.
+    // their permission. There a button throws the ball; here the swing of the stick does. The pitcher has the
+    // ball at the end of the stick, and it leaves where the swing is fastest: as fast as the stick, and where
+    // the swing goes. The sort of pitch they chose decides how it flies.
     //
     // This file is what both sides need. The server's half is PitchingServer, the clients' are
     // PitchInput and PitchView.
@@ -42,22 +42,21 @@ namespace PuckBaseball
         // m/s, on average between the hand and the plate. Slapball throws from 12 m away and this mound
         // is 19 m out, so the ball is faster here and takes about as long.
         private const float SLOWEST = 19f, FASTEST = 30f, LIMIT = 15f;
-        private const float SWING_FROM = 7f, SWING_FULL = 30f; // m/s of the hand
+        private const float SWING_FROM = 8f, SWING_FULL = 26f; // m/s of the stick, towards the plate
 
         // How much of a full swing it was, 0 to 1.
-        public static float Effort(float handSpeed) => Mathf.InverseLerp(SWING_FROM, SWING_FULL, handSpeed);
+        public static float Effort(float stickSpeed) => Mathf.InverseLerp(SWING_FROM, SWING_FULL, stickSpeed);
 
         public static float Speed(int sort, float effort, float tired) =>
             Mathf.Max(LIMIT, Mathf.Lerp(SLOWEST, FASTEST, effort) * Sorts[sort].Speed * (1f - 0.14f * tired));
 
-        // Where a pitch goes, in fractions of the strike zone. hand: metres to the pitcher's left of the
-        // line to the plate, and above their feet. wild: -1 to 1 each. Flat out is hard to place, and so
-        // is anything with a tired arm.
-        public static Vector2 Target(Vector2 hand, float effort, float tired, Vector2 wild)
+        // Where a pitch goes, in fractions of the strike zone: where the swing goes, but far closer to the middle.
+        // From the mound the zone is 4 degrees wide, and nobody can swing a stick that straight.
+        // goes: in metres, see StickThrow. wild: -1 to 1 each. Flat out is hard to place, and so is anything with
+        // a tired arm.
+        public static Vector2 Target(Vector2 goes, float effort, float tired, Vector2 wild)
         {
-            var target = new Vector2(
-                Mathf.Clamp(hand.x * 1.07f, -1.9f, 1.9f),
-                Mathf.Lerp(-1.44f, 1.56f, Mathf.InverseLerp(0.45f, 2.1f, hand.y)));
+            var target = new Vector2(Mathf.Clamp(-0.6f * goes.x, -1.9f, 1.9f), Mathf.Clamp(1.15f * (goes.y - 0.9f), -1.9f, 1.9f));
             return target + wild * (0.12f + 0.52f * Mathf.InverseLerp(0.7f, 1f, effort) + 0.52f * tired);
         }
 
@@ -89,7 +88,7 @@ namespace PuckBaseball
         }
     }
 
-    // The throw button. Dropped: a menu opened or the like, so it isn't a throw.
+    // The button that throws on servers from before BySwing. Dropped: a menu opened or the like, so it isn't a throw.
     public enum Grip : byte { Released, Held, Dropped }
 
     // Played: the pitch is over, but the batter is still in the box, because the ball goes foul or the pitcher
@@ -104,10 +103,11 @@ namespace PuckBaseball
         public const string Hand = "baseball:PitchHand";
         public const string View = "baseball:PitchView"; // server to clients
 
-        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch
+        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch, BySwing
         public const byte Thrown = 1;   // sort or NoSort, m/s as it left the hand
         public const byte Crossed = 2;  // where it came past the plate: metres across and up from the middle of the zone
 
         public const ulong Nobody = ulong.MaxValue;
+        public const byte BySwing = 1;  // the swing throws the ball, not the button
     }
 }

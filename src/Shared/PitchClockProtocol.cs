@@ -1,7 +1,7 @@
 namespace PuckBaseball
 {
     // Shared protocol constants for the pitch-clock countdown.
-    // Server (BotAIManager) broadcasts on MessageName; client (PitchClockUI)
+    // Server (BotAIManager) broadcasts on MessageName; client (ScoreBarUI)
     // subscribes. Lives in Shared/ so both sides reference the same string
     // without crossing the Server/Client folder boundary.
     public static class PitchClockProtocol

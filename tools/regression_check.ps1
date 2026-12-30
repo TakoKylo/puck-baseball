@@ -222,6 +222,7 @@ Assert-Contains "Bot fielder covers force base" $botAI "UpdateBaseCover\(project
 Assert-Contains "Bot fielder plans defensive play" $botAI "PlanDefensivePlay\(state\.Ball\.transform\.position\)" "fielders should choose force/tag targets after controlling the puck"
 Assert-Contains "Bot fielder throws to planned target" $botAI "ExecuteBotFielderThrow\(state\)" "fielders should throw after fielding instead of only touching the puck"
 Assert-Contains "Bot fielder can trigger fly out catch" $airCatchWatcher "public\s+static\s+bool\s+TryBotCatch\(Stick stick,\s*Puck targetPuck\)" "bot fielders should be able to complete fly outs without relying on human stick collisions"
+Assert-Contains "Only a fly off the bat stays on a stick" $airCatchWatcher "void TryCatchWithStick\([^)]*\)\s*\{\s*if \(!battedAirCatchable\) return;" "throws, bounces and a ball that was lifted stuck to the stick, so nobody could throw them on"
 
 Write-Host "`nCatcher role and player locking" -ForegroundColor Cyan
 $teamRole = Get-Region $positionManager "public static PlayerRole GetRoleForPosition(BaseballPosition pos, PlayerTeam team)" "public static void ApplyCurrentRoleForHalf"
@@ -323,20 +324,57 @@ Assert-Contains "Weak throws come back to the pitcher" $ballManager "IsWarmupPha
 Assert-Contains "Positions are unpacked through a static method" (Read-RepoText "src\Shared\NetworkBoundsPatches.cs") "nameof\(Unpack\)[\s\S]*static Vector3 Unpack\(ref SynchronizedObjectData" "patching SynchronizedObjectData.GetPosition itself puts everyone at (0,0,0) on Mono"
 Assert-Contains "Pickoffs between pitches" $ballManager "IsWarmupPhase\(\)\)\s*\{[\s\S]*CheckPickoffThrow\(\)" "a ball thrown off the mound should be live while runners are on"
 
+Write-Host "`nHockey crowd" -ForegroundColor Cyan
+$crowdPatches = Read-RepoText "src\Shared\CrowdPatches.cs"
+Assert-Contains "Nobody sits down while baseball is on" $crowdPatches "typeof\(CrowdManager\), ""RegisterCrowdPosition""\)\][\s\S]*Prefix\(\) => !seatsClosed;" "other mods seat spectators later and without the game's event, in the middle of the field"
+
+Write-Host "`nLength of a match" -ForegroundColor Cyan
+$baseballGameMode = Read-RepoText "src\Server\BaseballGameMode.cs"
+Assert-Contains "A match has 7 innings" ((Read-RepoText "src\Server\BaseballConfig.cs") + (Read-RepoText "src\Shared\InningManager.cs")) "int innings \{ get; set; \} = 7;[\s\S]*int RegulationInnings \{ get; set; \} = 7;" "server and clients start from the same number"
+Assert-Contains "Config files with the old default follow" $baseballGameMode "if \(!IsInitialized\) UpdateFile\([\s\S]*Regex\.IsMatch\(text, [^\n]*version[^\n]*\) return;" "the game writes every default into the file, so a server that has run before would keep its 9 innings; with a version in it the number is the owner's"
+
+Assert-NotContains "New bots get new ids" (Get-Region $debugCommands "private static void ClearBots()" "private static void FreePlace") "botIndex\s*=" "the clients of cleared bots go at the end of the frame, and took new bots with the same ids along: a match started again had no pitcher for two seconds"
+Assert-Contains "A match out of the warmup puts people back" $baseballGameMode "bool isWarmup = GameManager\.Phase == GamePhase\.Warmup;\s*base\.StartGame\(GamePhase\.Warmup\);[\s\S]{0,200}if \(isWarmup\) PreparePlayersForGamePhase\(GamePhase\.Warmup\);" "the game takes everyone off their position, and without a change of phase nobody gets it back"
+Assert-Contains "Every match begins with its bots and the opening" $debugCommands "before == GamePhase\.Warmup \|\| phase == GamePhase\.FaceOff[\s\S]*?StartCoroutine\(AutoFillBots\(\)\)[\s\S]*?IEnumerator AutoFillBots\(\)[\s\S]*?SceneServer\.Opening\(\);" "with bots from the warmup there was no line-up, and nobody said Play ball"
+
+Write-Host "`nScenes between plays" -ForegroundColor Cyan
+$scenes = Read-RepoText "src\Shared\Scenes.cs"
+$sceneServer = Read-RepoText "src\Server\SceneServer.cs"
+$sceneView = Read-RepoText "src\Client\SceneView.cs"
+$sceneActors = Read-RepoText "src\Client\SceneActors.cs"
+$sceneCards = Read-RepoText "src\Client\SceneCards.cs"
+Assert-Contains "Mode starts and stops the scenes" $baseballMode "SceneServer\.Initialize, SceneServer\.Shutdown\)[\s\S]*CardUI\.Initialize[\s\S]*SceneView\.Initialize, SceneView\.Shutdown\)" "server and view belong to the mode, and the view comes after all it covers"
+Assert-Contains "No scenes when nobody can see them" $sceneServer "bool Play\(params[\s\S]*?\|\| !IsAnyoneWatching\(\)\) return false;[\s\S]*endsAt = " "bots and clients from before the scenes would only wait"
+Assert-Contains "Nobody pitches into a scene" (Read-RepoText "src\Server\PitchingServer.cs") "ReadyAt[\s\S]{0,200}SceneServer\.ReadyAt" "the batter can't see the ball yet"
+Assert-Contains "A pitch ends every scene" $sceneView "PitchView\.LastPitch > startedAt\)\s*\{\s*Stop\(\);" "whatever the server does, nobody may miss a pitch"
+Assert-Contains "Scenes end when the player is needed elsewhere" $sceneView "if \(!IsInGame\(eye\)[\s\S]*OnLevelDespawned|OnLevelDespawned[\s\S]*if \(!IsInGame\(eye\)" "position select, team select and leaving need the game's own view"
+Assert-Contains "The end of a scene puts everything back" ((Get-Region $sceneView "private void Stop()" "private static bool IsInGame") + (Get-Region $sceneActors "public void Release()" "// ---- the parts")) "Switch\(null\);\s*actors\.Release\(\);[\s\S]*PutBack\(actor\);[\s\S]*BatView\.Refresh\(\);\s*ShowSelf\(false\);" "characters, bats, this player's own body and the game's camera"
+Assert-NotContains "Scenes move only pictures" ($sceneView + $sceneActors) "Rigidbody|\.Body\.transform\.(SetPos|position\s*=)|PlayerBody\.transform\.(SetPos|position\s*=)" "the bodies stay where the server has them"
+Assert-Contains "No smeared pictures in scenes" $sceneView "Add<MotionBlur>\(\)\.intensity\.Override\(0f\)[\s\S]*film\.enabled = steady\.enabled = filming;" "the camera jumps from shot to shot"
+Assert-Contains "Both sides know the scene messages" ($sceneServer + $sceneView) "RegisterNamedMessageHandler\(SceneProtocol\.Audience[\s\S]*RegisterNamedMessageHandler\(SceneProtocol\.Play" "names live in Scenes.cs"
+foreach ($picture in "playball.png", "batter_card.png", "batter_tab.png") {
+    Assert-FileExists "scene picture: $picture" "assets\$picture"
+    Assert-Contains "scene picture is used: $picture" $sceneCards ([regex]::Escape($picture)) "SceneCards loads it by name"
+}
+
 Write-Host "`nPitching by hand" -ForegroundColor Cyan
 $pitchingServer = Read-RepoText "src\Server\PitchingServer.cs"
+$stickThrow = Read-RepoText "src\Server\StickThrow.cs"
 $pitchInput = Read-RepoText "src\Client\PitchInput.cs"
 $pitchView = Read-RepoText "src\Client\PitchView.cs"
 $pitchRecorder = Read-RepoText "src\Server\PitchRecorder.cs"
 $whoHasIt = Get-Region $pitchingServer "private static Player WhoHasIt" "private static void Take"
 Assert-Contains "Mode starts and stops pitching by hand" $baseballMode "PitchingServer\.Initialize, PitchingServer\.Shutdown\)[\s\S]*PitchView\.Initialize, PitchView\.Shutdown\)[\s\S]*PitchInput\.Initialize, PitchInput\.Shutdown\)" "server, view and input all belong to the mode"
 Assert-Contains "Ball is in hand only before a pitch" $whoHasIt "BaseballState\.PrePitch \|\| StrikeZone\.IsPitchActive\) return null;[\s\S]*!BallManager\.IsBallLive \|\| InningManager\.GameOver \|\| PitchRecorder\.IsPlaying \|\| PitchRecorder\.IsRecording\) return null;" "a kinematic ball during a play would stop the game"
-Assert-Contains "Older clients still shoot the ball off the mound" $pitchingServer "PitchesByHand\(ulong clientId\)[\s\S]*!PitchRecorder\.HasRecordings : hands\.ContainsKey\(clientId\)" "a pitcher whose client never sent its hand must find the ball on the mound"
+Assert-Contains "Older clients still shoot the ball off the mound" $pitchingServer "PitchesByHand\(ulong clientId\)[\s\S]*!PitchRecorder\.HasRecordings : chosen\.ContainsKey\(clientId\)" "a pitcher whose client never chose a pitch must find the ball on the mound"
 Assert-Contains "Clients wait for a server with pitching by hand" $pitchInput "if\s*\(!PitchView\.Heard\)\s*return;" "an older server doesn't know the message"
-Assert-Contains "A click without a swing is no pitch" $pitchingServer "held >= SHORTEST_HOLD && peak >= SLOWEST_SWING" "left click has other uses too"
-Assert-Contains "The batter gets time to be ready" $pitchingServer "AFTER_PITCH = 3f, NEW_BATTER = 5f;[\s\S]*if \(TryPickoff\(effort\)\) return;\s*if \(SecondsToWait > 0f\)" "pitchers threw before the batter could hold the bat back; a throw to a base may come at any time"
+Assert-Contains "A swing of the stick throws the ball" $pitchingServer "if \(!swing\.Step\(pitcher, BallSpot\(0f\)" "throwing was a click"
+Assert-Contains "A pitch starts clear of the ground" $pitchingServer "ball\.Rigidbody\.position \+ Vector3\.up \* OFF_THE_GROUND" "a low swing left the ball touching the mound, so it didn't bend and rolled to the plate"
+Assert-Contains "Pulling the stick back keeps the ball" $stickThrow "counts = !onFarSide \|\| pulledBack;[\s\S]*swungThrough = counts && Vector2\.Distance\(aim, aimedFrom\) >= AIM_MOVES" "a stick that is pulled back fast swings forward again by itself, and from the far side it comes forward first"
+Assert-Contains "Older servers still get the click" ($pitchInput + $pitchingServer) "HoldsButton => PitchView\.HaveBall && !PitchView\.BySwing;[\s\S]*SecondsToWait \* 10f\)\)\);[^\n]*\n\s*writer\.WriteValueSafe\(PitchProtocol\.BySwing\);" "they throw when the button is let go, and older clients read only the fields before this one"
+Assert-Contains "The batter gets time to be ready" $pitchingServer "AFTER_PITCH = 3f, NEW_BATTER = 5f;[\s\S]*ThrowToBase\(at, effort\);\s*return;\s*\}\s*if \(SecondsToWait > 0f\)" "pitchers threw before the batter could hold the bat back; a throw to a base may come at any time"
 Assert-Contains "Older clients have to wait too" $ballManager "if \(PitchingServer\.SecondsToWait > 0f\)[\s\S]*?Server_ResetBallToMound\(\);[\s\S]*?return;[\s\S]*?StrikeZone\.OnPitchFired\(speed\);" "they shoot the ball off the mound"
-Assert-Contains "The pitch clock still runs out" $botAI "if \(PitchingServer\.SecondsToWait > 0f\) delay = Mathf\.Max\(" "without the condition a pitcher who holds the button never runs out of time"
+Assert-Contains "The pitch clock still runs out" $botAI "if \(PitchingServer\.SecondsToWait > 0f\) delay = Mathf\.Max\(" "without the condition a pitcher never runs out of time"
 Assert-Contains "No throws to a base without a runner" $pitchingServer "if \(!BaseRunnerTracker\.HasRunner\(to\)\)" "nobody takes them, and the ball rolls away"
 $plays = [regex]::Matches($ballManager + $pitchingServer + $botAI, 'BaseRunnerTracker\.BeginPlay\([^;]*;') | ForEach-Object Value
 Assert-NotContains "Nobody advances on a throw to a base" (($plays | Where-Object { $_ -notmatch 'pickoff: true\);$' }) -join "`n") "BeginPlay" "a play that begins without a hit has to say so"
@@ -408,6 +446,33 @@ Assert-Contains "Result splash maps change asset" $resultSplashUI "ChangeSides[\
 Assert-Contains "Result splash ignores mercy asset" $resultSplashUI "key\s*==\s*`"mercy`"" "mercy.png should not be displayed yet"
 Assert-Contains "At-bat broadcasts strike splash" $atBat "BaseballResultSplashType\.Strike" "called strikes/swinging strikes should show strike UI"
 Assert-Contains "Runner tracker defers hit result" $baseRunner "void EndPlay\([\s\S]*FlushPendingBatterResult\(" "single/double/triple should be emitted at play resolution"
+
+foreach ($picture in "homerun.png", "walk.png") {
+    Assert-FileExists "splash picture: $picture" "assets\$picture"
+    Assert-Contains "Splash shows $picture" $resultSplashUI ([regex]::Escape($picture)) "these two results have no picture in the bundle"
+}
+
+Write-Host "`nNews, tips and boards on the screen" -ForegroundColor Cyan
+$playNews = Read-RepoText "src\Shared\PlayNews.cs"
+$gameTips = Read-RepoText "src\Shared\GameTips.cs"
+$modeSync = Read-RepoText "src\Shared\ModeSync.cs"
+$hud = Read-RepoText "src\Client\Hud.cs"
+$scoreBar = Read-RepoText "src\Client\ScoreBarUI.cs"
+$serverSource = Get-ChildItem -Path (Join-Path $Root "src\Server") -Recurse -Filter *.cs | Where-Object { $_.Name -ne "BaseballGameMode.cs" } | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw } | Out-String
+Assert-Contains "Mode starts and stops the boards" $baseballMode "ScoreBarUI\.Initialize, ScoreBarUI\.Shutdown\)[\s\S]*MatchupUI\.Initialize, MatchupUI\.Shutdown\)[\s\S]*NewsUI\.Initialize, NewsUI\.Shutdown\)[\s\S]*CardUI\.Initialize, CardUI\.Shutdown\)" "they belong to the mode, and hockey must not have them"
+Assert-NotContains "Plays stay out of the chat" $serverSource "GameChat\.Send\(" "what happens in the game is PlayNews, on the screen; the chat is for people"
+Assert-Contains "Older clients get the news in the chat" $playNews "if \(!ModeSync\.ShowsNews\(client\)\)\s*\{\s*GameChat\.Tell\(client, line \?\?= ChatLine\(" "players and servers get a Workshop update at different times"
+Assert-Contains "Older clients get the tips in the chat" $gameTips "if \(!ModeSync\.ShowsNews\(clientId\)\)\s*\{\s*GameChat\.Tell\(clientId" "players and servers get a Workshop update at different times"
+Assert-Contains "Hello says who can show news" $modeSync "Send\(MSG_HELLO, NetworkManager\.ServerClientId, Version, CanShowNews\)[\s\S]*if \(reader\.Length > reader\.Position\) reader\.ReadValueSafe\(out abilities\);" "older clients don't send the second byte"
+Assert-Contains "The count reads later fields only if they are there" (Read-RepoText "src\Shared\AtBatManager.cs") "if \(reader\.Length > reader\.Position\)\s*\{\s*reader\.ReadValueSafe\(out ulong onDeck\);" "an older server doesn't send them"
+Assert-Contains "The game's own board makes room for ours" $scoreBar "HarmonyPatch\(typeof\(UIGameState\), ""ShouldBeVisible"", MethodType\.Getter\)[\s\S]*__result &= !ScoreBarUI\.IsThere;" "or the runs are there twice, with a clock that means nothing"
+Assert-Contains "The pitch clock is on that board" $scoreBar "RegisterNamedMessageHandler\(PitchClockProtocol\.MessageName, OnPitchClock\)" "between the runs, where the game has its time"
+Assert-NotContains "The runs are shown once" (Read-RepoText "src\Client\ScoreCountUI.cs") "HomeRuns|AwayRuns" "they are on the board at the top"
+Assert-Contains "The boards lie under the game's menus" $hud "Pictures = -20, Count = -15, Board = -14, Cards = -13, Calls = -12;" "the list of players, the pause menu and the chat come first"
+Assert-Contains "The boards disappear with the game's display" $hud "UIPhase == UIPhase\.Playing && SettingsManager\.ShowGameUserInterface\)" "a player who turns it off wants to see nothing"
+foreach ($picture in "face_blue.png", "face_red.png") {
+    Assert-FileExists "board picture: $picture" "assets\$picture"
+}
 
 Write-Host "`nUI and known-danger hooks" -ForegroundColor Cyan
 Assert-FileExists "Minimap hide patch file exists" "src\Client\MinimapHidePatch.cs"

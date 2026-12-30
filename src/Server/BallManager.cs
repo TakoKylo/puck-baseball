@@ -203,9 +203,10 @@ namespace PuckBaseball
             if (GameStateManager.CurrentState != BaseballState.PrePitch || !BaseRunnerTracker.HasRunners) return;
             if (DistanceFromMound() <= MOUND_RADIUS) return;
 
-            if (PuckLastTouchedByTeam != InningManager.FieldingTeam && !BaseRunnerTracker.IsFielderNear(currentBall.transform.position))
+            if (SceneServer.IsRunning
+                || PuckLastTouchedByTeam != InningManager.FieldingTeam && !BaseRunnerTracker.IsFielderNear(currentBall.transform.position))
             {
-                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: nobody threw the ball at {currentBall.transform.position}, back to the mound");
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: nobody may have thrown the ball at {currentBall.transform.position}, back to the mound");
                 Server_ResetBallToMound();
                 return;
             }

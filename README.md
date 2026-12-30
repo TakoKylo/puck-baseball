@@ -6,13 +6,13 @@ A baseball game mode for [Puck](https://store.steampowered.com/app/2994020/Puck/
 
 Server and players need the mod. Set `"gameMode": "baseball"` in the server's `server_config.json`, or use a mod that can switch modes at runtime. With any other mode the mod changes nothing.
 
-The server writes `baseball_game_mode_config.json` the first time. `innings` is the length of a match (9; a tie goes to extra innings), `phaseDurationMap` holds the warmup and break times.
+The server writes `baseball_game_mode_config.json` the first time. `innings` is the length of a match (7; a tie goes to extra innings), `phaseDurationMap` holds the warmup and break times. Matches used to have 9 innings: a file from then is changed to 7 once, and a 9 you put in after that stays.
 
 Chat commands: `/howto` explains the game, `/innings <count>` changes the length of a match (moderators). Admins open the debug menu with F10.
 
 ### Pitching
 
-The pitcher has the ball at the end of the stick. Hold left click, swing the ball and let go to throw it. The fastest moment of the swing decides: how fast your hand was is how fast the pitch is, and where it was is where the pitch goes. The scroll wheel chooses the pitch:
+The pitcher has the ball at the end of the stick. Pull the stick back and swing it at home plate: the ball flies off where the swing is fastest, there is no button for it. A faster swing is a faster pitch, and the pitch goes where you swing: higher, lower, or a bit to either side. Turning a little aims it too. You can pull the stick back as fast as you like, and slow moves keep the ball on it. The scroll wheel chooses the pitch:
 
 | Pitch | What it does |
 |---|---|
@@ -22,9 +22,9 @@ The pitcher has the ball at the end of the stick. Hold left click, swing the bal
 | Tailer | breaks right |
 | Floater | slow, to fool the batter |
 
-After each pitch the batter gets 3 seconds to be ready for the next one, and a new batter gets 5. Both of you see the time count down, and nobody can pitch before it is over.
+After each pitch the batter gets 3 seconds to be ready for the next one. A new batter gets at least 5, and a moment after they have walked to the plate. Both of you see the time count down, and nobody can pitch before it is over.
 
-To catch a runner who has left a base, face that base instead of the plate and throw there. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
+To catch a runner who has left a base, turn to that base and swing. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
 
 The pitcher, the batter and the catcher see the strike zone and where the last pitch came past.
 
@@ -42,6 +42,12 @@ The white lines are fair. A ball in the air counts where it lands, one on the gr
 
 Until the ball is hit a yellow line 9 metres around home plate keeps everyone out, and only the pitcher can stand between the mound and the plate. The catcher has a place behind the plate, too far back for any stick to reach the batter. A pitch flies through everyone in its way.
 
+### Fielding
+
+Catch a hit in the air and it stays on your stick for a second. If runners can still run you have two seconds, and you can throw the ball on: turn to where you want it, pull the stick back and swing.
+
+Every other ball bounces off your stick as in hockey: a throw, a ball that has touched the ground, or one you have lifted yourself. Pass and shoot it as you would a puck.
+
 ### Running
 
 Run for first base when the ball lands fair, and on to the next bases if you think you can make it.
@@ -49,6 +55,12 @@ Run for first base when the ball lands fair, and on to the next bases if you thi
 There is no stealing. On a base you can take a few steps towards the next one, but you get no further until somebody hits the ball. While you are off your base the pitcher can throw there to get you out. If a fly ball is caught, go back and touch your base before you run on.
 
 Nobody can block a runner. Fielders and the ball go right through you, so they have to get you out with the ball: at the base you must go to, or next to you while you are off base. A hit that rolls over a base gets nobody out until a fielder has the ball.
+
+### Between plays
+
+Before the first inning both teams line up and run out onto the field. Every new batter walks to the plate with a card that shows their name, their position and how they did before. After the third out the teams cross the field to change sides.
+
+Your jump key (SPACE, unless you changed it) skips this on your screen. The game goes on when it is over, or as soon as everyone on the field has skipped it.
 
 ## Prerequisites
 
@@ -111,6 +123,9 @@ assets/
   stadium.bundle             # Custom stadium AssetBundle (includes world-space scoreboard)
   puckbaseball_ui.bundle     # HUD and result splash UI
   bat.png                    # Picture on the bat (BatView.cs makes its shape)
+  playball.png               # "Play ball" and the batter's card between plays (SceneCards.cs)
+  batter_card.png
+  batter_tab.png
 tools/
   regression_check.ps1       # Automated regression harness
   autonomous_smoke.ps1       # Dedicated-server diagnostic smoke runner
@@ -118,10 +133,12 @@ tools/
 
 ## Gameplay Features
 
-- Full 9-inning game with outs, balls, strikes, walks, fair/foul detection, extra innings and walk-offs
+- Full 7-inning game (or any other length) with outs, balls, strikes, walks, fair/foul detection, extra innings and walk-offs
+- Short scenes between plays, after those in Wii Sports: line-up and run-out, the next batter's entrance, and the change of sides
 - Free base running once the ball is hit: extra bases, force and tag outs, double plays, tagging up, overrunning first. Before that short leads and pickoffs, but no stealing
 - Home runs and ground rule doubles
-- Pitching by hand: five kinds of pitch, and the speed and name of each one on screen
+- Throwing by swinging the stick: pitches, throws to a base and caught fly balls
+- Five kinds of pitch, and the speed and name of each one on screen
 - The batter has a baseball bat instead of the hockey stick, and the server works out where it sends the ball
 - People in the dugout and on the bases have no stick
 - Players choose their position and stand where they like in the field
@@ -129,7 +146,8 @@ tools/
 - On-screen count: balls, strikes, outs, occupied bases, inning, batting team and runs
 - A throw too weak to be a pitch goes back to the mound
 - Stadium scoreboard with runs by inning, hits, the count and the batter
-- Private tips in the chat the first time you bat, pitch, field or reach a base
+- Score, inning and pitch clock on one board at the top, who bats and pitches on the right, and each play in a feed below that instead of the chat
+- Tips on the screen the first time you bat, pitch, field or reach a base
 - Single real-player support: bots fill the pitcher and the outfield on both teams. They take nobody's place on the server, and the server browser counts only people
 
 ### Bot Runners and Fielders

@@ -268,6 +268,9 @@ namespace PuckBaseball
 
         public static bool HasRunner(int baseIdx) => runnerLastBase.ContainsValue(baseIdx);
 
+        // Who hit the ball of this play, for as long as they may still get a hit for it. PlayNews.Nobody otherwise.
+        public static ulong BatterRunnerId => pendingBatterRunnerId;
+
         // A fielder is at this base with the ball under control.
         public static bool DefenceHoldsBase(int baseIdx) =>
             BallAtBase(baseIdx) && DefenceHasBall();
@@ -380,7 +383,7 @@ namespace PuckBaseball
                 forcedRunners.Remove(runnerId);
                 if (targetBase == 0)
                 {
-                    Score(runnerId, "is walked in!");
+                    Score(runnerId, walkedIn: true);
                     continue;
                 }
 
@@ -397,7 +400,7 @@ namespace PuckBaseball
         }
 
         // Everyone goes on this many bases from where they were at the pitch, and the play is over:
-        // 4 for a home run, 2 when the ball bounces over the fence.
+        // 4 for a home run, 2 when the ball bounces over the fence. Whoever calls this has announced it.
         public static void AwardBases(int count, string reason)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
@@ -408,14 +411,14 @@ namespace PuckBaseball
                 int target = Mathf.Max(origin + count, runnerLastBase[id]);
                 if (target >= 4)
                 {
-                    Score(id, "scores!");
+                    Score(id, announce: count < 4); // the home run already says how many
                     continue;
                 }
                 runnerLastBase[id] = target;
                 TrackBatterResult(id, target);
                 PlaceOnBase(id);
             }
-            EndPlay(reason, announceHit: count < 4); // the home run has been announced already
+            EndPlay(reason, announceHit: false);
         }
 
         // Everyone starts running or throwing: after a fair ball, after a catch that runners may tag up on,
@@ -433,7 +436,7 @@ namespace PuckBaseball
 
             // Runners who got home while a fair ball was in the air
             foreach (ulong id in reachedHomeInAir.ToArray())
-                Score(id, "scores!");
+                Score(id);
             reachedHomeInAir.Clear();
 
             GameStateManager.TransitionTo(BaseballState.InPlay);
@@ -519,7 +522,7 @@ namespace PuckBaseball
                     {
                         if (!forced && !inAir && overrunId != id && DefenceHoldsBase(current))
                         {
-                            RecordOut(id, $"is tagged going back to {BaseNames[current]}");
+                            RecordOut(id, News.TaggedGoingBack, current);
                             return;
                         }
                         if (overrunId == id) overrunId = ulong.MaxValue;
@@ -535,14 +538,14 @@ namespace PuckBaseball
 
                 if (!forced && !inAir && DefenceHoldsBase(next))
                 {
-                    RecordOut(id, $"is tagged out at {BaseNames[next]}");
+                    RecordOut(id, News.TaggedAtBase, next);
                     return;
                 }
 
                 if (next == 0)
                 {
                     if (inAir) reachedHomeInAir.Add(id);
-                    else Score(id, "scores!");
+                    else Score(id);
                     continue;
                 }
 
@@ -558,7 +561,6 @@ namespace PuckBaseball
                 }
 
                 Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} on {BaseNames[next]}");
-                if (!inAir) GameChat.Send($"[BASE] {GameChat.Name(id)} reaches {BaseNames[next]}");
             }
         }
 
@@ -580,13 +582,13 @@ namespace PuckBaseball
             foreach (var kvp in forcedRunners)
             {
                 if (!DefencePlaysBase(kvp.Value)) continue;
-                RecordOut(kvp.Key, $"is forced out at {BaseNames[kvp.Value]}");
+                RecordOut(kvp.Key, News.ForcedOut, kvp.Value);
                 return true;
             }
             foreach (ulong id in mustTagUp)
             {
                 if (!DefencePlaysBase(runnerLastBase[id])) continue;
-                RecordOut(id, $"is doubled off at {BaseNames[runnerLastBase[id]]}");
+                RecordOut(id, News.DoubledOff, runnerLastBase[id]);
                 return true;
             }
             return false;
@@ -603,7 +605,7 @@ namespace PuckBaseball
                 if (Vector3.Distance(ballPos, pos) > TAG_RADIUS) continue;
                 if (Touches(pos, runnerLastBase[id]) || IsOverrunningFirst(id, pos)) continue;
 
-                RecordOut(id, "is tagged out");
+                RecordOut(id, News.TaggedOffBase);
                 return;
             }
         }
@@ -659,7 +661,7 @@ namespace PuckBaseball
                 foreach (var kvp in forcedRunners)
                 {
                     lastMoveTime = Time.time;
-                    RecordOut(kvp.Key, $"is out for not running to {BaseNames[kvp.Value]}");
+                    RecordOut(kvp.Key, News.DidNotRun, kvp.Value);
                     return;
                 }
                 EndPlay("nobody is moving");
@@ -668,7 +670,7 @@ namespace PuckBaseball
             {
                 foreach (var kvp in forcedRunners.OrderBy(kv => kv.Value == 0 ? 0 : 4 - kv.Value).ToArray())
                 {
-                    if (kvp.Value == 0) Score(kvp.Key, "scores!");
+                    if (kvp.Value == 0) Score(kvp.Key);
                     else runnerLastBase[kvp.Key] = kvp.Value;
                 }
                 EndPlay("time limit");
@@ -726,7 +728,7 @@ namespace PuckBaseball
                 if (stillHere && FoulDetector.BallInPlay) continue;
                 if (stillHere && GameStateManager.CurrentState == BaseballState.InPlay)
                 {
-                    RecordOut(id, "is out for leaving the field");
+                    RecordOut(id, News.LeftTheField);
                     continue;
                 }
                 Forget(id);
@@ -736,11 +738,11 @@ namespace PuckBaseball
 
         // ── Results ──────────────────────────────────────────────────────────
 
-        private static void Score(ulong id, string how)
+        private static void Score(ulong id, bool walkedIn = false, bool announce = true)
         {
             var player = PuckPlayers.ByClientId(id);
             Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: id:{id} scores");
-            GameChat.Send($"[RUN] {GameChat.Name(id)} {how}", GameChat.Green);
+            if (announce) PlayNews.Send(News.Run, id, walkedIn ? 1 : 0);
             TrackBatterResult(id, 0);
             BotAIManager.StopRunnerMovement(id);
             Forget(id);
@@ -751,8 +753,8 @@ namespace PuckBaseball
             if (player != null) SendToBench(id);
         }
 
-        // how: what happened to the runner, to go behind his name
-        private static void RecordOut(ulong runnerId, string how)
+        // atBase: where it happened, or the one he belongs to
+        private static void RecordOut(ulong runnerId, News how, int atBase = 0)
         {
             bool forced = forcedRunners.ContainsKey(runnerId);
             int origin = baseAtPitch.TryGetValue(runnerId, out int b) ? b : runnerLastBase[runnerId];
@@ -766,14 +768,20 @@ namespace PuckBaseball
                 if (baseAtPitch.TryGetValue(id, out int ahead) && ahead > origin)
                     forcedRunners.Remove(id);
 
-            GameChat.Out($"{GameChat.Name(runnerId)} {how}");
+            PlayNews.Send(how, runnerId, atBase);
             BaseballResultSplash.Broadcast(BaseballResultSplashType.Out);
-            Debug.Log($"[{Plugin.MOD_NAME}] BaseRunnerTracker: out: {Name(runnerId)} {how}");
             BaseballAudioManager.PlayOut();
             lastOutTime = lastEventTime = Time.time;
 
+            // A batter who is put out after reaching a base still has the hit, which comes at the end of the play.
+            if (isBatter && pendingBatterResultBase < 1) SceneServer.Remember(runnerId, BaseballResultSplashType.Out);
+
             // The batter only reached because another runner was forced out: not a hit.
-            if (forced && !isBatter) ClearPendingBatterResult();
+            if (forced && !isBatter && pendingBatterRunnerId != ulong.MaxValue)
+            {
+                SceneServer.CountAtBat(pendingBatterRunnerId, hit: false);
+                ClearPendingBatterResult();
+            }
 
             bool endsHalf = InningManager.Outs + 1 >= 3;
             if (endsHalf)
@@ -781,7 +789,7 @@ namespace PuckBaseball
                 if (forced && runsThisPlay > 0)
                 {
                     InningManager.Server_CancelRuns(runsThisPlay);
-                    GameChat.Send("[RUN] Doesn't count: the inning ended on a force out", GameChat.Grey);
+                    PlayNews.Send(News.RunsTakenBack, detail: runsThisPlay);
                 }
                 FlushPendingBatterResult(HIT_AFTER_OUT_DELAY);
             }
@@ -831,14 +839,14 @@ namespace PuckBaseball
             if (bases >= 1)
             {
                 BaseballResultSplash.Broadcast(HitSplashes[bases - 1], audioDelaySeconds);
-                if (announce) GameChat.Send($"[HIT] {GameChat.Name(pendingBatterRunnerId)} hits {HitNames[bases - 1]}!", GameChat.Green);
+                SceneServer.Remember(pendingBatterRunnerId, HitSplashes[bases - 1]);
+                if (announce) PlayNews.Send(News.Hit, pendingBatterRunnerId, bases);
                 InningManager.Server_AddHit();
             }
 
             ClearPendingBatterResult();
         }
 
-        private static readonly string[] HitNames = { "a single", "a double", "a triple", "an inside-the-park home run" };
         private static readonly BaseballResultSplashType[] HitSplashes =
         {
             BaseballResultSplashType.Single, BaseballResultSplashType.Double,
@@ -855,8 +863,6 @@ namespace PuckBaseball
         // ── Helpers ──────────────────────────────────────────────────────────
 
         private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
-
-        private static string Name(ulong id) => PuckPlayers.ByClientId(id)?.Username ?? $"id:{id}";
 
         private static bool Touches(Vector3 pos, int baseIdx) =>
             Vector3.Distance(pos, Bases[baseIdx]) <= BASE_RADIUS;

@@ -32,5 +32,7 @@ namespace PuckBaseball
         // Whether this player throws the ball by hand (PitchingServer), and all it knows for one client.
         public static Func<ulong, bool> PitchesByHand         = _ => false;
         public static Action<ulong>     ResendPitching        = _ => { };
+        // Whether the scene before the game says "Play ball" at its own time (SceneServer).
+        public static Func<bool>        SaysPlayBall          = () => false;
     }
 }

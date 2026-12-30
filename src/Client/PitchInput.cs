@@ -10,9 +10,9 @@ using UnityEngine.Rendering;
 
 namespace PuckBaseball
 {
-    // This player's hand while they have the ball in it: left click is held to wind up and let go to
-    // throw, and the scroll wheel goes through the pitches. Everything else about a pitch happens on
-    // the server (Server/PitchingServer.cs).
+    // The pitcher's scroll wheel goes through the pitches. The throw itself is a swing of the stick, which the
+    // server sees anyway (Server/PitchingServer.cs). On a server from before that, left click throws: held to
+    // wind up, and let go.
     public sealed class PitchInput : MonoBehaviour
     {
         private const float SCROLL_PAUSE = 0.09f; // seconds; a flick of the wheel is one step
@@ -25,6 +25,7 @@ namespace PuckBaseball
 
         public static int Chosen { get; private set; } // of Pitching.Sorts; kept from game to game
         public static bool IsWindingUp => instance != null && instance.grip == Grip.Held;
+        public static bool HoldsButton => PitchView.HaveBall && !PitchView.BySwing; // left click is for the throw
 
         public static void Initialize()
         {
@@ -51,7 +52,7 @@ namespace PuckBaseball
 
             Grip now = grip;
             if (grip == Grip.Held) now = !mine || blocked ? Grip.Dropped : mouse.leftButton.isPressed ? Grip.Held : Grip.Released;
-            else if (mine && !blocked && mouse.leftButton.wasPressedThisFrame) now = Grip.Held;
+            else if (HoldsButton && !blocked && mouse.leftButton.wasPressedThisFrame) now = Grip.Held;
 
             int chosen = Chosen;
             float wheel = mine && !blocked ? mouse.scroll.ReadValue().y : 0f;
@@ -73,14 +74,14 @@ namespace PuckBaseball
         }
     }
 
-    // Left click also looks at the puck and the wheel turns the blade. Not with the ball in hand.
+    // Left click also looks at the puck and the wheel turns the blade. Not while the pitcher needs them.
     [HarmonyPatch(typeof(PlayerInput), "UpdateInputs")]
     public static class PitchInputTrackPatch
     {
         [HarmonyPostfix]
         public static void Postfix(PlayerInput __instance)
         {
-            if (PitchView.HaveBall) __instance.TrackInput.ClientValue = false;
+            if (PitchInput.HoldsButton) __instance.TrackInput.ClientValue = false;
         }
     }
 

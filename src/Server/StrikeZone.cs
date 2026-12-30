@@ -137,7 +137,7 @@ namespace PuckBaseball
             BallManager.RegisterBatterHit();
             BotAIManager.OnBattedBallHit();
             BallAudioCollisionWatcher.MarkBatterHit(BallManager.CurrentBall, exitVelocity);
-            AtBatManager.OnHit(playerName);
+            AtBatManager.OnHit();
         }
 
         // The batter swung at this pitch. It is a strike if the ball gets past them, wherever it was.
@@ -169,7 +169,7 @@ namespace PuckBaseball
             if (swung)
             {
                 Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: STRIKE (swinging)");
-                AtBatManager.OnStrike(swinging: true, playerName: swinger);
+                AtBatManager.OnStrike(swinging: true);
             }
             else if (inZone)
             {

@@ -6,17 +6,16 @@ using UnityEngine.UI;
 
 namespace PuckBaseball
 {
-    // Balls, strikes, outs and occupied bases on the left, inning, runs and the batting team on the right.
-    // The picture is one strip across a 1920x1080 screen with everything switched off; its two ends
-    // are placed separately, and lights are laid over it. Positions are pixels in that strip.
+    // Balls, strikes, outs and occupied bases, on the left. The picture is one strip across a 1920x1080 screen
+    // with everything switched off. Only its left end is used, and lights are laid over it. Positions are pixels
+    // in that strip. The runs, which are at its other end, are on the board at the top (ScoreBarUI).
     public class ScoreCountUI : MonoBehaviour
     {
         private const string AssetPath = "assets/puckbaseballui/score_count_ui.png";
         private const float STRIP_WIDTH = 1920f, STRIP_HEIGHT = 151f;
-        private const float LEFT_WIDTH = 480f, RIGHT_START = 1344f;
-        private const float LEFT_TOP = 572f;   // just below the chat
+        private const float WIDTH = 480f;
+        private const float TOP = 572f;          // just below the chat
         private const float BESIDE_VOTES = 400f; // the game lists votes right there, that wide, when the chat is long
-        private const float RIGHT_TOP = 173f;
 
         internal static readonly Color BallColor   = new Color(0.36f, 0.86f, 0.38f);
         internal static readonly Color StrikeColor = new Color(1f, 0.82f, 0.2f);
@@ -26,9 +25,7 @@ namespace PuckBaseball
 
         private readonly List<UnityEngine.Object> made = new List<UnityEngine.Object>();
         private readonly List<Image> balls = new List<Image>(), strikes = new List<Image>(), outs = new List<Image>(), bases = new List<Image>();
-        private Image blueBats, redBats;
-        private Text blueRuns, redRuns, inning;
-        private GameObject canvasGo;
+        private HudLayer layer;
         private RectTransform count;
 
         public static void Initialize()
@@ -64,15 +61,15 @@ namespace PuckBaseball
 
         private void OnLevelSpawned(LevelSpawned _)
         {
-            if (canvasGo == null) BuildCanvas();
+            if (layer == null) BuildCanvas();
         }
 
         private void OnLevelDespawned(LevelDespawned _) => RemoveCanvas();
 
         private void RemoveCanvas()
         {
-            if (canvasGo != null) Destroy(canvasGo);
-            canvasGo = null;
+            if (layer != null) Destroy(layer.gameObject);
+            layer = null;
             foreach (var thing in made) Destroy(thing);
             made.Clear();
             balls.Clear();
@@ -85,25 +82,20 @@ namespace PuckBaseball
         private void Update()
         {
             if (count == null) return;
+            layer.Hidden = SceneView.HidesCount;
             Player me = PuckPlayers.Local;
             float x = VoteRegistry.HasTeamVote(me != null ? me.Team : PlayerTeam.None) ? BESIDE_VOTES : 0f;
-            if (count.anchoredPosition.x != x) count.anchoredPosition = new Vector2(x, -LEFT_TOP);
+            if (count.anchoredPosition.x != x) count.anchoredPosition = new Vector2(x, -TOP);
         }
 
         private void Refresh()
         {
-            if (canvasGo == null) return;
+            if (layer == null) return;
 
             Light(balls, AtBatManager.Balls);
             Light(strikes, AtBatManager.Strikes);
             Light(outs, InningManager.Outs);
             for (int i = 0; i < bases.Count; i++) bases[i].enabled = (AtBatManager.Bases & (1 << i)) != 0;
-
-            blueBats.enabled = InningManager.BattingTeam == PlayerTeam.Blue;
-            redBats.enabled = !blueBats.enabled;
-            blueRuns.text = InningManager.HomeRuns.ToString();
-            redRuns.text = InningManager.AwayRuns.ToString();
-            inning.text = InningManager.GameOver ? "FINAL" : $"{(InningManager.Half == 0 ? "TOP" : "BOT")} {InningManager.Inning}";
         }
 
         private static void Light(List<Image> lights, int count)
@@ -122,98 +114,41 @@ namespace PuckBaseball
                 return;
             }
 
-            canvasGo = new GameObject("ScoreCountCanvas");
-            canvasGo.transform.SetParent(transform, false);
-
-            var canvas = canvasGo.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 4500;
-
-            // By height only, so that it isn't stretched on a wide screen.
-            var scaler = canvasGo.AddComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(STRIP_WIDTH, 1080f);
-            scaler.matchWidthOrHeight = 1f;
-
-            var left = count = Slice(strip, "Count", 0f, LEFT_WIDTH, new Vector2(0f, 1f), LEFT_TOP);
-            var right = Slice(strip, "Runs", RIGHT_START, STRIP_WIDTH - RIGHT_START, new Vector2(1f, 1f), RIGHT_TOP);
+            layer = HudLayer.Create(transform, "Count", HudLayer.Count);
+            Rect area = strip.textureRect;
+            RawImage picture = Hud.Picture(layer.transform, "Count", strip.texture, new Vector2(0f, 1f), new Vector2(0f, -TOP), new Vector2(WIDTH, STRIP_HEIGHT));
+            picture.uvRect = new Rect(area.x / strip.texture.width, area.y / strip.texture.height,
+                area.width * WIDTH / STRIP_WIDTH / strip.texture.width, area.height / strip.texture.height);
+            count = picture.rectTransform;
 
             Sprite dot = Shape(made, p => 0.94f - p.magnitude);
-            foreach (float x in new[] { 154f, 198f, 242f }) balls.Add(Lamp(left, dot, x, 30f, 25f, BallColor));
-            foreach (float x in new[] { 154f, 198f }) strikes.Add(Lamp(left, dot, x, 75f, 25f, StrikeColor));
-            foreach (float x in new[] { 154f, 198f }) outs.Add(Lamp(left, dot, x, 120f, 25f, OutColor));
+            foreach (float x in new[] { 154f, 198f, 242f }) balls.Add(Lamp(count, dot, x, 30f, 25f, BallColor));
+            foreach (float x in new[] { 154f, 198f }) strikes.Add(Lamp(count, dot, x, 75f, 25f, StrikeColor));
+            foreach (float x in new[] { 154f, 198f }) outs.Add(Lamp(count, dot, x, 120f, 25f, OutColor));
 
             Sprite diamond = Shape(made, p => (0.98f - Mathf.Abs(p.x) - Mathf.Abs(p.y)) * 0.7f);
-            bases.Add(Lamp(left, diamond, 395.5f, 76f, 29f, StrikeColor));
-            bases.Add(Lamp(left, diamond, 360.5f, 45.5f, 29f, StrikeColor));
-            bases.Add(Lamp(left, diamond, 327.5f, 76f, 29f, StrikeColor));
-
-            // Pointing down at the face of the team at bat
-            Sprite arrow = Shape(made, p => Mathf.Min(0.76f - p.y, (p.y + 0.76f) * 0.55f - Mathf.Abs(p.x) * 0.84f));
-            blueBats = Lamp(right, arrow, 1482.5f - RIGHT_START, 28f, 38f, StrikeColor);
-            redBats = Lamp(right, arrow, 1851f - RIGHT_START, 28f, 38f, StrikeColor);
-            blueRuns = Number(right, 1585f - RIGHT_START, 104f, 54);
-            redRuns = Number(right, 1733f - RIGHT_START, 104f, 54);
-            inning = Number(right, 1659f - RIGHT_START, 25f, 32);
-            inning.color = StrikeColor;
+            bases.Add(Lamp(count, diamond, 395.5f, 76f, 29f, StrikeColor));
+            bases.Add(Lamp(count, diamond, 360.5f, 45.5f, 29f, StrikeColor));
+            bases.Add(Lamp(count, diamond, 327.5f, 76f, 29f, StrikeColor));
 
             Refresh();
             Debug.Log($"[{Plugin.MOD_NAME}] ScoreCountUI: canvas built");
         }
 
-        private RectTransform Slice(Sprite strip, string name, float start, float width, Vector2 corner, float top)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(canvasGo.transform, false);
-
-            Rect area = strip.textureRect;
-            var image = go.AddComponent<RawImage>();
-            image.texture = strip.texture;
-            image.raycastTarget = false;
-            image.uvRect = new Rect(
-                (area.x + area.width * start / STRIP_WIDTH) / strip.texture.width,
-                area.y / strip.texture.height,
-                area.width * width / STRIP_WIDTH / strip.texture.width,
-                area.height / strip.texture.height);
-
-            var rect = image.rectTransform;
-            rect.anchorMin = rect.anchorMax = rect.pivot = corner;
-            rect.anchoredPosition = new Vector2(0f, -top);
-            rect.sizeDelta = new Vector2(width, STRIP_HEIGHT);
-            return rect;
-        }
-
         private static Image Lamp(RectTransform parent, Sprite sprite, float x, float y, float size, Color color)
         {
-            var image = Place(parent, "Lamp", x, y, new Vector2(size, size)).gameObject.AddComponent<Image>();
+            var image = new GameObject("Lamp").AddComponent<Image>();
             image.sprite = sprite;
             image.color = color;
             image.raycastTarget = false;
             image.enabled = false;
+            Hud.Place(image.rectTransform, parent, new Vector2(0f, 1f), new Vector2(x, -y), new Vector2(size, size)).pivot = new Vector2(0.5f, 0.5f);
             return image;
         }
 
-        private static Text Number(RectTransform parent, float x, float y, int size)
-        {
-            var label = Place(parent, "Number", x, y, new Vector2(160f, 80f)).gameObject.AddComponent<Text>();
-            label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            label.fontSize = size;
-            label.fontStyle = FontStyle.Bold;
-            label.alignment = TextAnchor.MiddleCenter;
-            label.color = Color.white;
-            label.raycastTarget = false;
-            return label;
-        }
-
-        private static RectTransform Place(RectTransform parent, string name, float x, float y, Vector2 size)
-        {
-            var rect = new GameObject(name).AddComponent<RectTransform>();
-            rect.SetParent(parent, false);
-            rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
-            rect.anchoredPosition = new Vector2(x, -y);
-            rect.sizeDelta = size;
-            return rect;
-        }
+        // Pointing down
+        internal static Sprite Arrow(List<UnityEngine.Object> made) =>
+            Shape(made, p => Mathf.Min(0.76f - p.y, (p.y + 0.76f) * 0.55f - Mathf.Abs(p.x) * 0.84f));
 
         // A white shape with soft edges. inside: distance to the edge, for points from -1 to 1.
         internal static Sprite Shape(List<UnityEngine.Object> made, Func<Vector2, float> inside)

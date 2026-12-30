@@ -124,7 +124,11 @@ namespace PuckBaseball
             {
                 held = player;
                 hasBefore = false;
-                if (player.OwnerClientId != lastUp) PitchingServer.OnNewBatter();
+                if (player.OwnerClientId != lastUp)
+                {
+                    PitchingServer.OnNewBatter();
+                    SceneServer.OnNewBatter(player.OwnerClientId);
+                }
                 lastUp = player.OwnerClientId;
                 step = stood.TryGetValue(player.OwnerClientId, out var last) && last.hand == player.Handedness ? last.step : Vector2.zero;
                 if (player.PlayerInput != null) choke = Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue);

@@ -55,8 +55,8 @@ Use `[puck-baseball]` in logs.
 
 - `src/Plugin.cs`: entry point, registers the game mode.
 - `src/Shared/BaseballMode.cs`: starts and stops all systems with the mode.
-- `src/Client`: UI (position select, score, pitch clock, result splash, debug menu) and client-only patches.
-- `src/Server`: rules and AI - game mode, ball, strike zone, batting, foul/fair, runners, bots, air catches, debug/admin commands, bot fill/cleanup.
+- `src/Client`: UI (position select, board with score and pitch clock, matchup, play feed, tips, result splash, debug menu), the scenes between plays and client-only patches.
+- `src/Server`: rules and AI - game mode, when scenes are shown, ball, strike zone, batting, foul/fair, runners, bots, air catches, debug/admin commands, bot fill/cleanup.
 - `src/Shared`: stadium, positions, spawn points, inning/at-bat state, audio, network protocols, mode switching.
 - `assets/sounds`: announcer/SFX assets.
 - `tools/regression_check.ps1`: automated regression harness.

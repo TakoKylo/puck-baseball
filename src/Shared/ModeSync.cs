@@ -8,7 +8,7 @@ namespace PuckBaseball
 {
     // Keeps clients in the same mode as the server.
     //
-    //   client -> server  Hello   "I have this mod"
+    //   client -> server  Hello   "I have this mod", and what it can do
     //   server -> client  Mode    baseball on or off
     //   client -> server  Ready   "done switching"; the server answers with everything it knows
     //
@@ -22,8 +22,12 @@ namespace PuckBaseball
         private const string MSG_READY = "baseball:Ready";
         // Raise this when the messages between client and server change.
         private const byte Version = 1;
+        // The second byte of Hello, which older versions don't send: a bit for everything that came later and
+        // needs an answer from the server that they wouldn't understand.
+        private const byte CanShowNews = 1; // shows what happens on the screen (PlayNews, GameTips)
 
         private static readonly HashSet<ulong> listeners = new HashSet<ulong>();
+        private static readonly HashSet<ulong> newsReaders = new HashSet<ulong>();
         private static CustomMessagingManager registeredWith;
         private static bool saidHello;
 
@@ -67,7 +71,7 @@ namespace PuckBaseball
             if (!Net.IsServer && Net.IsConnectedClient && !saidHello)
             {
                 saidHello = true;
-                Send(MSG_HELLO, NetworkManager.ServerClientId, Version);
+                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews);
             }
         }
 
@@ -76,14 +80,15 @@ namespace PuckBaseball
             registeredWith = null;
             saidHello = false;
             listeners.Clear();
+            newsReaders.Clear();
             // A server's game mode stops baseball itself. A client that lost its server has to.
             if (Net == null || !Net.IsServer) BaseballMode.Stop();
         }
 
-        private static void Send(string message, ulong target, byte value)
+        private static void Send(string message, ulong target, params byte[] values)
         {
-            using var writer = new FastBufferWriter(1, Allocator.Temp);
-            writer.WriteValueSafe(value);
+            using var writer = new FastBufferWriter(values.Length, Allocator.Temp);
+            foreach (byte value in values) writer.WriteValueSafe(value);
             registeredWith.SendNamedMessage(message, target, writer);
         }
 
@@ -97,6 +102,9 @@ namespace PuckBaseball
             foreach (ulong client in listeners.ToArray()) SendMode(client);
         }
 
+        // Everybody else has to read it in the chat.
+        public static bool ShowsNews(ulong client) => newsReaders.Contains(client);
+
         private static void SendMode(ulong client) => Send(MSG_MODE, client, (byte)(BaseballMode.Active ? 1 : 0));
 
         private static void OnHello(ulong sender, FastBufferReader reader)
@@ -107,6 +115,9 @@ namespace PuckBaseball
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] ModeSync: client {sender} has another version of the mod (speaks {version}, this server {Version})");
                 return;
             }
+            byte abilities = 0;
+            if (reader.Length > reader.Position) reader.ReadValueSafe(out abilities);
+            if ((abilities & CanShowNews) != 0) newsReaders.Add(sender);
             listeners.Add(sender);
             SendMode(sender);
         }

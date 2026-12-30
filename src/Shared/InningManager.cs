@@ -24,7 +24,7 @@ namespace PuckBaseball
         public static bool GameOver { get; private set; } = false;
 
         // Set by the server's game mode config.
-        public static int RegulationInnings { get; set; } = 9;
+        public static int RegulationInnings { get; set; } = 7;
 
         // For the scoreboard: runs in every inning a team has batted in, and hits.
         private static readonly List<int> blueLine = new List<int>(), redLine = new List<int>();
@@ -211,6 +211,7 @@ namespace PuckBaseball
         private static void AdvanceHalfInning()
         {
             Outs = 0;
+            AtBatManager.Reset(); // a runner may have been the third out, with the batter still at bat
 
             if (IsDecided(halfOver: true))
             {
@@ -228,7 +229,7 @@ namespace PuckBaseball
             StartLine();
 
             Debug.Log($"[{Plugin.MOD_NAME}] InningManager: half-inning advanced -> inning {Inning} {(Half == 0 ? "TOP" : "BOT")}");
-            GameChat.Send($"[INNING] {HalfName} of inning {Inning}: {GameChat.Team(BattingTeam)} bats. {ScoreText}", GameChat.Gold);
+            PlayNews.Send(News.NewHalf, detail: Half == 0 ? Inning : Inning + PlayNews.Bottom);
             ServerHooks.CancelPitchPlayback("half-inning change");
             ServerHooks.ClearBases();
             GameStateManager.TransitionTo(BaseballState.PrePitch);
@@ -278,9 +279,6 @@ namespace PuckBaseball
 
         public static string HalfName => Half == 0 ? "Top" : "Bottom";
 
-        private static string ScoreText =>
-            $"{GameChat.Team(PlayerTeam.Blue)} {HomeRuns}, {GameChat.Team(PlayerTeam.Red)} {AwayRuns}";
-
         // Gives the team at bat its box for this inning on the scoreboard.
         private static void StartLine()
         {
@@ -296,6 +294,7 @@ namespace PuckBaseball
             HomeRuns = 0;
             AwayRuns = 0;
             GameOver = false;
+            AtBatManager.Reset();
             BlueHits = 0;
             RedHits  = 0;
             blueLine.Clear();

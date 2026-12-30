@@ -1,5 +1,8 @@
 #if !CLIENT_BUILD
+using System;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace PuckBaseball
@@ -14,8 +17,10 @@ namespace PuckBaseball
     {
         public const string ModeName = "baseball";
 
+        private const string ConfigFile = "./baseball_game_mode_config.json", ConfigFileArgument = "--baseballGameModeConfigPath";
+
         public BaseballGameMode()
-            : base("./baseball_game_mode_config.json", "--baseballGameModeConfigPath", "--baseballGameModeConfig", "PUCK_BASEBALL_GAME_MODE_CONFIG")
+            : base(ConfigFile, ConfigFileArgument, "--baseballGameModeConfig", "PUCK_BASEBALL_GAME_MODE_CONFIG")
         {
         }
 
@@ -26,6 +31,33 @@ namespace PuckBaseball
         protected override bool IsMusicPhase(GamePhase gamePhase) => false;
 
         // ---- lifecycle ----
+
+        public override bool Initialize(Level level, ServerManager serverManager, GameManager gameManager, ChatManager chatManager,
+            ReplayManager replayManager, VoteManager voteManager, AudioManager audioManager)
+        {
+            if (!IsInitialized) UpdateFile(CommandLineUtils.GetCommandLineArgument(ConfigFileArgument) ?? ConfigFile);
+            return base.Initialize(level, serverManager, gameManager, chatManager, replayManager, voteManager, audioManager);
+        }
+
+        // Games had 9 innings before they had 7, and the game writes every default into the file. So a 9 in a file
+        // without a version is that default. The game then adds the version, and a 9 that is put in later stays.
+        private static void UpdateFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                string text = File.ReadAllText(path);
+                if (Regex.IsMatch(text, "\"version\"\\s*:")) return;
+                string updated = Regex.Replace(text, "(\"innings\"\\s*:\\s*)9(?![0-9.])", "${1}7");
+                if (updated == text) return;
+                File.WriteAllText(path, updated);
+                Debug.Log($"[{Plugin.MOD_NAME}] BaseballGameMode: games have 7 innings now, changed from the old default of 9 in {path}");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[{Plugin.MOD_NAME}] BaseballGameMode: could not update {path}: {ex.Message}");
+            }
+        }
 
         // The first thing Initialize does that has both the level and the config. The managers must
         // subscribe before the mode does, so that they see a phase change first.
@@ -83,7 +115,10 @@ namespace PuckBaseball
         // The managers start over when they see the warmup, so a new game always goes through it.
         protected override void StartGame(GamePhase phase = GamePhase.Warmup)
         {
+            bool isWarmup = GameManager.Phase == GamePhase.Warmup;
             base.StartGame(GamePhase.Warmup);
+            // The game takes everyone off their position here, and only puts them back when the phase changes.
+            if (isWarmup) PreparePlayersForGamePhase(GamePhase.Warmup);
             if (phase != GamePhase.Warmup)
                 GameManager.Server_SetGameState(phase, Config.phaseDurationMap[phase]);
         }
@@ -95,6 +130,7 @@ namespace PuckBaseball
         private void StartHalfInning(int inning)
         {
             GameManager.Server_SetGameState(GamePhase.FaceOff, Config.phaseDurationMap[GamePhase.FaceOff], inning);
+            SceneServer.ChangeSides();
         }
 
         protected override void HandleWarmupTimedOut()

@@ -40,6 +40,7 @@ namespace PuckBaseball
         private const string GROUP_POINT_SCORED_INTRO   = "point_scored_intro";
         private const string GROUP_POINT_SCORED_FINAL   = "point_scored_final";
         private const string GROUP_CATCHER_CATCH = "catcher_catch";
+        private const string GROUP_CROWD = "crowd";
         private const string GROUP_HIT_SINGLE = "single";
         private const string GROUP_HIT_DOUBLE = "double";
         private const string GROUP_HIT_TRIPLE = "triple";
@@ -60,6 +61,7 @@ namespace PuckBaseball
         private const float FLY_BALL_ARC_ANGLE_THRESHOLD = 45f;
         private const float HIT_SFX_VOLUME = 1.3f;
         private const float FLY_SFX_VOLUME = 0.75f;
+        private const float CROWD_VOLUME = 0.8f;
 
         private static readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>();
         private static readonly Dictionary<string, List<string>> clipGroups = new Dictionary<string, List<string>>();
@@ -176,6 +178,13 @@ namespace PuckBaseball
         public static void PlayFoulBall() => PlayGroupForEveryone(GROUP_FOUL_BALL);
         public static void PlayPlayBall() => PlayGroupForEveryone(GROUP_PLAY_BALL);
         public static void PlayStrike() => PlayGroupForEveryone(GROUP_STRIKE);
+
+        // Only for this player, before a game (SceneView)
+        public static void PlayCrowd()
+        {
+            string clip = PickClip(GROUP_CROWD);
+            if (clip != null) PlaySfxLocal(clip, CROWD_VOLUME);
+        }
 
         public static void PlayContactSound(float swingVelocity)
         {
@@ -321,7 +330,7 @@ namespace PuckBaseball
             }
             else if (newPhase == GamePhase.FaceOff && !playBallAnnounced)
             {
-                PlayPlayBall();
+                if (!ServerHooks.SaysPlayBall()) PlayPlayBall();
                 playBallAnnounced = true;
             }
         }
@@ -386,6 +395,7 @@ namespace PuckBaseball
             LoadExact(GROUP_POINT_SCORED_INTRO, "point_scored_intro.wav");
             LoadExact(GROUP_POINT_SCORED_FINAL, "point_scored_final.wav");
             LoadExact(GROUP_CATCHER_CATCH, "catcher_catch.wav");
+            LoadExact(GROUP_CROWD, "CrowdCheer.wav");
             LoadNumberedFamily(GROUP_HIT_SINGLE, "single");
             LoadNumberedFamily(GROUP_HIT_DOUBLE, "double");
             LoadNumberedFamily(GROUP_HIT_TRIPLE, "triple");

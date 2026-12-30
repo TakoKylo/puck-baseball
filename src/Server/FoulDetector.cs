@@ -34,7 +34,6 @@ namespace PuckBaseball
         // Still in the air, but it will come down foul unless a fielder gets to it.
         public static bool GoingFoul => BallInPlay && goingFoul;
 
-        private static string currentBatter      = "";
         private static bool   goingFoul          = false;
         private static Vector3 way;                        // along the ground, as it left the bat
         private static bool   touchedFoul        = false;
@@ -45,10 +44,9 @@ namespace PuckBaseball
         // ── Public API ────────────────────────────────────────────────────────
 
         // Called when the ball has left the bat.
-        public static void StartBallInPlay(string playerName = "")
+        public static void StartBallInPlay()
         {
             BallInPlay         = true;
-            currentBatter      = playerName;
             timer              = 0f;
             foulResolveWaiting = false;
             foulResolveTimer   = 0f;
@@ -125,7 +123,7 @@ namespace PuckBaseball
             }
             BallInPlay = false;
             BallAirCatchWatcher.ClearBattedBall();
-            AtBatManager.OnHomeRun(currentBatter);
+            AtBatManager.OnHomeRun();
         }
 
         // Called by BallManager.Server_RespawnBall() to cancel detection on forced respawn.
@@ -191,12 +189,12 @@ namespace PuckBaseball
 
             if (fair)
             {
-                AtBatManager.OnFairHit(currentBatter);
+                AtBatManager.OnFairHit();
             }
             else
             {
                 // Foul: sound + count update immediately, respawn after 2-second delay
-                AtBatManager.OnFoulBall(currentBatter);
+                AtBatManager.OnFoulBall();
                 foulResolveWaiting = true;
                 foulResolveTimer   = FOUL_RESOLVE_DELAY;
                 // BallManager.Server_RespawnBall() is called by Tick() after the delay

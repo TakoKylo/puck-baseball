@@ -39,6 +39,7 @@ namespace PuckBaseball
         private Stick stick;
         private Renderer[] hidden;
         private GameObject bat;
+        private Pose held;  // the way the server has it
         private float choke;
 
         public static void Initialize()
@@ -66,12 +67,16 @@ namespace PuckBaseball
 
         private static void OnStickSpawned(StickSpawned message) => Refresh();
 
-        private static void Refresh()
+        // Only the batter has one. A scene gives it back to the last one for a moment (SceneActors).
+        public static void Refresh()
         {
+            if (mesh == null) return;
             foreach (var player in PuckPlayers.All) Give(player, player.OwnerClientId == AtBatManager.BatterId);
         }
 
-        private static void Give(Player player, bool wanted)
+        public static bool Has(Player player) => player.Stick != null && player.Stick.TryGetComponent<BatView>(out _);
+
+        public static void Give(Player player, bool wanted)
         {
             var stick = player.Stick;
             if (stick == null || stick.StickMesh == null) return;
@@ -99,9 +104,14 @@ namespace PuckBaseball
             Player player = stick.Player;
             if (player == null || player.StickPositioner == null || player.PlayerInput == null) return;
             choke = Mathf.MoveTowards(choke, Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue), Batting.ChokeSpeed * Time.deltaTime);
-            Batting.Bat held = Batting.Hold(player.StickPositioner.RaycastOriginPosition, stick.BladeHandlePosition, choke);
-            bat.transform.SetPositionAndRotation(held.Knob, Quaternion.LookRotation(held.End - held.Knob, transform.up));
+            Batting.Bat now = Batting.Hold(player.StickPositioner.RaycastOriginPosition, stick.BladeHandlePosition, choke);
+            held = new Pose(now.Knob, Quaternion.LookRotation(now.End - now.Knob, transform.up));
+            bat.transform.SetPositionAndRotation(held.position, held.rotation);
         }
+
+        // For the rest of this frame, along with a batter who is drawn somewhere else (SceneActors).
+        public void Move(Vector3 from, Vector3 to, Quaternion turn) =>
+            bat.transform.SetPositionAndRotation(to + turn * (held.position - from), turn * held.rotation);
 
         private void OnDestroy()
         {

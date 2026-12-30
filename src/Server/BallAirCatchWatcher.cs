@@ -6,23 +6,26 @@ using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Server-side airborne catches. A batted ball remains fly-out catchable until
-    // it touches the field/stadium. After that, and when a teammate throws it, it can
-    // be received with the same short stick hold without creating an out.
+    // Server-side airborne catches. Only a fly ball off the bat stays on a fielder's stick, until it
+    // touches the field/stadium. Any other ball in the air bounces off a stick as in hockey: a throw, a
+    // bounce, or one that somebody lifts to throw it.
+    // The caught ball drops after a moment. Until then a person can throw it on with a swing (StickThrow).
     public class BallAirCatchWatcher : MonoBehaviour
     {
         private const float AIRBORNE_MIN_Y = 0.8f;
         private const float MIN_CATCH_SPEED = 3f;
         private const float HOLD_SECONDS = 1f;
+        // While runners may go, people have some time to turn and throw. The swing they caught it with is no throw.
+        private const float HOLD_TO_THROW = 2f, CATCH_SECONDS = 0.25f;
         private const float DROP_BEFORE_OUT_SECONDS = 0.25f;
         private const float THROW_CLEAR_SECONDS = 0.4f;
 
         private static bool battedAirCatchable;
-        private static string currentBatterName = "";
 
         private Puck puck;
         private bool holding;
         private Coroutine holdCoroutine;
+        private readonly StickThrow swing = new StickThrow();
         private Collider[] heldColliders;
         private bool[] heldColliderStates;
 
@@ -36,20 +39,18 @@ namespace PuckBaseball
             watcher.puck = puck;
         }
 
-        public static void BeginBattedBall(Puck puck, string batterName)
+        public static void BeginBattedBall(Puck puck)
         {
             if (puck == null) return;
 
             Attach(puck);
             battedAirCatchable = true;
-            currentBatterName = batterName;
             Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: batted air catch armed");
         }
 
         public static void ClearBattedBall()
         {
             battedAirCatchable = false;
-            currentBatterName = "";
 
             // Cancel any in-progress catch hold on the current ball so a hold begun
             // before the play was cancelled doesn't keep running and later fire
@@ -93,19 +94,15 @@ namespace PuckBaseball
             var watcher = targetPuck.GetComponent<BallAirCatchWatcher>();
             if (watcher == null || watcher.holding) return false;
 
-            string batterName = currentBatterName;
-            string fielderName = stick.Player.Username;
             battedAirCatchable = false;
             BallManager.RegisterStickControl(stick, "bot-fly-catch");
-            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: bot fly out by {fielderName}");
-            bool outAfterHold = CallFlyOut(batterName, fielderName);
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: bot fly out by {stick.Player.Username}");
+            bool outAfterHold = CallFlyOut(stick.Player.OwnerClientId);
 
             watcher.holdCoroutine = watcher.StartCoroutine(watcher.HoldAtStickThenDrop(
                 stick,
                 targetPuck.transform.position,
-                outAfterHold,
-                batterName,
-                fielderName));
+                outAfterHold));
             return true;
         }
 
@@ -138,12 +135,12 @@ namespace PuckBaseball
         // Runners on base may tag up as soon as the ball is caught, so the batter is out right away.
         // Returns true if nothing else can happen: the out is then called after the fielder has shown
         // the catch.
-        private static bool CallFlyOut(string batterName, string fielderName)
+        private static bool CallFlyOut(ulong fielder)
         {
             FoulDetector.ClearBallInPlay();
             if (BaseRunnerTracker.HasRunners && InningManager.Outs + 1 < 3)
             {
-                AtBatManager.OnFlyOut(batterName, fielderName);
+                AtBatManager.OnFlyOut(fielder);
                 return false;
             }
             GameStateManager.TransitionTo(BaseballState.PlayDead);
@@ -184,35 +181,27 @@ namespace PuckBaseball
 
         private void TryCatchWithStick(Stick stick, Collision collision)
         {
+            if (!battedAirCatchable) return;
             if (stick?.Player == null) return;
             if (stick.Player.Team != InningManager.FieldingTeam) return;
             if (!IsAirborne()) return;
             if (!IsPuckComingIntoStick(collision)) return;
 
-            bool flyOutCatch = battedAirCatchable;
-            // Bots take a teammate's throw in BotAIManager.
-            bool passCatch = !flyOutCatch
-                && !BotIdentity.IsFakeClientId(stick.Player.OwnerClientId)
-                && GameStateManager.CurrentState == BaseballState.InPlay;
-            if (!flyOutCatch && !passCatch) return;
-
             Vector3 holdPosition = GetStickyHoldPosition(collision);
-            string batterName = currentBatterName;
             battedAirCatchable = false;
-            BallManager.RegisterStickControl(stick, flyOutCatch ? "fly-catch" : "pass-catch");
+            BallManager.RegisterStickControl(stick, "fly-catch");
 
-            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: {(flyOutCatch ? "fly out" : "pass catch")} by {stick.Player.Username}");
-            bool outAfterHold = flyOutCatch && CallFlyOut(batterName, stick.Player.Username);
+            Debug.Log($"[{Plugin.MOD_NAME}] BallAirCatchWatcher: fly out by {stick.Player.Username}");
+            bool outAfterHold = CallFlyOut(stick.Player.OwnerClientId);
             holdCoroutine = StartCoroutine(HoldAtStickThenDrop(
                 stick,
                 holdPosition,
-                outAfterHold,
-                batterName,
-                stick.Player.Username));
+                outAfterHold));
         }
 
-        private IEnumerator HoldAtStickThenDrop(Stick stick, Vector3 holdPosition, bool outAfterHold, string batterName, string fielderName)
+        private IEnumerator HoldAtStickThenDrop(Stick stick, Vector3 holdPosition, bool outAfterHold)
         {
+            ulong fielder = stick.Player.OwnerClientId;
             holding = true;
 
             Rigidbody rb = puck?.Rigidbody;
@@ -231,10 +220,16 @@ namespace PuckBaseball
             rb.linearVelocity = Vector3.zero;
             rb.angularVelocity = Vector3.zero;
 
+            bool byPerson = !BotIdentity.IsFakeClientId(fielder);
+            float holdSeconds = byPerson && !outAfterHold ? HOLD_TO_THROW : HOLD_SECONDS;
+            bool thrown = false;
+            swing.Reset();
+
+            // Also over when the fielder leaves: the catch counts all the same.
             float timer = 0f;
-            while (timer < HOLD_SECONDS)
+            while (timer < holdSeconds && !thrown && IsThere(stick))
             {
-                if (puck == null || puck != BallManager.CurrentBall || stick == null)
+                if (puck == null || puck != BallManager.CurrentBall)
                 {
                     RestorePuckColliders();
                     rb.isKinematic = false;
@@ -249,17 +244,28 @@ namespace PuckBaseball
 
                 timer += Time.fixedDeltaTime;
                 yield return new WaitForFixedUpdate();
+                thrown = byPerson && IsThere(stick)
+                    && swing.Step(stick.Player, rb.position, Facing(stick)) && timer >= CATCH_SECONDS;
             }
 
-            Vector3 releasePosition = stick != null
-                ? stick.transform.TransformPoint(localHoldPosition) + Vector3.down * 0.25f
-                : rb.position + Vector3.down * 0.25f;
-            rb.position = BallManager.AboveGround(releasePosition);
             RestorePuckColliders();
             rb.isKinematic = false;
             rb.constraints = RigidbodyConstraints.None;
-            rb.linearVelocity = Vector3.down * 0.5f;
             rb.angularVelocity = Vector3.zero;
+            if (thrown)
+            {
+                rb.linearVelocity = stick.PlayerBody.Rigidbody.linearVelocity + Facing(stick) * swing.Throw;
+                BallManager.RegisterStickControl(stick, "throw", thrown: true);
+                StartCoroutine(IgnoreThrower(stick));
+            }
+            else
+            {
+                Vector3 releasePosition = stick != null
+                    ? stick.transform.TransformPoint(localHoldPosition) + Vector3.down * 0.25f
+                    : rb.position + Vector3.down * 0.25f;
+                rb.position = BallManager.AboveGround(releasePosition);
+                rb.linearVelocity = Vector3.down * 0.5f;
+            }
             holding = false;
             holdCoroutine = null;
 
@@ -267,8 +273,13 @@ namespace PuckBaseball
 
             yield return new WaitForSeconds(DROP_BEFORE_OUT_SECONDS);
             if (puck == null || puck != BallManager.CurrentBall) yield break;
-            AtBatManager.OnFlyOut(batterName, fielderName);
+            AtBatManager.OnFlyOut(fielder);
         }
+
+        private static bool IsThere(Stick stick) => stick != null && stick.PlayerBody != null;
+
+        private static Quaternion Facing(Stick stick) =>
+            Quaternion.Euler(0f, stick.PlayerBody.transform.eulerAngles.y, 0f);
 
         private void DisablePuckCollidersForHold()
         {

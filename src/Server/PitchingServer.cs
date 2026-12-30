@@ -7,20 +7,23 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // The server's half of pitching by hand (see Shared/Pitching.cs). Before a pitch the pitcher has the
-    // ball at the end of the stick. A person throws it with the button, a bot after a windup of its own.
-    // Once it is thrown it is a pitch like any other, and StrikeZone takes over.
+    // ball at the end of the stick. A person throws it by swinging the stick (StickThrow), a bot after a windup
+    // of its own. Once it is thrown it is a pitch like any other, and StrikeZone takes over.
     //
-    // Clients with an older version of the mod never send their hand. Their pitchers find the ball on the
-    // mound and shoot it with the stick.
+    // Clients from before pitching by hand never choose a pitch. Their pitchers find the ball on the mound and
+    // shoot it with the stick.
     public sealed class PitchingServer : MonoBehaviour
     {
         private static readonly Vector3 BALL_ON_STICK = new Vector3(0f, 0.24f, 1.7f); // in the stick's space
         private const float KEEP_DISTANCE = 4.5f;   // from the mound; they get it closer than that
         private const float SETTLE_SECONDS = 0.8f;  // from getting the ball until it can be thrown
         // Nobody can pitch before the batter is ready: seconds after the last pitch or play, and after a new
-        // batter has stepped in. Throwing to a base is always fine.
+        // batter has stepped in. Scenes take longer (SceneServer). Throwing to a base is fine, but not during those.
         private const float AFTER_PITCH = 3f, NEW_BATTER = 5f;
         private const float BALL_SPIN = 25f;        // rad/s, only for the look of it
+        // So much higher than on the stick, a pitch starts clear of the ground. One that touches it as it leaves
+        // counts as bounced, and doesn't bend.
+        private const float OFF_THE_GROUND = 0.1f;
 
         private const float PICKOFF_SLOW = 18f, PICKOFF_FAST = 28f; // m/s
 
@@ -33,12 +36,9 @@ namespace PuckBaseball
         private static readonly Vector2 BOT_REST = new Vector2(35f, 15f), BOT_BACK = new Vector2(-20f, 75f),
             BOT_RELEASE = new Vector2(12f, -25f), BOT_FOLLOW = new Vector2(45f, -60f);
 
-        private struct Hand { public Grip Grip; public int Sort; }
-
-        // Clients that pitch by hand
-        private static readonly Dictionary<ulong, Hand> hands = new Dictionary<ulong, Hand>();
+        // The sort of pitch chosen by each client that pitches by hand
+        private static readonly Dictionary<ulong, int> chosen = new Dictionary<ulong, int>();
         private static readonly Dictionary<ulong, int> pitches = new Dictionary<ulong, int>(); // in this game
-        private static readonly Windup windup = new Windup();
 
         // The ball in hand
         private static bool holding;
@@ -46,6 +46,8 @@ namespace PuckBaseball
         private static Player pitcher;
         private static float heldSince;
         private static float readyAt;
+        private static readonly StickThrow swing = new StickThrow();
+        private static int swingingAt; // a base
 
         // The pitch in the air
         private static byte flyingSort = Pitching.NoSort; // while StrikeZone hears of a pitch that was thrown
@@ -59,12 +61,12 @@ namespace PuckBaseball
 
         public static bool BallInHand => holding;
         public static bool HasBall(ulong clientId) => holding && pitcher != null && pitcher.OwnerClientId == clientId;
-        public static bool IsWindingUp => holding && pitcher != null && GripOf(pitcher.OwnerClientId) == Grip.Held;
-        public static float SecondsToWait => Mathf.Max(0f, readyAt - Time.time);
+        public static float SecondsToWait => Mathf.Max(0f, ReadyAt - Time.time);
+        private static float ReadyAt => Mathf.Max(readyAt, SceneServer.ReadyAt);
 
         // Bots too, unless there are recorded pitches for them to play: those shoot the ball off the mound.
         public static bool PitchesByHand(ulong clientId) =>
-            BotIdentity.IsFakeClientId(clientId) ? !PitchRecorder.HasRecordings : hands.ContainsKey(clientId);
+            BotIdentity.IsFakeClientId(clientId) ? !PitchRecorder.HasRecordings : chosen.ContainsKey(clientId);
 
         // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -99,7 +101,7 @@ namespace PuckBaseball
             flyingSort = Pitching.NoSort;
             told = Nothing;
             readyAt = 0f;
-            hands.Clear();
+            chosen.Clear();
             pitches.Clear();
             Destroy(instance.gameObject);
             instance = null;
@@ -135,23 +137,21 @@ namespace PuckBaseball
 
         private static void OnHandReceived(ulong sender, FastBufferReader reader)
         {
-            reader.ReadValueSafe(out byte grip);
+            reader.ReadValueSafe(out byte _); // the button older versions threw with
             reader.ReadValueSafe(out byte sort);
-            Server_SetHand(sender, (Grip)grip, sort);
+            Server_Choose(sender, sort);
         }
 
-        public static void Server_SetHand(ulong clientId, Grip grip, int sort)
+        public static void Server_Choose(ulong clientId, int sort)
         {
-            if (!hands.ContainsKey(clientId)) Debug.Log($"[{Plugin.MOD_NAME}] PitchingServer: client {clientId} pitches by hand");
-            hands[clientId] = new Hand { Grip = grip, Sort = Mathf.Clamp(sort, 0, Pitching.Sorts.Length - 1) };
+            if (!chosen.ContainsKey(clientId)) Debug.Log($"[{Plugin.MOD_NAME}] PitchingServer: client {clientId} pitches by hand");
+            chosen[clientId] = Mathf.Clamp(sort, 0, Pitching.Sorts.Length - 1);
         }
-
-        private static Grip GripOf(ulong clientId) => hands.TryGetValue(clientId, out var hand) ? hand.Grip : Grip.Released;
 
         private static void TellState()
         {
             var now = (Stage(), holding && pitcher != null ? pitcher.OwnerClientId : PitchProtocol.Nobody,
-                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f), readyAt);
+                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f), ReadyAt);
             if (now == told) return;
             told = now;
             foreach (ulong client in NetworkManager.Singleton.ConnectedClientsIds) SendState(client);
@@ -173,6 +173,7 @@ namespace PuckBaseball
             writer.WriteValueSafe(told.holder);
             writer.WriteValueSafe(told.tired);
             writer.WriteValueSafe((byte)Mathf.Min(255, Mathf.CeilToInt(SecondsToWait * 10f))); // added later
+            writer.WriteValueSafe(PitchProtocol.BySwing);                                       // added after that
             NetworkManager.Singleton?.CustomMessagingManager?.SendNamedMessage(PitchProtocol.View, client, writer);
         }
 
@@ -225,7 +226,7 @@ namespace PuckBaseball
             Player due = WhoHasIt();
             if (holding && (due == null || due != pitcher || ball != BallManager.CurrentBall)) LetGo();
             if (!holding && due != null && BallManager.IsBallOnMound()) Take(due);
-            if (holding && !BotIdentity.IsFakeClientId(pitcher.OwnerClientId)) WindUp();
+            if (holding && !BotIdentity.IsFakeClientId(pitcher.OwnerClientId)) FollowSwing();
             if (holding) Carry();
             Bend();
         }
@@ -251,7 +252,7 @@ namespace PuckBaseball
             pitcher = player;
             ball = BallManager.CurrentBall;
             heldSince = Time.time;
-            windup.Reset();
+            swing.Reset();
 
             Rigidbody rb = ball.Rigidbody;
             if (!rb.isKinematic)
@@ -274,7 +275,7 @@ namespace PuckBaseball
             holding = false;
             pitcher = null;
             ball = null;
-            windup.Reset();
+            swing.Reset();
             if (held == null || held.Rigidbody == null) return;
 
             // The ball is in the middle of the blade, which would kick it away.
@@ -298,70 +299,65 @@ namespace PuckBaseball
 
         // ── A person's throw ─────────────────────────────────────────────────
 
-        private static void WindUp()
+        // Straight at home plate, or at the base they face.
+        private static void FollowSwing()
         {
-            if (Time.time - heldSince < SETTLE_SECONDS)
+            if (SceneServer.IsRunning)
             {
-                windup.Reset();
+                swing.Reset();
                 return;
             }
+            int at = FacedBase();
+            if (at != swingingAt) swing.Reset();
+            swingingAt = at;
+            if (!swing.Step(pitcher, BallSpot(0f), Quaternion.LookRotation(WayTo(at)))) return;
+            if (Time.time - heldSince < SETTLE_SECONDS) return;
 
-            Stick stick = pitcher.Stick;
-            Vector3 end = stick.BladeHandlePosition;
-            float speed = (stick.Rigidbody.GetPointVelocity(end) - pitcher.PlayerBody.Rigidbody.linearVelocity).magnitude;
-            Hand hand = hands[pitcher.OwnerClientId];
-            if (!windup.Step(hand.Grip, HandAt(end), speed, Time.fixedDeltaTime, out Vector2 fastestAt, out float peak)) return;
-
-            float effort = Pitching.Effort(peak);
-            if (TryPickoff(effort)) return;
+            ulong id = pitcher.OwnerClientId;
+            float effort = Pitching.Effort(swing.Speed.z);
+            if (at != 0)
+            {
+                ThrowToBase(at, effort);
+                return;
+            }
             if (SecondsToWait > 0f)
             {
-                GameTips.TooSoon(pitcher.OwnerClientId);
+                GameTips.TooSoon(id);
                 return;
             }
 
-            float tired = Tired(pitcher.OwnerClientId);
+            float tired = Tired(id);
             var wild = new Vector2(Random.Range(-1f, 1f), Random.Range(-1f, 1f));
-            Throw(Pitching.Target(fastestAt, effort, tired, wild), Pitching.Speed(hand.Sort, effort, tired), hand.Sort, 1f);
+            Throw(Pitching.Target(swing.Goes, effort, tired, wild), Pitching.Speed(chosen[id], effort, tired), chosen[id], 1f);
         }
 
-        // Metres to the pitcher's left of the line from them to the plate, and above their feet.
-        private static Vector2 HandAt(Vector3 end)
+        private static Vector3 WayTo(int baseIdx)
         {
-            Vector3 body = pitcher.PlayerBody.transform.position;
-            Vector3 toPlate = StrikeZoneShape.Center - body;
-            toPlate.y = 0f;
-            Vector3 hand = end - body;
-            return new Vector2(Vector3.Dot(hand, Vector3.Cross(toPlate.normalized, Vector3.up)), hand.y);
+            Vector3 way = (baseIdx == 0 ? StrikeZoneShape.Center : BaseRunnerTracker.GetBasePosition(baseIdx)) - pitcher.PlayerBody.transform.position;
+            way.y = 0f;
+            return way;
         }
 
-        // With runners on, a pitcher who faces a base and not the plate throws there.
-        private static bool TryPickoff(float effort)
+        // The base the pitcher faces: home plate (0) as long as nobody is on base.
+        private static int FacedBase()
         {
-            if (!BaseRunnerTracker.HasRunners) return false;
+            if (!BaseRunnerTracker.HasRunners) return 0;
 
-            Transform body = pitcher.PlayerBody.transform;
-            PlayerInput input = pitcher.PlayerInput;
-            float look = input != null && input.LookInput.ServerValue ? input.LookAngleInput.ServerValue.y : 0f;
-            Vector3 facing = Quaternion.Euler(0f, body.eulerAngles.y + look, 0f) * Vector3.forward;
+            Vector3 facing = pitcher.PlayerBody.transform.forward;
+            facing.y = 0f;
+            int faced = 0;
+            for (int i = 1; i < 4; i++)
+                if (Vector3.Angle(facing, WayTo(i)) < Vector3.Angle(facing, WayTo(faced))) faced = i;
+            return faced;
+        }
 
-            int to = 0;
-            float nearest = 360f;
-            for (int i = 0; i < 4; i++)
-            {
-                Vector3 way = BaseRunnerTracker.GetBasePosition(i) - body.position;
-                way.y = 0f;
-                float angle = Vector3.Angle(facing, way);
-                if (angle >= nearest) continue;
-                nearest = angle;
-                to = i;
-            }
-            if (to == 0) return false;
+        private static void ThrowToBase(int to, float effort)
+        {
             // Nobody to get out there: the ball would only roll away, so they keep it.
             if (!BaseRunnerTracker.HasRunner(to))
             {
                 GameTips.NobodyThere(pitcher.OwnerClientId);
-                return true;
+                return;
             }
 
             Puck thrown = ball;
@@ -370,7 +366,6 @@ namespace PuckBaseball
             BallManager.Server_GiveToFieldingTeam();
             BaseRunnerTracker.BeginPlay($"pickoff throw to {BaseRunnerTracker.GetBaseName(to)}", pickoff: true);
             BotAIManager.ThrowBall(thrown, stick, BaseRunnerTracker.GetBasePosition(to), Mathf.Lerp(PICKOFF_SLOW, PICKOFF_FAST, effort));
-            return true;
         }
 
         // ── A bot's throw ────────────────────────────────────────────────────
@@ -416,7 +411,7 @@ namespace PuckBaseball
         private static void Throw(Vector2 at, float speed, int sort, float bend)
         {
             Puck thrown = BallManager.CurrentBall;
-            Vector3 from = holding ? ball.Rigidbody.position : BallManager.PitchStart;
+            Vector3 from = holding ? ball.Rigidbody.position + Vector3.up * OFF_THE_GROUND : BallManager.PitchStart;
             LetGo();
 
             Rigidbody rb = thrown.Rigidbody;
@@ -468,54 +463,6 @@ namespace PuckBaseball
         }
 
         public static void OnBallTouched() => breaking = Vector3.zero;
-
-        // ── The windup ───────────────────────────────────────────────────────
-
-        // Watches the hand while the button is held, and says how it was moving when the ball was let go:
-        // the fastest of the last moments, so that letting go a touch late doesn't cost the pitch.
-        private sealed class Windup
-        {
-            private const float SHORTEST_HOLD = 0.12f, MEMORY = 0.25f; // seconds
-            private const float SLOWEST_SWING = 3f; // m/s; a click without a swing keeps the ball in hand
-
-            private readonly List<(Vector2 hand, float speed, float at)> moments = new List<(Vector2, float, float)>();
-            private float held;
-
-            public void Reset()
-            {
-                moments.Clear();
-                held = 0f;
-            }
-
-            // True on the step the ball is let go.
-            public bool Step(Grip grip, Vector2 hand, float speed, float dt, out Vector2 fastestAt, out float peak)
-            {
-                fastestAt = hand;
-                peak = 0f;
-                if (grip == Grip.Dropped)
-                {
-                    Reset();
-                    return false;
-                }
-                if (grip == Grip.Held || held > 0f) moments.Add((hand, speed, held));
-                if (grip == Grip.Held)
-                {
-                    held += dt;
-                    while (moments[0].at < held - MEMORY) moments.RemoveAt(0);
-                    return false;
-                }
-
-                foreach (var moment in moments)
-                {
-                    if (moment.speed <= peak) continue;
-                    peak = moment.speed;
-                    fastestAt = moment.hand;
-                }
-                bool thrown = held >= SHORTEST_HOLD && peak >= SLOWEST_SWING;
-                Reset();
-                return thrown;
-            }
-        }
     }
 }
 #endif

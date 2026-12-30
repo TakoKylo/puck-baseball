@@ -1,50 +1,41 @@
-using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 
 namespace PuckBaseball
 {
-    // Empties the hockey arena's seats while baseball is on. The game puts a spectator on every
-    // CrowdPosition it hears about, and takes it away again when it hears the position is gone.
+    // Keeps the hockey arena's seats empty while baseball is on: they are in the middle of the field.
+    //
+    // The game puts a spectator on a CrowdPosition when the position spawns. ToasterReskinLoader does it
+    // too, without the game's event, each time it applies its profile. That is also a few frames after a
+    // map has loaded, so often after baseball has started. That's why nobody may sit down at all.
     public static class CrowdPatches
     {
-        private static readonly HashSet<CrowdPosition> emptied = new HashSet<CrowdPosition>();
-        private static bool initialized = false;
-        private static bool restoring = false;
+        private static bool seatsClosed = false;
 
         public static void Initialize()
         {
-            if (initialized) return;
-            initialized = true;
+            if (seatsClosed) return;
+            seatsClosed = true;
 
-            ModeEvents.Subscribe<CrowdPositionSpawned>(OnCrowdPositionSpawned);
-            foreach (var position in Object.FindObjectsByType<CrowdPosition>(FindObjectsSortMode.None))
-                Empty(position);
-            Debug.Log($"[{Plugin.MOD_NAME}] CrowdPatches: {emptied.Count} seats emptied");
+            var seats = Object.FindObjectsByType<CrowdPosition>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            foreach (var seat in seats) EventManager.Trigger(new CrowdPositionDespawned(seat));
+            Debug.Log($"[{Plugin.MOD_NAME}] CrowdPatches: {seats.Length} seats emptied");
         }
 
         public static void Shutdown()
         {
-            if (!initialized) return;
-            ModeEvents.Unsubscribe<CrowdPositionSpawned>(OnCrowdPositionSpawned);
+            if (!seatsClosed) return;
+            seatsClosed = false;
 
-            restoring = true;
-            foreach (var position in emptied)
-                if (position != null) EventManager.Trigger(new CrowdPositionSpawned(position));
-            restoring = false;
-
-            emptied.Clear();
-            initialized = false;
+            foreach (var seat in Object.FindObjectsByType<CrowdPosition>(FindObjectsSortMode.None))
+                EventManager.Trigger(new CrowdPositionSpawned(seat));
         }
 
-        private static void OnCrowdPositionSpawned(CrowdPositionSpawned message)
+        [HarmonyPatch(typeof(CrowdManager), "RegisterCrowdPosition")]
+        private static class SeatsStayEmptyPatch
         {
-            if (!restoring) Empty(message.CrowdPosition);
-        }
-
-        private static void Empty(CrowdPosition position)
-        {
-            if (!emptied.Add(position)) return;
-            EventManager.Trigger(new CrowdPositionDespawned(position));
+            [HarmonyPrefix]
+            private static bool Prefix() => !seatsClosed;
         }
     }
 }
