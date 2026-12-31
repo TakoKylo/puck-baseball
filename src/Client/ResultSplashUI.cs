@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 
 namespace PuckBaseball
@@ -50,7 +51,9 @@ namespace PuckBaseball
 
         public static void Initialize()
         {
-            if (instance != null) return;
+            // A server without a screen can wait forever for the pictures of a file it gives back too soon, which was the
+            // end of it when baseball stopped right after it had started.
+            if (instance != null || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null) return;
 
             var go = new GameObject("BaseballResultSplashUI");
             DontDestroyOnLoad(go);

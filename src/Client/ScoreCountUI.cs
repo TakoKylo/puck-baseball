@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 
 namespace PuckBaseball
@@ -30,7 +31,7 @@ namespace PuckBaseball
 
         public static void Initialize()
         {
-            if (instance != null) return;
+            if (instance != null || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null) return; // its picture is in the splash's file
             var go = new GameObject("BaseballScoreCountUI");
             DontDestroyOnLoad(go);
             instance = go.AddComponent<ScoreCountUI>();

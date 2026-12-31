@@ -115,7 +115,24 @@ namespace PuckBaseball
         private static Coroutine allPlayersTeleportRoutine;
         private static Coroutine fieldingTeleportRoutine;
 
-        private sealed class SpawnPointDriver : MonoBehaviour { }
+        // Where baseball has put the position spots and the picker's cameras. They are part of the arena and move along when
+        // CompetitiveAdjustments changes its size, which can be at any time: for clients it is after they joined.
+        private static readonly Dictionary<Transform, Vector3> places = new Dictionary<Transform, Vector3>();
+
+        private sealed class SpawnPointDriver : MonoBehaviour
+        {
+            private void Update()
+            {
+                foreach (var thing in places)
+                    if (thing.Key != null && (thing.Key.position - thing.Value).sqrMagnitude > 0.0001f) thing.Key.position = thing.Value;
+            }
+        }
+
+        private static void Place(Transform thing, Vector3 place)
+        {
+            thing.position = place;
+            places[thing] = place;
+        }
 
         public static void Initialize()
         {
@@ -156,6 +173,7 @@ namespace PuckBaseball
             catch { }
 
             CleanupOutfieldPositions();
+            places.Clear();
             HockeyPlaces.Restore();
             RestoreSelectionCameras();
             allPlayersTeleportRoutine = null;
@@ -222,6 +240,7 @@ namespace PuckBaseball
         private static void OnLevelDespawned(LevelDespawned _)
         {
             CleanupOutfieldPositions();
+            places.Clear();
         }
 
         // A client joining late receives the position objects one by one after the level.
@@ -640,15 +659,16 @@ namespace PuckBaseball
             if (camera == null || !camera.name.Contains("Position Select")) return;
 
             var t = camera.transform;
-            if (!hockeyCameras.ContainsKey(t)) hockeyCameras[t] = (t.position, t.rotation);
-            t.SetPositionAndRotation(SelectionCamPos, SelectionCamRot);
+            if (!hockeyCameras.ContainsKey(t)) hockeyCameras[t] = (t.localPosition, t.localRotation); // as in HockeyPlaces
+            t.rotation = SelectionCamRot;
+            Place(t, SelectionCamPos);
             Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: placed '{camera.name}' at {SelectionCamPos} rot {SelectionCamRot.eulerAngles}");
         }
 
         private static void RestoreSelectionCameras()
         {
             foreach (var camera in hockeyCameras)
-                if (camera.Key != null) camera.Key.SetPositionAndRotation(camera.Value.Position, camera.Value.Rotation);
+                if (camera.Key != null) camera.Key.SetLocalPositionAndRotation(camera.Value.Position, camera.Value.Rotation);
             hockeyCameras.Clear();
         }
 
@@ -729,7 +749,7 @@ namespace PuckBaseball
 
                 HockeyPlaces.Remember(slot);
                 var newPos = Spawns[target];
-                slot.transform.position = newPos;
+                Place(slot.transform, newPos);
                 slot.Name = PositionLabels[target];
                 Debug.Log($"[{Plugin.MOD_NAME}] SpawnPointManager: moved {teamLabel}[{i}] role={slot.Role} -> {target} ({slot.Name}) at {newPos}");
             }

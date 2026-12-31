@@ -22,10 +22,11 @@ namespace PuckBaseball
         private const string MSG_READY = "baseball:Ready";
         // Raise this when the messages between client and server change.
         private const byte Version = 1;
-        // The second byte of Hello, which older versions don't send: a bit for everything that came later and
-        // makes the server treat them differently.
-        private const byte CanShowNews = 1; // shows what happens on the screen (PlayNews, GameTips)
-        private const byte CanWatch = 2;    // looks around from the dugout (BenchView), which /howto then tells about
+        // The second byte of Hello and of Mode, which older versions don't send: a bit for everything that came later
+        // and makes the other side treat them differently.
+        private const byte CanShowNews = 1; // clients: shows what happens on the screen (PlayNews, GameTips)
+        private const byte CanWatch = 2;    // clients: looks around from the dugout (BenchView), which /howto then tells about
+        private const byte OwnRange = 4;    // both: positions reach across the field in a larger arena too (NetworkBoundsPatches)
 
         private static readonly HashSet<ulong> listeners = new HashSet<ulong>();
         private static readonly Dictionary<ulong, byte> abilities = new Dictionary<ulong, byte>();
@@ -33,6 +34,9 @@ namespace PuckBaseball
         private static bool saidHello;
 
         private static NetworkManager Net => NetworkManager.Singleton;
+
+        // For clients: an older server packs positions as CompetitiveAdjustments wants them once that has made the arena larger.
+        public static bool ServerHasOwnRange { get; private set; }
 
         public static void Initialize()
         {
@@ -72,7 +76,7 @@ namespace PuckBaseball
             if (!Net.IsServer && Net.IsConnectedClient && !saidHello)
             {
                 saidHello = true;
-                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews | CanWatch);
+                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews | CanWatch | OwnRange);
             }
         }
 
@@ -80,6 +84,7 @@ namespace PuckBaseball
         {
             registeredWith = null;
             saidHello = false;
+            ServerHasOwnRange = false;
             listeners.Clear();
             abilities.Clear();
             // A server's game mode stops baseball itself. A client that lost its server has to.
@@ -110,7 +115,7 @@ namespace PuckBaseball
 
         private static bool Can(ulong client, byte what) => abilities.TryGetValue(client, out byte can) && (can & what) != 0;
 
-        private static void SendMode(ulong client) => Send(MSG_MODE, client, (byte)(BaseballMode.Active ? 1 : 0));
+        private static void SendMode(ulong client) => Send(MSG_MODE, client, (byte)(BaseballMode.Active ? 1 : 0), OwnRange);
 
         private static void OnHello(ulong sender, FastBufferReader reader)
         {
@@ -138,6 +143,8 @@ namespace PuckBaseball
             AtBatManager.Server_Resend();
             ServerHooks.ResendPositions();
             ServerHooks.ResendPitching(sender);
+            if (NetworkBoundsPatches.InLargerArena && !Can(sender, OwnRange))
+                GameChat.Tell(sender, "This server has a newer version of Baseball than you, so you may see everybody in the wrong place. Restart Puck to get it too.", GameChat.Red);
         }
 
         // ---- client ----
@@ -145,6 +152,9 @@ namespace PuckBaseball
         private static void OnMode(ulong sender, FastBufferReader reader)
         {
             reader.ReadValueSafe(out byte active);
+            byte can = 0;
+            if (reader.Length > reader.Position) reader.ReadValueSafe(out can);
+            ServerHasOwnRange = (can & OwnRange) != 0;
             // Loading the stadium doesn't belong inside the netcode's message loop.
             var session = registeredWith;
             ModeRunner.NextFrame(() =>
