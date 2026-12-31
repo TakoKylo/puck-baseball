@@ -93,7 +93,7 @@ namespace PuckBaseball
             lastFailureLogTimes.Clear();
             if (instance != null)
             {
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 

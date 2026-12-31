@@ -85,7 +85,7 @@ namespace PuckBaseball
             IsPastBatter = false;
             lastUp = AtBatManager.NoBatter;
             stood.Clear();
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

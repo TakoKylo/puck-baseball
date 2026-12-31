@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using Unity.Netcode;
 using UnityEngine;
@@ -96,11 +98,29 @@ namespace PuckBaseball
                 if (renderer != null)
                     renderer.enabled = false;
 
-            foreach (Collider collider in body.GetComponentsInChildren<Collider>(true))
-                if (collider != null)
-                    collider.enabled = false;
+            DisappearedCharacters.TakeCollidersAway(body);
 
             body.transform.position = new Vector3(0f, -500f, 0f);
+        }
+    }
+
+    // The game takes an old character away at the end of the frame, and there can be a step of the physics before
+    // that. Whoever takes over a bot's position appears right inside it. The push made some of them spin, and body
+    // and stick made that worse and worse, until they were kilometres away and even the ball had no place any more.
+    [HarmonyPatch]
+    internal static class DisappearedCharacters
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(PlayerBody), nameof(PlayerBody.OnNetworkDespawn));
+            yield return AccessTools.Method(typeof(Stick), nameof(Stick.OnNetworkDespawn));
+        }
+
+        private static void Postfix(NetworkBehaviour __instance) => TakeCollidersAway(__instance);
+
+        public static void TakeCollidersAway(Component part)
+        {
+            foreach (Collider collider in part.GetComponentsInChildren<Collider>(true)) collider.enabled = false;
         }
     }
 }

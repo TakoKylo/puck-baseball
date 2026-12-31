@@ -66,6 +66,10 @@ namespace PuckBaseball
         private static readonly HashSet<ulong>         mustTagUp      = new HashSet<ulong>();
         private static readonly HashSet<ulong>         offBase        = new HashSet<ulong>();
 
+        // Went to position select or took another position. They count until the ball has come down, as before,
+        // but they aren't running any more: by then they may sit in the dugout with a new character.
+        private static readonly HashSet<ulong>         gaveUp         = new HashSet<ulong>();
+
         // While a batted ball is in the air nothing counts yet: it may be caught or land foul.
         private static readonly HashSet<ulong> reachedHomeInAir = new HashSet<ulong>();
         private static ulong airborneBatterId = ulong.MaxValue;
@@ -109,7 +113,7 @@ namespace PuckBaseball
             // Wire the Shared/ServerHooks indirection so shared-folder callers
             // (BatterManager, InningManager) can query/clear runners without
             // referencing the server-only BaseRunnerTracker symbol directly.
-            ServerHooks.IsLiveRunner          = id => liveRunners.Contains(id);
+            ServerHooks.IsLiveRunner          = IsLiveRunner;
             ServerHooks.ClearBases            = ClearBases;
             ServerHooks.RecycleRunnerAsBatter = RecycleRunnerAsBatter;
 
@@ -135,7 +139,7 @@ namespace PuckBaseball
 
             if (instance != null)
             {
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 
@@ -160,9 +164,9 @@ namespace PuckBaseball
                 SendToBench(id);
 
             liveRunners.Clear();
+            gaveUp.Clear();
             runnerLastBase.Clear();
             baseAtPitch.Clear();
-            airborneBatterId = ulong.MaxValue;
             airborneBatterBase = 0;
             reachedHomeInAir.Clear();
             ClearPlay();
@@ -173,6 +177,7 @@ namespace PuckBaseball
 
         private static void ClearPlay()
         {
+            airborneBatterId = ulong.MaxValue;
             forcedRunners.Clear();
             mustTagUp.Clear();
             offBase.Clear();
@@ -187,6 +192,7 @@ namespace PuckBaseball
         private static void Forget(ulong id)
         {
             liveRunners.Remove(id);
+            gaveUp.Remove(id);
             runnerLastBase.Remove(id);
             baseAtPitch.Remove(id);
             forcedRunners.Remove(id);
@@ -205,7 +211,7 @@ namespace PuckBaseball
         public static bool CanAdvance => FoulDetector.BallInPlay
             || GameStateManager.CurrentState == BaseballState.InPlay && !pickoffPlay;
 
-        public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId);
+        public static bool IsLiveRunner(ulong clientId) => liveRunners.Contains(clientId) && !gaveUp.Contains(clientId);
 
         // The batter from contact until the ball comes down: running, but not a runner yet.
         public static bool IsAirborneBatter(ulong clientId) => clientId == airborneBatterId;
@@ -401,7 +407,7 @@ namespace PuckBaseball
 
         // Everyone goes on this many bases from where they were at the pitch, and the play is over:
         // 4 for a home run, 2 when the ball bounces over the fence. Whoever calls this has announced it.
-        public static void AwardBases(int count, string reason)
+        public static void AwardBases(int count, string reason, bool announceRuns)
         {
             if (NetworkManager.Singleton?.IsServer != true) return;
 
@@ -411,7 +417,7 @@ namespace PuckBaseball
                 int target = Mathf.Max(origin + count, runnerLastBase[id]);
                 if (target >= 4)
                 {
-                    Score(id, announce: count < 4); // the home run already says how many
+                    Score(id, announce: announceRuns);
                     continue;
                 }
                 runnerLastBase[id] = target;
@@ -492,7 +498,7 @@ namespace PuckBaseball
             foreach (ulong id in liveRunners)
             {
                 Rigidbody rb = PuckPlayers.ByClientId(id)?.PlayerBody?.Rigidbody;
-                if (rb == null) continue;
+                if (rb == null || gaveUp.Contains(id)) continue;
                 Vector3 way = Flat(rb.position - Bases[runnerLastBase[id]]);
                 float tooFar = way.magnitude - LEAD_STOPS;
                 if (tooFar <= 0f) continue;
@@ -716,11 +722,23 @@ namespace PuckBaseball
             AtBatManager.Server_Resend();
         }
 
-        // Drop runners whose player or body has disappeared: they left the server or went back to position
-        // select. Runs every tick so stale entries don't pile up outside the InPlay window.
+        // Whoever takes another position gives up their base, also if they never went to position select.
+        public static void GiveUpBase(ulong clientId)
+        {
+            if (liveRunners.Contains(clientId)) gaveUp.Add(clientId);
+        }
+
+        // Drop runners who gave up their base or left the server. Runs every tick so stale entries don't pile up
+        // outside the InPlay window.
         private static void PruneMissingRunners()
         {
-            foreach (ulong id in liveRunners.Where(id => PuckPlayers.ByClientId(id)?.PlayerBody == null).ToArray())
+            // A batter who gave up their position while their ball was in the air isn't running any more.
+            if (airborneBatterId != BatterManager.CurrentBatterClientId) airborneBatterId = ulong.MaxValue;
+
+            foreach (ulong id in liveRunners)
+                if (PuckPlayers.ByClientId(id)?.PlayerBody == null) gaveUp.Add(id);
+
+            foreach (ulong id in gaveUp.ToArray())
             {
                 if (!liveRunners.Contains(id)) return; // the one before was the third out
                 // Position select is no way around an out. While the ball is in the air nothing counts yet.
@@ -869,7 +887,7 @@ namespace PuckBaseball
 
         private static bool TryGetPosition(ulong id, out Vector3 pos)
         {
-            var body = PuckPlayers.ByClientId(id)?.PlayerBody;
+            var body = gaveUp.Contains(id) ? null : PuckPlayers.ByClientId(id)?.PlayerBody;
             pos = body != null ? body.transform.position : Vector3.zero;
             return body != null;
         }
@@ -908,7 +926,7 @@ namespace PuckBaseball
         private static void PlaceOnBase(ulong id)
         {
             var body = PuckPlayers.ByClientId(id)?.PlayerBody;
-            if (body == null) return;
+            if (body == null || gaveUp.Contains(id)) return;
             BotAIManager.StopRunnerMovement(id);
             offBase.Remove(id);
             int own = runnerLastBase[id];

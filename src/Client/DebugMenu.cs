@@ -64,7 +64,7 @@ namespace PuckBaseball
             if (instance != null)
             {
                 instance.CleanupInput();
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 

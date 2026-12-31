@@ -4,11 +4,13 @@ A baseball game mode for [Puck](https://store.steampowered.com/app/2994020/Puck/
 
 ## Playing
 
-Server and players need the mod. Set `"gameMode": "baseball"` in the server's `server_config.json`, or use a mod that can switch modes at runtime. With any other mode the mod changes nothing.
+Server and players need the mod. Set `"gameMode": "baseball"` in the server's `server_config.json`, or use a mod that can switch modes at runtime. With any other mode the mod changes nothing, except that it adds the `/mode` command.
 
 The server writes `baseball_game_mode_config.json` the first time. `innings` is the length of a match (7; a tie goes to extra innings), `phaseDurationMap` holds the warmup and break times. Matches used to have 9 innings: a file from then is changed to 7 once, and a 9 you put in after that stays.
 
 Chat commands: `/howto` explains the game, `/innings <count>` changes the length of a match (moderators). Admins open the debug menu with F10.
+
+`/mode` works in every game mode. It lists the modes of the server, and `/mode baseball` changes to baseball: at once for a moderator, and with a vote for everyone else. The dodgeball and curling mods have the same command. With one of them on the server, theirs is used.
 
 ### Pitching
 
@@ -26,17 +28,17 @@ After each pitch the batter gets 3 seconds to be ready for the next one. A new b
 
 To catch a runner who has left a base, turn to that base and swing. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
 
-The pitcher, the batter and the catcher see the strike zone and where the last pitch came past.
+The pitcher, the batter and the catcher see the strike zone, and a ring where the last pitch came past. For the batter the ring fades before the next pitch.
 
 ### Batting
 
 Hold the bat back, and swing it just before the ball gets to the plate. Early pulls the ball, late pushes it the other way, and much too early or too late is a foul or a miss. A bat a little under the ball lifts it. A full swing forgives some height, but the best hits need both.
 
-- The scroll wheel moves the bat a little closer to you or further out, for pitches on the inside and the outside.
-- The movement keys take small steps in the box.
+- The movement keys walk you around the box, also while the ball is on its way. Step away from the plate for a pitch close to your body, and up to it for one on the far side.
+- The scroll wheel moves the bat closer to you or further out, for the same pitches.
 - To bunt, hold the bat out over the plate and keep your stop key down (ALT, unless you changed it). Without that key a bat you don't swing lets the ball through.
 
-You have one swing for each pitch. A miss is a strike, also if you swing just after the ball. If you stop the bat before it has come past the middle, it wasn't a swing. Without a swing it is a strike if the ball comes past the middle of the zone inside the frame, and a ball if it doesn't or if it touched the ground first.
+You have one swing for each pitch. A miss is a strike, also if you swing just after the ball. If you stop the bat before it has come past the middle, it wasn't a swing. Without a swing it is a strike if the ball touches the frame or comes past inside it, and a ball if it doesn't or if it hit the ground first.
 
 The white lines are fair. A ball in the air counts where it lands, one on the ground where it passes first or third base, stops, or is touched by a fielder. After a foul you are still in the box, as after a strike or a ball.
 
@@ -61,6 +63,12 @@ Nobody can block a runner. Fielders and the ball go right through you, so they h
 Before the first inning both teams line up and run out onto the field. Every new batter walks to the plate with a card that shows their name, their position and how they did before. After the third out the teams cross the field to change sides.
 
 Your jump key (SPACE, unless you changed it) skips this on your screen. The game goes on when it is over, or as soon as everyone on the field has skipped it.
+
+### In the dugout
+
+While your team bats you sit in the dugout until it is your turn. Press your Use key (F, unless you changed it) to watch the game on TV: from behind the pitcher, and after a hit from above home plate, with the ball in the middle. Press it again to fly around the field with the keys you walk with, and once more to go back to your seat. When it is your turn you see through your own eyes again, and the next time you wait it goes on with what you watched last.
+
+The batting order stays the same for the whole match. You keep your place in it when you change position. If you are still choosing one when it is your turn, the next player bats. New players come last.
 
 ## Prerequisites
 
@@ -141,6 +149,7 @@ tools/
 - Five kinds of pitch, and the speed and name of each one on screen
 - The batter has a baseball bat instead of the hockey stick, and the server works out where it sends the ball
 - People in the dugout and on the bases have no stick
+- Whoever waits in the dugout can watch the game on TV or fly around the field
 - Players choose their position and stand where they like in the field
 - Bot AI: pitching, fielding, base running, and batting
 - On-screen count: balls, strikes, outs, occupied bases, inning, batting team and runs

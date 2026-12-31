@@ -38,19 +38,20 @@ namespace PuckBaseball
             public PlayerBody Character;
             public Stick Stick;
             public bool Bat;
+            public float FieldOfView;   // of this player's view ...
+            public bool Watching;       // ... which was from one of the dugout's cameras (BenchView)
         }
 
         private readonly Dictionary<PlayerBody, Actor> actors = new Dictionary<PlayerBody, Actor>();
         private readonly List<PlayerBody> gone = new List<PlayerBody>();
         private readonly Dictionary<ulong, List<Moment>> lately = new Dictionary<ulong, List<Moment>>();
         private readonly Dictionary<ulong, Moment> before = new Dictionary<ulong, Moment>();
-        private PlayerBody self;        // this player's, while it can be seen
         private int ground;
 
         // ---- where everyone was ----
 
         // Every frame, also without a scene.
-        public void Remember(BaseCamera eye)
+        public void Remember(CameraView? seen)
         {
             foreach (var player in PuckPlayers.All)
             {
@@ -62,7 +63,7 @@ namespace PuckBaseball
                     Character = player.PlayerBody, Stick = player.Stick, Bat = BatView.Has(player),
                 });
             }
-            if (eye != null) Remember(EYE, new Moment { Body = new Pose(eye.transform.position, eye.transform.rotation) });
+            if (seen is CameraView view) Remember(EYE, new Moment { Body = new Pose(view.From, view.Facing), FieldOfView = view.FieldOfView, Watching = BenchView.IsWatching });
         }
 
         private void Remember(ulong who, Moment now)
@@ -94,9 +95,10 @@ namespace PuckBaseball
             }
         }
 
-        // The last one, or the one before the first jump
+        // The last one, or the one before the first jump. The server doesn't move the dugout's cameras.
         private static int BeforeJump(List<Moment> moments)
         {
+            if (moments[moments.Count - 1].Watching) return moments.Count - 1;
             int last = 0;
             while (last + 1 < moments.Count && Vector3.Distance(moments[last].Body.position, moments[last + 1].Body.position) < JUMP) last++;
             return last;
@@ -104,8 +106,9 @@ namespace PuckBaseball
 
         public Pose Before(Player player) => before.TryGetValue(player.OwnerClientId, out var moment) ? moment.Body : PoseOf(player);
 
-        // Where this player looked from, and whether they have been moved in the last moments
-        public Pose? Eye => before.TryGetValue(EYE, out var moment) ? moment.Body : (Pose?)null;
+        // What this player saw, and whether they have been moved in the last moments
+        public CameraView? Eye => before.TryGetValue(EYE, out var moment) ? new CameraView(moment.Body.position, moment.Body.rotation, moment.FieldOfView) : (CameraView?)null;
+        public bool WasWatching => before.TryGetValue(EYE, out var moment) && moment.Watching;
         public bool EyeJumped => lately.TryGetValue(EYE, out var moments) && BeforeJump(moments) < moments.Count - 1;
 
         public static Pose PoseOf(Player player) => new Pose(player.PlayerBody.transform.position, player.PlayerBody.transform.rotation);
@@ -176,16 +179,6 @@ namespace PuckBaseball
             Place(player, at, facing * Quaternion.Euler(LEAN * effort * effort, 0f, step * SWAY * effort));
         }
 
-        // This player doesn't see their own character, except in a scene.
-        public void ShowSelf(bool shown)
-        {
-            Player me = PuckPlayers.Local;
-            PlayerBody mine = shown && me != null ? me.PlayerBody : null;
-            if (self != null && self != mine && self.Player != null && self.Player.PlayerCamera != null && self.Player.PlayerCamera.IsEnabled) self.MeshRendererHider.HideMeshRenderers();
-            self = mine;
-            if (self != null) self.MeshRendererHider.ShowMeshRenderers(); // each time: a new camera hides them again
-        }
-
         // At the end of every frame of a scene: whoever isn't in it any more goes back.
         public void EndFrame()
         {
@@ -204,7 +197,6 @@ namespace PuckBaseball
             foreach (var actor in actors.Values) PutBack(actor);
             actors.Clear();
             BatView.Refresh();
-            ShowSelf(false);
         }
 
         // ---- the parts ----

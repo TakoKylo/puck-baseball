@@ -55,7 +55,7 @@ namespace PuckBaseball
             catch { }
 
             instance.RemoveCanvas();
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

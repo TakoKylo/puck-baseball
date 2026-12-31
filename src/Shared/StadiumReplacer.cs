@@ -18,8 +18,17 @@ namespace PuckBaseball
         private string modDir;
         private UnityEngine.SceneManagement.Scene appliedScene;
 
-        private readonly List<RendererRecord> hiddenRenderers = new List<RendererRecord>();
-        private readonly List<ColliderRecord> disabledColliders = new List<ColliderRecord>();
+        // The hockey arena while the stadium stands in its place, and what of it has to come back.
+        private const float LOOK_EVERY = 1f;
+        private readonly List<GameObject> arena = new List<GameObject>();
+        private readonly List<Renderer> hiddenRenderers = new List<Renderer>();
+        private readonly HashSet<Collider> disabledColliders = new HashSet<Collider>();
+        private float nextLook;
+
+        // The game has joined many parts of the arena into one mesh, which nobody can move or resize. So when
+        // CompetitiveAdjustments makes the goals or the glass larger, this object of it draws them, hidden or not.
+        private const string OTHER_DRAWER = "CompAdjustProxyDrawer";
+        private GameObject otherDrawer;
 
         private PhysicsMaterial icePhysicsMaterial;
         private PhysicsMaterial boardsPhysicsMaterial;
@@ -34,6 +43,7 @@ namespace PuckBaseball
             ModeEvents.Subscribe<LevelDespawned>(Event_Everyone_OnLevelDespawned);
 
             ModeEvents.Subscribe<SceneLoaded>(Event_OnSceneLoaded);
+            ModeRunner.Ticked += Tick;
 
             TryApplyExistingLevel("enable");
 
@@ -47,6 +57,7 @@ namespace PuckBaseball
             ModeEvents.Unsubscribe<LevelDespawned>(Event_Everyone_OnLevelDespawned);
 
             ModeEvents.Unsubscribe<SceneLoaded>(Event_OnSceneLoaded);
+            ModeRunner.Ticked -= Tick;
 
             RestoreOriginalArena();
             SkyDriver.Remove();
@@ -169,6 +180,10 @@ namespace PuckBaseball
                 if (root.name == $"{PrefabName}_Instance")
                     continue;
 
+                // Players, their sticks and the ball are there already if the mode starts in a running session.
+                if (root.GetComponent<Unity.Netcode.NetworkObject>() != null && root.GetComponent<Level>() == null)
+                    continue;
+
                 bool shouldKeep = false;
                 foreach (var keyword in keepKeywords)
                 {
@@ -195,34 +210,16 @@ namespace PuckBaseball
                     }
                 }
 
-                var renderers = root.GetComponentsInChildren<Renderer>(true);
-                if (renderers.Length > 3)
+                if (root.GetComponentsInChildren<Renderer>(true).Length > 3)
                     isArenaRelated = true;
 
                 if (isArenaRelated)
                 {
                     Debug.Log($"[{Plugin.MOD_NAME}] Hiding object: {root.name}");
-
-                    foreach (var renderer in renderers)
-                    {
-                        if (renderer.enabled)
-                        {
-                            hiddenRenderers.Add(new RendererRecord { Renderer = renderer, WasEnabled = true });
-                            renderer.enabled = false;
-                        }
-                    }
-
-                    var colliders = root.GetComponentsInChildren<Collider>(true);
-                    foreach (var collider in colliders)
-                    {
-                        if (collider.enabled)
-                        {
-                            disabledColliders.Add(new ColliderRecord { Collider = collider, WasEnabled = true });
-                            collider.enabled = false;
-                        }
-                    }
+                    arena.Add(root);
                 }
             }
+            HideArena();
 
             CaptureOriginalPhysicsMaterials(iceLayer, boardsLayer);
 
@@ -249,6 +246,45 @@ namespace PuckBaseball
 
             Debug.Log($"[{Plugin.MOD_NAME}] Stadium position: {stadiumInstance.transform.position}");
             Debug.Log($"[{Plugin.MOD_NAME}] Hidden {hiddenRenderers.Count} renderers, disabled {disabledColliders.Count} colliders.");
+        }
+
+        // Others work on the arena too, at any time: CompetitiveAdjustments takes parts over and hands them back,
+        // and a mode that ends shows what it had hidden.
+        private void Tick()
+        {
+            if (stadiumInstance == null || Time.unscaledTime < nextLook) return;
+            HideArena();
+        }
+
+        private void HideArena()
+        {
+            nextLook = Time.unscaledTime + LOOK_EVERY;
+            foreach (var root in arena)
+            {
+                if (root == null) continue;
+                foreach (var renderer in root.GetComponentsInChildren<Renderer>(true)) Hide(renderer);
+                foreach (var collider in root.GetComponentsInChildren<Collider>(true)) Disable(collider);
+            }
+
+            var drawer = GameObject.Find(OTHER_DRAWER);
+            if (drawer == null) return;
+            drawer.SetActive(false);
+            otherDrawer = drawer;
+        }
+
+        // Not with Renderer.enabled: other mods switch that, on as well as off.
+        private void Hide(Renderer renderer)
+        {
+            if (renderer.forceRenderingOff) return;
+            renderer.forceRenderingOff = true;
+            hiddenRenderers.Add(renderer);
+        }
+
+        private void Disable(Collider collider)
+        {
+            if (!collider.enabled) return;
+            collider.enabled = false;
+            disabledColliders.Add(collider);
         }
 
         private static bool IsSkyRenderer(Renderer renderer, GameObject go)
@@ -512,7 +548,7 @@ namespace PuckBaseball
                     camera.Key.farClipPlane = camera.Value.Far;
                     camera.Key.clearFlags = camera.Value.Clear;
                 }
-                UnityEngine.Object.Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 
@@ -824,8 +860,7 @@ namespace PuckBaseball
                     if (stadiumInstance != null && collider.transform.IsChildOf(stadiumInstance.transform))
                         continue;
 
-                    disabledColliders.Add(new ColliderRecord { Collider = collider, WasEnabled = true });
-                    collider.enabled = false;
+                    Disable(collider);
                     count++;
                 }
             }
@@ -842,23 +877,8 @@ namespace PuckBaseball
                 if (name.Contains("goal") || name.Contains("net") ||
                     name.Contains("crease") || name.Contains("post"))
                 {
-                    foreach (var renderer in child.GetComponents<Renderer>())
-                    {
-                        if (renderer.enabled)
-                        {
-                            hiddenRenderers.Add(new RendererRecord { Renderer = renderer, WasEnabled = true });
-                            renderer.enabled = false;
-                        }
-                    }
-
-                    foreach (var collider in child.GetComponents<Collider>())
-                    {
-                        if (collider.enabled)
-                        {
-                            disabledColliders.Add(new ColliderRecord { Collider = collider, WasEnabled = true });
-                            collider.enabled = false;
-                        }
-                    }
+                    foreach (var renderer in child.GetComponents<Renderer>()) Hide(renderer);
+                    foreach (var collider in child.GetComponents<Collider>()) Disable(collider);
                 }
             }
         }
@@ -873,18 +893,17 @@ namespace PuckBaseball
 
             appliedScene = default;
 
-            foreach (var record in hiddenRenderers)
-            {
-                if (record.Renderer != null)
-                    record.Renderer.enabled = record.WasEnabled;
-            }
+            arena.Clear();
+
+            foreach (var renderer in hiddenRenderers)
+                if (renderer != null) renderer.forceRenderingOff = false;
             hiddenRenderers.Clear();
 
-            foreach (var record in disabledColliders)
-            {
-                if (record.Collider != null)
-                    record.Collider.enabled = record.WasEnabled;
-            }
+            if (otherDrawer != null) otherDrawer.SetActive(true);
+            otherDrawer = null;
+
+            foreach (var collider in disabledColliders)
+                if (collider != null) collider.enabled = true;
             disabledColliders.Clear();
 
             icePhysicsMaterial = null;
@@ -950,18 +969,6 @@ namespace PuckBaseball
             catch { }
 
             return Path.Combine(Path.GetFullPath("."), "Plugins", Plugin.MOD_NAME);
-        }
-
-        private sealed class RendererRecord
-        {
-            public Renderer Renderer;
-            public bool WasEnabled;
-        }
-
-        private sealed class ColliderRecord
-        {
-            public Collider Collider;
-            public bool WasEnabled;
         }
     }
 }

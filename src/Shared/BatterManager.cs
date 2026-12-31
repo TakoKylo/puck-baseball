@@ -15,13 +15,15 @@ namespace PuckBaseball
         private static bool initialized = false;
         private const string MSG_STICK_TOSS = "baseball:StickToss";
 
-        // Ordered client IDs per team (real players only, sorted by Number)
-        private static List<ulong> lineupBlue = new List<ulong>();
-        private static List<ulong> lineupRed  = new List<ulong>();
+        // Each team's players in the order they bat, without bots. It stays the same for the whole match:
+        // whoever goes to position select keeps their place and is passed over while they are away.
+        private static readonly List<ulong> lineupBlue = new List<ulong>();
+        private static readonly List<ulong> lineupRed  = new List<ulong>();
+        private static List<ulong> Lineup(PlayerTeam t) => t == PlayerTeam.Blue ? lineupBlue : lineupRed;
 
-        // Current position in each team's lineup (wraps around)
-        private static int indexBlue = 0;
-        private static int indexRed  = 0;
+        // Whose turn it is in there, or was last. -1 before the first.
+        private static int indexBlue = -1;
+        private static int indexRed  = -1;
 
         // Bot batting queue — filled when all real players are on base
         private static List<ulong> botBatterQueue = new List<ulong>();
@@ -48,12 +50,18 @@ namespace PuckBaseball
             {
                 if (currentBatter == value) return;
                 currentBatter = value;
+                satDown = false;
                 AtBatManager.Server_Resend(); // the scoreboard names the batter
             }
         }
 
         // Not while the next one is still on the way.
         public static bool IsBatterUp => CurrentBatterClientId.HasValue && !pendingAdvance;
+
+        // Whoever batted last stays the current batter until the next one comes up. Put out or home while the
+        // play goes on, they sit in the dugout already, and are held there like everybody else.
+        private static bool satDown;
+        public static bool IsBatter(ulong clientId) => CurrentBatterClientId == clientId && !satDown;
 
         public static bool IsSticklessRunner(ulong clientId)
             => sticklessRunners.Contains(clientId);
@@ -63,10 +71,14 @@ namespace PuckBaseball
             if (player == null) return false;
             if (IsWarmupPhase()) return false;
             if (player.Team != InningManager.BattingTeam) return false;
-            if (CurrentBatterClientId.HasValue && player.OwnerClientId == CurrentBatterClientId.Value)
-                return false;
-            if (ServerHooks.IsLiveRunner(player.OwnerClientId)) return false;
-            return true;
+            return !IsBatter(player.OwnerClientId) && !ServerHooks.IsLiveRunner(player.OwnerClientId);
+        }
+
+        // Whoever waits has to be on their seat, however they came to leave it.
+        public static void KeepOnBench(Player player)
+        {
+            Vector3 way = player.PlayerBody.transform.position - SpawnPointManager.GetBenchPosition(player);
+            if (new Vector2(way.x, way.z).magnitude > OFF_THE_SEAT) TeleportToBench(player);
         }
 
         private static readonly Vector3 HomePlate = new Vector3(-0.257f, 0.150f, 0.253f);
@@ -78,6 +90,7 @@ namespace PuckBaseball
         private static readonly Vector3 HiddenStickPosition = new Vector3(0f, -500f, 0f);
         // Skip a redundant teleport if the player is already within this distance of the target.
         private const float ALREADY_AT_TARGET_TOLERANCE = 0.6f;
+        private const float OFF_THE_SEAT = 1f;
 
         private sealed class TossedStickState
         {
@@ -132,7 +145,7 @@ namespace PuckBaseball
 
             if (instance != null)
             {
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 
@@ -238,7 +251,7 @@ namespace PuckBaseball
         private static void SetupHalfInning()
         {
             var battingTeam = InningManager.BattingTeam;
-            if (pendingAdvance) FinishLastAtBat(battingTeam == PlayerTeam.Blue ? PlayerTeam.Red : PlayerTeam.Blue);
+            if (!pendingAdvance) TakeBackTurn();
             pendingAdvance = false;
             pendingRetire = false;
             stickTossWatchActive = false;
@@ -257,12 +270,13 @@ namespace PuckBaseball
 
         // The batter who made the third out doesn't lead off the next inning. One who was still at
         // bat when a runner was put out does.
-        private static void FinishLastAtBat(PlayerTeam team)
+        private static void TakeBackTurn()
         {
-            var lineup = team == PlayerTeam.Blue ? lineupBlue : lineupRed;
-            int index = GetIndex(team);
-            if (index < lineup.Count && lineup[index] == CurrentBatterClientId)
-                SetIndex(team, (index + 1) % lineup.Count);
+            foreach (var team in new[] { PlayerTeam.Blue, PlayerTeam.Red })
+            {
+                int index = GetIndex(team);
+                if (index >= 0 && Lineup(team)[index] == CurrentBatterClientId) SetIndex(team, index - 1);
+            }
         }
 
         private static void BuildBotQueue(PlayerTeam team)
@@ -313,21 +327,41 @@ namespace PuckBaseball
             return gm != null && gm.Phase == GamePhase.Warmup;
         }
 
+        // Adds the new players, by their numbers, and goes on to whoever leads off.
         private static void BuildLineup(PlayerTeam team)
         {
-            var players = PuckPlayers.All
+            var lineup = Lineup(team);
+            lineup.AddRange(PuckPlayers.All
                 .Where(p => p != null
                          && p.Team == team
-                         && PositionManager.GetPositionForPlayer(p) != BaseballPosition.None
-                         && !BotIdentity.IsFakeClientId(p.OwnerClientId))
+                         && HasPosition(p.OwnerClientId)
+                         && !BotIdentity.IsFakeClientId(p.OwnerClientId)
+                         && !lineup.Contains(p.OwnerClientId))
                 .OrderBy(p => p.Number)
                 .Select(p => p.OwnerClientId)
-                .ToList();
+                .ToList());
 
-            if (team == PlayerTeam.Blue) lineupBlue = players;
-            else                         lineupRed  = players;
+            int first = NextSlot(team);
+            if (first >= 0) SetIndex(team, first);
+            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: lineup built for {team} ({lineup.Count} players)");
+        }
 
-            Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: lineup built for {team} ({players.Count} players)");
+        private static bool HasPosition(ulong id)
+        {
+            Player player = PuckPlayers.ByClientId(id);
+            return player != null && PositionManager.GetPositionForPlayer(player) != BaseballPosition.None;
+        }
+
+        // The next in the order who is there and not on base, or -1.
+        private static int NextSlot(PlayerTeam team)
+        {
+            var lineup = Lineup(team);
+            for (int i = 1; i <= lineup.Count; i++)
+            {
+                int slot = (GetIndex(team) + i) % lineup.Count;
+                if (HasPosition(lineup[slot]) && !ServerHooks.IsLiveRunner(lineup[slot])) return slot;
+            }
+            return -1;
         }
 
         // A player who takes a position while their team bats goes to the end of the order.
@@ -335,33 +369,31 @@ namespace PuckBaseball
         {
             ulong id = player.OwnerClientId;
             if (configuredInning < 0 || player.Team != InningManager.BattingTeam) return;
-            if (BotIdentity.IsFakeClientId(id))
-            {
-                if (!botBatterQueue.Contains(id)) botBatterQueue.Add(id);
-            }
-            else
-            {
-                var lineup = player.Team == PlayerTeam.Blue ? lineupBlue : lineupRed;
-                if (!lineup.Contains(id)) lineup.Add(id);
-            }
+            var order = BotIdentity.IsFakeClientId(id) ? botBatterQueue : Lineup(player.Team);
+            if (!order.Contains(id)) order.Add(id);
             if (!CurrentBatterClientId.HasValue) QueueBatterAdvance();
             AtBatManager.Server_Resend();
         }
 
-        // The next in line takes over if the batter leaves the team or the server.
+        // They left the team or the server.
         public static void RemoveFromLineup(ulong id)
         {
-            botBatterQueue.Remove(id);
             foreach (var team in new[] { PlayerTeam.Blue, PlayerTeam.Red })
             {
-                var lineup = team == PlayerTeam.Blue ? lineupBlue : lineupRed;
-                int slot = lineup.IndexOf(id);
+                int slot = Lineup(team).IndexOf(id);
                 if (slot < 0) continue;
-                lineup.RemoveAt(slot);
+                Lineup(team).RemoveAt(slot);
                 // Keep pointing at the same player; if it was this one, at the player before,
                 // because the search for a batter starts one further on.
-                if (slot <= GetIndex(team)) SetIndex(team, lineup.Count == 0 ? 0 : (GetIndex(team) - 1 + lineup.Count) % lineup.Count);
+                if (slot <= GetIndex(team)) SetIndex(team, GetIndex(team) - 1);
             }
+            StopBatting(id);
+        }
+
+        // They gave up their position. If they were up, the next one takes over.
+        public static void StopBatting(ulong id)
+        {
+            botBatterQueue.Remove(id);
             if (CurrentBatterClientId == id)
             {
                 CurrentBatterClientId = null;
@@ -372,41 +404,31 @@ namespace PuckBaseball
 
         private static void PositionBattingTeam(PlayerTeam battingTeam, bool announce = true)
         {
-            var lineup = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
-            var index  = battingTeam == PlayerTeam.Blue ? indexBlue  : indexRed;
-
-            // Real-player lineup: first bats, the rest sit in the dugout
-            for (int i = 0; i < lineup.Count; i++)
+            // When a match starts, the last players may get their position only after the first look.
+            int slot = GetIndex(battingTeam);
+            if (slot < 0 || !HasPosition(Lineup(battingTeam)[slot])) slot = NextSlot(battingTeam);
+            Player batter = null;
+            if (slot >= 0)
             {
-                int slot   = (index + i) % lineup.Count;
-                var player = PuckPlayers.ByClientId(lineup[slot]);
-                if (player == null) continue;
-
-                if (i == 0)
-                {
-                    CurrentBatterClientId = lineup[slot];
-                    TeleportToBatterBox(player);
-                    Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {player.Username} up to bat");
-                    if (announce) GameTips.Batter(player.OwnerClientId);
-                }
-                else TeleportToBench(player);
+                SetIndex(battingTeam, slot);
+                batter = PuckPlayers.ByClientId(Lineup(battingTeam)[slot]);
+                CurrentBatterClientId = batter.OwnerClientId;
+                TeleportToBatterBox(batter);
+                Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: {batter.Username} up to bat");
+                if (announce) GameTips.Batter(batter.OwnerClientId);
             }
 
-            // Bots sit there too. When no real players bat, the first available bot does.
-            var lineupSet = new System.Collections.Generic.HashSet<ulong>(lineup);
-            ulong botBatterId = 0;
+            // The rest sit in the dugout. When no real players bat, the first available bot does.
             foreach (var player in PuckPlayers.All)
             {
-                if (player == null) continue;
-                if (player.Team != battingTeam) continue;
-                if (lineupSet.Contains(player.OwnerClientId)) continue;
+                if (player == null || player == batter || player.Team != battingTeam) continue;
 
                 // No real batter — promote first bot to batter's box
-                if (lineup.Count == 0 && botBatterId == 0 && BotIdentity.IsFakeClientId(player.OwnerClientId))
+                if (batter == null && BotIdentity.IsFakeClientId(player.OwnerClientId))
                 {
-                    botBatterId = player.OwnerClientId;
-                    botBatterIndex = botBatterQueue.IndexOf(botBatterId) + 1; // or the same one is next again
-                    CurrentBatterClientId = botBatterId;
+                    batter = player;
+                    botBatterIndex = botBatterQueue.IndexOf(player.OwnerClientId) + 1; // or the same one is next again
+                    CurrentBatterClientId = player.OwnerClientId;
                     TeleportToBatterBox(player);
                     Debug.Log($"[{Plugin.MOD_NAME}] BatterManager: bot {player.Username} up to bat");
                     continue;
@@ -427,7 +449,7 @@ namespace PuckBaseball
         // From 1, or 0 for someone who isn't in it. Bots come after the people.
         public static int PlaceInOrder(ulong clientId)
         {
-            var lineup = InningManager.BattingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
+            var lineup = Lineup(InningManager.BattingTeam);
             int place = lineup.IndexOf(clientId);
             if (place >= 0) return place + 1;
             place = botBatterQueue.IndexOf(clientId);
@@ -439,12 +461,12 @@ namespace PuckBaseball
         public static ulong? GetOnDeckBatterClientId()
         {
             var team = InningManager.BattingTeam;
-            var lineup = team == PlayerTeam.Blue ? lineupBlue : lineupRed;
+            var lineup = Lineup(team);
             for (int i = 1; i <= lineup.Count; i++)
             {
                 ulong id = lineup[(GetIndex(team) + i) % lineup.Count];
                 if (id == CurrentBatterClientId) return null;
-                if (!ServerHooks.IsLiveRunner(id)) return id;
+                if (HasPosition(id) && !ServerHooks.IsLiveRunner(id)) return id;
             }
 
             for (int i = 0; i < botBatterQueue.Count; i++)
@@ -524,7 +546,7 @@ namespace PuckBaseball
             if (player.Team != InningManager.BattingTeam) return false;
 
             // Without a batter the next one is fetched from their seat in a moment.
-            spawn = CurrentBatterClientId == player.OwnerClientId
+            spawn = IsBatter(player.OwnerClientId)
                 ? SpawnPointManager.GetBatterSpawnForPlayer(player)
                 : SpawnPointManager.GetBenchPosition(player);
             BaseballSpawnDiagnostics.Log($"TryGetBattingSpawn id={player.OwnerClientId} name={player.Username} target={spawn} currentBatter={CurrentBatterClientId?.ToString() ?? "none"}");
@@ -536,9 +558,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (InningManager.GameOver) return;
 
-            var battingTeam = InningManager.BattingTeam;
-            var lineup      = battingTeam == PlayerTeam.Blue ? lineupBlue : lineupRed;
-            ulong? nextId   = FindNextEligibleBatter(battingTeam, lineup);
+            ulong? nextId = FindNextEligibleBatter(InningManager.BattingTeam);
 
             // Retire current batter to bench on strikeout. Someone who bats alone is next again, and stays.
             if (retireCurrentBatter && CurrentBatterClientId.HasValue && CurrentBatterClientId != nextId)
@@ -569,20 +589,17 @@ namespace PuckBaseball
             GameTips.Batter(next.OwnerClientId);
         }
 
-        private static ulong? FindNextEligibleBatter(PlayerTeam team, List<ulong> lineup)
+        private static ulong? FindNextEligibleBatter(PlayerTeam team)
         {
+            var lineup = Lineup(team);
             int index = GetIndex(team);
 
             // 1. Try real players in order — skip any currently on base as runners
-            for (int i = 1; i <= lineup.Count; i++)
+            int next = NextSlot(team);
+            if (next >= 0)
             {
-                int slot = (index + i) % lineup.Count;
-                ulong id = lineup[slot];
-                if (!ServerHooks.IsLiveRunner(id))
-                {
-                    SetIndex(team, slot);
-                    return id;
-                }
+                SetIndex(team, next);
+                return lineup[next];
             }
 
             // 2. All real players are on base — cycle through bot queue
@@ -636,6 +653,7 @@ namespace PuckBaseball
             Vector3    pos = SpawnPointManager.GetBatterSpawnForPlayer(player);
             Quaternion rot = Batting.Facing(player.Handedness);
             BaseballSpawnDiagnostics.Log($"TeleportToBatterBox start id={player?.OwnerClientId} name={player?.Username} target={pos}");
+            satDown = false;
             ServerHooks.ApplyRoleForHalf(player);
             if (IsReadyInBox(player)) return;
             sticklessRunners.Remove(player.OwnerClientId);
@@ -645,7 +663,7 @@ namespace PuckBaseball
 
             if (player.PlayerBody != null)
             {
-                bool alreadyHere = Vector3.Distance(player.PlayerBody.transform.position, pos) <= ALREADY_AT_TARGET_TOLERANCE;
+                bool alreadyHere = Batting.IsInBox(player.PlayerBody.transform.position, player.Handedness);
                 if (!alreadyHere)
                 {
                     PreparePlayerBodyForTeleport(player.PlayerBody);
@@ -668,7 +686,7 @@ namespace PuckBaseball
             player.PlayerBody != null
             && player.Stick != null && player.Stick.NetworkObject != null && player.Stick.NetworkObject.IsSpawned
             && !sticklessRunners.Contains(player.OwnerClientId)
-            && Vector3.Distance(player.PlayerBody.transform.position, SpawnPointManager.GetBatterSpawnForPlayer(player)) <= ALREADY_AT_TARGET_TOLERANCE;
+            && Batting.IsInBox(player.PlayerBody.transform.position, player.Handedness);
 
         // Puts a batter who isn't there back into the box, where BattingServer keeps them until they hit
         // the ball.
@@ -677,8 +695,8 @@ namespace PuckBaseball
             if (!CurrentBatterClientId.HasValue) return;
             ulong id = CurrentBatterClientId.Value;
             // Don't yank a batter who's already become a runner (walk path before
-            // AdvanceBatter runs).
-            if (ServerHooks.IsLiveRunner(id)) return;
+            // AdvanceBatter runs), or sits down.
+            if (satDown || ServerHooks.IsLiveRunner(id)) return;
 
             var batter = PuckPlayers.ByClientId(id);
             if (batter?.PlayerBody == null || IsReadyInBox(batter)) return;
@@ -687,7 +705,7 @@ namespace PuckBaseball
             EnsureStickSpawned(batter);
             RestoreStickForAtBat(batter);
 
-            bool alreadyHere = Vector3.Distance(batter.PlayerBody.transform.position, spawn) <= ALREADY_AT_TARGET_TOLERANCE;
+            bool alreadyHere = Batting.IsInBox(batter.PlayerBody.transform.position, batter.Handedness);
             if (!alreadyHere)
             {
                 PreparePlayerBodyForTeleport(batter.PlayerBody);
@@ -1039,6 +1057,7 @@ namespace PuckBaseball
             if (bench == Vector3.zero) return; // still choosing a position
             Quaternion rot = SpawnPointManager.GetSpawnRotation(bench);
             BaseballSpawnDiagnostics.Log($"TeleportToBench start id={player?.OwnerClientId} name={player?.Username} target={bench}");
+            if (CurrentBatterClientId == player.OwnerClientId) satDown = true;
             ServerHooks.ApplyRoleForHalf(player);
             if (player.PlayerBody != null)
             {
@@ -1142,8 +1161,9 @@ namespace PuckBaseball
         private static void Reset()
         {
             CurrentBatterClientId = null;
-            indexBlue = 0;
-            indexRed  = 0;
+            satDown = false;
+            indexBlue = -1;
+            indexRed  = -1;
             configuredInning = -1;
             configuredHalf = -1;
             observedInning = -1;

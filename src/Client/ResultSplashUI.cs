@@ -62,7 +62,7 @@ namespace PuckBaseball
         {
             if (instance == null) return;
 
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 
@@ -105,7 +105,7 @@ namespace PuckBaseball
 
             if (bundle != null)
             {
-                try { bundle.Unload(false); } catch { }
+                try { bundle.Unload(true); } catch { } // with its pictures, or they pile up with every switch to baseball
                 bundle = null;
             }
             foreach (Texture2D texture in loaded) Destroy(texture);

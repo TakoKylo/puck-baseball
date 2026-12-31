@@ -48,7 +48,7 @@ namespace PuckBaseball
 
             watcher.catcherCatchLive = false;
             watcher.StopPitchAudio();
-            BaseballAudioManager.PlayBattedBallContactForBatterAndOnDeck(exitVelocity);
+            BaseballAudioManager.PlayBattedBallContact(exitVelocity);
         }
 
         private void StopPitchAudio()

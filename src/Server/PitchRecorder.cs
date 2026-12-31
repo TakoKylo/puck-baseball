@@ -210,7 +210,7 @@ namespace PuckBaseball
             StopPlayback();
             sequences.Clear();
             ServerHooks.CancelPitchPlayback = _ => { };
-            if (instance != null) { Destroy(instance.gameObject); instance = null; }
+            if (instance != null) { BaseballMode.Discard(instance.gameObject); instance = null; }
             initialized = false;
         }
 

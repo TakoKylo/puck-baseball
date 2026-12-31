@@ -16,6 +16,7 @@ namespace PuckBaseball
             try
             {
                 ModeRunner.Create();
+                HockeyPlaces.Initialize();
                 ModeSync.Initialize();
 #if !CLIENT_BUILD
                 GameModes.Register(BaseballGameMode.ModeName, new BaseballGameMode());
@@ -42,6 +43,7 @@ namespace PuckBaseball
                 // And on a client.
                 BaseballMode.Stop();
                 ModeSync.Shutdown();
+                HockeyPlaces.Shutdown();
                 ModeRunner.Remove();
                 Debug.Log($"[{MOD_NAME}] Disabled.");
                 return true;

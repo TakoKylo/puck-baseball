@@ -29,7 +29,7 @@ namespace PuckBaseball
         {
             if (instance == null) return;
             foreach (var body in guarded.Keys.ToList()) LetGo(body);
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

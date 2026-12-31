@@ -62,7 +62,7 @@ namespace PuckBaseball
             audience.Clear();
             StartOver();
             openingDue = false;
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

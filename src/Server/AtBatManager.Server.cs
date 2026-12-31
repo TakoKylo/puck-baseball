@@ -124,6 +124,8 @@ namespace PuckBaseball
             if (BaseRunnerTracker.HasRunners)
             {
                 BaseRunnerTracker.BeginPlay("fly caught");
+                Player batter = BatterManager.GetCurrentBatter();
+                if (batter != null) BatterManager.TeleportToBench(batter);
             }
             else
             {
@@ -149,13 +151,18 @@ namespace PuckBaseball
         // Over the fence without touching the ground. Everyone scores without having to run.
         public static void OnHomeRun()
         {
-            if (!NetworkManager.Singleton.IsServer || !BatterManager.CurrentBatterClientId.HasValue) return;
+            if (!NetworkManager.Singleton.IsServer) return;
             PitchRecorder.CancelPlayback("home run");
-            BaseRunnerTracker.RegisterBatterAsRunner(Batter);
-            PlayNews.Send(News.HomeRun, Batter, BaseRunnerTracker.GetLiveRunners().Count);
+            // Without a batter, who left while the ball was in the air, it still brings the runners home.
+            bool batted = BatterManager.CurrentBatterClientId.HasValue;
+            if (batted)
+            {
+                BaseRunnerTracker.RegisterBatterAsRunner(Batter);
+                PlayNews.Send(News.HomeRun, Batter, BaseRunnerTracker.GetLiveRunners().Count);
+            }
             BatterManager.QueueBatterAdvance(retire: false);
             Reset();
-            BaseRunnerTracker.AwardBases(4, "home run");
+            BaseRunnerTracker.AwardBases(4, "home run", announceRuns: !batted); // the home run already says how many
         }
 
         // Called by FoulDetector when ball lands in foul territory.

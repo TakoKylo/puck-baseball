@@ -50,8 +50,9 @@ namespace PuckBaseball
         private const float PITCH_CLOCK_BROADCAST_INTERVAL = 0.25f;
         private const float LOCK_TICK       = 0.1f; // how often to refresh player lock states
         // Bot batter realism
-        private const float BOT_SWING_ZONE_LIMIT  = 1.5f;  // normalized zone-radius beyond which bot always takes the pitch
-        private const float BOT_SWING_CHASE_EDGE  = 0.60f; // chase probability at zone edge (pitchDist=1.0)
+        private const float BOT_SWING_ZONE_EDGE   = 1.1f;  // 1 is the frame, but a ball that touches it from outside is a strike too
+        private const float BOT_SWING_ZONE_LIMIT  = 1.6f;  // normalized zone-radius beyond which bot always takes the pitch
+        private const float BOT_SWING_CHASE_EDGE  = 0.60f; // chase probability at zone edge
         private const float BOT_BASE_MISS_RATE    = 0.20f; // miss chance for dead-center pitch
         private const float BOT_EDGE_MISS_EXTRA   = 0.35f; // added miss chance at zone limit
         private const float BOT_AVERAGE_PITCH     = 1.5f;  // how hard to hit a bot's pitch is on average, see HardToHit
@@ -181,7 +182,7 @@ namespace PuckBaseball
 
             if (instance != null)
             {
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 
@@ -283,7 +284,7 @@ namespace PuckBaseball
         }
         // Rules:
         //   Runners        → always free, so they can lead off and run; how far is up to BaseRunnerTracker
-        //   Bench (batting team, not runner, not batter) → always locked
+        //   Bench (batting team, not runner, not batter) → always locked, on their seats
         //   Batter         → locked in the box until they hit the ball (BattingServer)
         //   Fielders       → humans always free, so they can shift and cover bases for a pickoff;
         //                    bots locked unless the ball is in play
@@ -301,7 +302,6 @@ namespace PuckBaseball
                            || FoulDetector.BallInPlay
                            || GameStateManager.CurrentState == BaseballState.InPlay;
 
-            ulong batterId = BatterManager.CurrentBatterClientId ?? ulong.MaxValue;
             ulong pitcherId = GetFieldingTeamPitcher() ?? ulong.MaxValue;
 
             foreach (var player in PuckPlayers.All)
@@ -310,13 +310,14 @@ namespace PuckBaseball
 
                 bool isRunner  = BaseRunnerTracker.IsLiveRunner(player.OwnerClientId)
                               || BaseRunnerTracker.IsAirborneBatter(player.OwnerClientId);
-                bool isBatter  = player.OwnerClientId == batterId;
+                bool isBatter  = BatterManager.IsBatter(player.OwnerClientId);
                 bool isFielder = player.Team == InningManager.FieldingTeam;
                 bool isProtectedPitcher = player.OwnerClientId == pitcherId
                                        && BotIdentity.IsFakeClientId(player.OwnerClientId)
                                        && IsPitcherHitProtected();
                 bool isBench   = player.Team == InningManager.BattingTeam
                                && !isBatter && !isRunner;
+                if (isBench) BatterManager.KeepOnBench(player);
 
                 bool shouldLock;
                 if (isRunner)        shouldLock = false;
@@ -1153,10 +1154,10 @@ namespace PuckBaseball
             }
 
             // Borderline — only chase sometimes
-            if (pitchDist > 1.0f)
+            if (pitchDist > BOT_SWING_ZONE_EDGE)
             {
                 float chaseChance = Mathf.Lerp(BOT_SWING_CHASE_EDGE, 0f,
-                    (pitchDist - 1.0f) / (BOT_SWING_ZONE_LIMIT - 1.0f));
+                    (pitchDist - BOT_SWING_ZONE_EDGE) / (BOT_SWING_ZONE_LIMIT - BOT_SWING_ZONE_EDGE));
                 if (UnityEngine.Random.value > chaseChance)
                 {
                     swingFired = true;

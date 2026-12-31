@@ -20,6 +20,7 @@ namespace PuckBaseball
         public static GameModeManager GameMode => (GameModeManager)Networked<GameModeManager>.Instance.GetValue(null);
         public static ServerManager Server => (ServerManager)Networked<ServerManager>.Instance.GetValue(null);
         public static ChatManager Chat => (ChatManager)Networked<ChatManager>.Instance.GetValue(null);
+        public static VoteManager Vote => (VoteManager)Networked<VoteManager>.Instance.GetValue(null);
         public static SynchronizedObjectManager Sync => (SynchronizedObjectManager)Networked<SynchronizedObjectManager>.Instance.GetValue(null);
     }
 

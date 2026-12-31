@@ -48,7 +48,7 @@ namespace PuckBaseball
             ModeEvents.Unsubscribe<LevelSpawned>(OnLevelSpawned);
             if (handlerRegistered) NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(GameTips.MessageName);
             handlerRegistered = false;
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 
@@ -104,13 +104,15 @@ namespace PuckBaseball
             switch (tip)
             {
                 case Tip.Batting: return bats;
-                case Tip.OnBase: return !bats && me.Team == InningManager.BattingTeam;
+                case Tip.OnBase: return !bats && me.Team == InningManager.BattingTeam && !IsInDugout(me);
                 case Tip.Pitching:
                 case Tip.PitchingByShooting: return pitches;
                 case Tip.Fielding: return !pitches && me.Team == InningManager.FieldingTeam;
                 default: return true;
             }
         }
+
+        private static bool IsInDugout(Player me) => me.PlayerBody != null && SpawnPointManager.IsInDugout(me.PlayerBody.transform.position);
 
         private int Next()
         {

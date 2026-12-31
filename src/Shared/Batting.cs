@@ -19,12 +19,23 @@ namespace PuckBaseball
         private const float TURNED = 45f;       // degrees from the pitcher to the plate
         private const float LOOKS = 20f;        // the same for the eyes: the pitcher and the zone are both in view
         private const float LOOKS_DOWN = 9f;
-        public static readonly Vector2 Steps = new Vector2(0.25f, 0.35f); // how far they can step, across and along
+        // How far they can step, across and along. As far as the chalk of the box goes: away from the plate a pitch
+        // on the inside edge of the zone meets the good part of the bat, and next to it one on the outside edge does.
+        public static readonly Vector2 Steps = new Vector2(0.5f, 0.35f);
 
         private static float Side(PlayerHandedness hand) => hand == PlayerHandedness.Left ? -1f : 1f;
 
         public static Vector3 Spot(PlayerHandedness hand, Vector2 step = default) =>
             OnGround(StandsAt.x * Side(hand) + step.x, StandsAt.y + step.y);
+
+        // Everywhere a batter can have stepped to, and a little more
+        private const float BESIDE = 0.25f;
+
+        public static bool IsInBox(Vector3 at, PlayerHandedness hand)
+        {
+            Vector3 off = StrikeZoneShape.ToLocal(at) - StrikeZoneShape.ToLocal(Spot(hand));
+            return Mathf.Abs(off.x) <= Steps.x + BESIDE && Mathf.Abs(off.z) <= Steps.y + BESIDE;
+        }
 
         public static Quaternion Facing(PlayerHandedness hand) =>
             StrikeZoneShape.Rotation * Quaternion.Euler(0f, TURNED * Side(hand), 0f);
@@ -59,7 +70,7 @@ namespace PuckBaseball
         public const float Length = 1.73f;      // as big next to our ball as a real bat is next to a real one
         private const float KNOB = 0.03f;       // from the hands
         private const float THICK_KNOB = 0.05f, THICK_END = 0.135f; // radius
-        private const float CHOKE_STEP = 0.07f; // one click of the wheel
+        private const float CLOSER = 0.07f, FURTHER = 0.1f; // one click of the wheel
         public const float ChokeSpeed = 1f;     // m/s
 
         public readonly struct Bat
@@ -79,9 +90,14 @@ namespace PuckBaseball
                 new Bat(Vector3.LerpUnclamped(a.Knob, b.Knob, t), Vector3.LerpUnclamped(a.End, b.End, t));
         }
 
-        // How much further out than usual the bat is held. The wheel's steps are those of the game's blade
-        // angle, which every client knows of every player.
-        public static float Choke(int steps) => Mathf.Clamp(steps, -4, 4) * CHOKE_STEP;
+        // How much further out than usual the bat is held. The wheel's clicks are those of the game's blade
+        // angle, which every client knows of every player. A server from before LongReach (PitchProtocol) moves
+        // the bat out no further than in.
+        public static float Choke(int clicks, bool longReach = true)
+        {
+            clicks = Mathf.Clamp(clicks, -4, 4);
+            return clicks * (clicks > 0 && longReach ? FURTHER : CLOSER);
+        }
 
         // The bat points where the stick does.
         public static Bat Hold(Vector3 hands, Vector3 blade, float choke)

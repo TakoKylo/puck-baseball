@@ -45,7 +45,7 @@ namespace PuckBaseball
             if (instance == null) return;
             instance.StepOut();
             if (instance.lineMaterial != null) Destroy(instance.lineMaterial);
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

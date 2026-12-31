@@ -23,7 +23,7 @@ namespace PuckBaseball
         public static void Remove()
         {
             Ticked = null;
-            if (instance != null) Destroy(instance.gameObject);
+            if (instance != null) BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

@@ -75,6 +75,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true) return;
             if (!PuckApiCompat.TryGetPlayerTeamChange(message, out var player, out _, out _)) return;
             if (GetPositionForPlayer(player) != BaseballPosition.None) Server_Release(player);
+            BatterManager.RemoveFromLineup(player.OwnerClientId);
         }
 
         // ── Public server-side API ──────────────────────────────────────────
@@ -149,7 +150,7 @@ namespace PuckBaseball
             if (NetworkManager.Singleton?.IsServer != true || player == null) return;
             ClearPlayerClaimAcrossTeams(player.OwnerClientId);
             if (player.PlayerPosition != null) player.PlayerPosition.Server_Unclaim();
-            BatterManager.RemoveFromLineup(player.OwnerClientId);
+            BatterManager.StopBatting(player.OwnerClientId);
         }
 
         public static void ApplyCurrentRoleForHalf(Player player)
@@ -265,7 +266,9 @@ namespace PuckBaseball
 
                 // Search before clearing the bot's claim: clearing first frees
                 // requestedPos and the search would hand it straight back.
-                BaseballPosition newBotPos = DebugCommandHandler.FindFirstUnclaimedBotPosition(team);
+                // A bot on base or at bat isn't moved: its new character would run on from the dugout.
+                bool isBusy = BaseRunnerTracker.IsLiveRunner(ownerId) || BatterManager.IsBatter(ownerId);
+                BaseballPosition newBotPos = isBusy ? BaseballPosition.None : DebugCommandHandler.FindFirstUnclaimedBotPosition(team);
 
                 if (newBotPos != BaseballPosition.None && botPlayer != null)
                 {
@@ -275,7 +278,7 @@ namespace PuckBaseball
                 }
                 else
                 {
-                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: bot id:{ownerId} yields {requestedPos} on {team} to {player.Username} (no free bot slot)");
+                    Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: bot id:{ownerId} yields {requestedPos} on {team} to {player.Username} ({(isBusy ? "on base or at bat" : "no free bot slot")})");
                     // EvictBot calls ClearPlayerClaimAcrossTeams which removes the
                     // bot's entry from this same teamClaims dictionary, so the
                     // claims reference below sees the post-eviction state.
@@ -283,6 +286,10 @@ namespace PuckBaseball
                 }
             }
 
+            // Straight from another position, without position select. That ends their turn at bat just the same.
+            if (player.Phase == PlayerPhase.Play) Server_Release(player);
+            BaseRunnerTracker.GiveUpBase(clientId);
+            SpawnPointManager.ForgetSpotAtPitch(clientId);
             ForceSetPosition(clientId, team, requestedPos);
             Debug.Log($"[{Plugin.MOD_NAME}] PositionManager: {player.Username} claimed {requestedPos} on {team}");
             TransitionPlayerToPlay(player, team, requestedPos);
@@ -293,7 +300,7 @@ namespace PuckBaseball
 
         // Claims the game's slot for this position, if it has one, and gives up any other. Our own for the
         // outfield follow the claims by themselves (SpawnPointManager.ShowOutfieldClaims).
-        private static void MirrorPuckSlot(Player player, PlayerTeam team, BaseballPosition pos)
+        public static void MirrorPuckSlot(Player player, PlayerTeam team, BaseballPosition pos)
         {
             var slots = PuckApiCompat.GetPlayerPositions(team).Where(s => s.GetComponent<NetworkObject>() != null).ToList();
             var slot = slots.FirstOrDefault(s => SpawnPointManager.LabelToPosition(s.Name) == pos);

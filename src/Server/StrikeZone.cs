@@ -8,11 +8,9 @@ namespace PuckBaseball
     //   - the bat met the ball: a hit
     //   - the batter swung and missed: a strike
     //   - otherwise where the ball came past the middle of the zone (StrikeZoneShape), which is the mark
-    //     that players see. In the air and at least a quarter of it inside the frame is a strike.
+    //     that players see. In the air, and touching the frame or what is inside of it, is a strike.
     public static class StrikeZone
     {
-        // The middle of the ball may be this far outside.
-        private const float EDGE = BallBody.Radius * 0.5f;
         // A pitch that has been this low has touched the ground, and is a ball wherever it bounces to.
         private const float BOUNCED_HEIGHT = BallBody.Radius + 0.05f;
 
@@ -121,7 +119,7 @@ namespace PuckBaseball
         private static void Cross(Vector3 at)
         {
             crossedPlate = true;
-            inZone = !bounced && Mathf.Abs(at.x) <= StrikeZoneShape.Half.x + EDGE && Mathf.Abs(at.y) <= StrikeZoneShape.Half.y + EDGE;
+            inZone = !bounced && StrikeZoneShape.Touches(at, BallBody.Radius);
             Debug.Log($"[{Plugin.MOD_NAME}] StrikeZone: past the plate at {at.x / StrikeZoneShape.Half.x:F2} across {at.y / StrikeZoneShape.Half.y:F2} up, {(inZone ? "in the zone" : bounced ? "after a bounce" : "outside")}");
             PitchingServer.OnPitchCrossed(at);
         }

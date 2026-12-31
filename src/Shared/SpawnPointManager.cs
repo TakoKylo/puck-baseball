@@ -36,31 +36,17 @@ namespace PuckBaseball
             return h == PlayerHandedness.Left ? PitcherSpawnLH : Spawns[BaseballPosition.Pitcher];
         }
 
-        private static readonly Vector3[] RedBenchPositions =
-        {
-            new Vector3( -8.025f, 0.0f, -22.811f),
-            new Vector3( -9.870f, 0.0f, -22.615f),
-            new Vector3(-11.806f, 0.0f, -22.446f),
-            new Vector3(-13.756f, 0.0f, -22.330f),
-            new Vector3(-15.681f, 0.0f, -22.142f),
-            new Vector3(-17.807f, 0.0f, -21.980f),
-            new Vector3(-19.508f, 0.0f, -21.861f),
-            new Vector3(-21.533f, 0.0f, -21.674f),
-            new Vector3(-23.450f, 0.0f, -21.490f), // slot 8 (RF)
-        };
+        // A seat for each position, from one end of the dugout to the other. There is no more room than that: the
+        // walls begin 0.15 m further on. Somebody who sits in a wall is thrown out of it once they may move.
+        private static readonly Vector3[] RedBenchPositions = Row(new Vector3(-7.768f, 0f, -22.732f), new Vector3(-21.569f, 0f, -21.570f));
+        private static readonly Vector3[] BlueBenchPositions = Row(new Vector3(21.559f, 0f, 21.599f), new Vector3(22.659f, 0f, 7.742f));
 
-        private static readonly Vector3[] BlueBenchPositions =
+        private static Vector3[] Row(Vector3 first, Vector3 last)
         {
-            new Vector3(21.671f, 0.0f, 21.457f),
-            new Vector3(21.828f, 0.0f, 19.561f),
-            new Vector3(22.003f, 0.0f, 17.690f),
-            new Vector3(22.134f, 0.0f, 15.761f),
-            new Vector3(22.248f, 0.0f, 13.813f),
-            new Vector3(22.494f, 0.0f, 11.797f),
-            new Vector3(22.593f, 0.0f,  9.916f),
-            new Vector3(22.731f, 0.0f,  8.098f),
-            new Vector3(22.870f, 0.0f,  6.280f), // slot 8 (RF)
-        };
+            var seats = new Vector3[9];
+            for (int i = 0; i < seats.Length; i++) seats[i] = Vector3.Lerp(first, last, i / (seats.Length - 1f));
+            return seats;
+        }
 
         // Everyone has the seat of their position, so no two ever share one.
         public static Vector3 GetBenchPosition(Player player)
@@ -105,17 +91,20 @@ namespace PuckBaseball
             return Quaternion.LookRotation(dir.normalized);
         }
 
-        private static bool IsBenchPosition(Vector3 pos)
+        // On a seat or right next to one. Older servers have theirs up to 1.9 m away from ours.
+        public static bool IsInDugout(Vector3 pos) => IsBenchPosition(pos, 2f);
+
+        private static bool IsBenchPosition(Vector3 pos, float within = 0.5f)
         {
             Vector3 posXZ = new Vector3(pos.x, 0f, pos.z);
             foreach (Vector3 bench in RedBenchPositions)
             {
-                if (Vector3.Distance(posXZ, new Vector3(bench.x, 0f, bench.z)) < 0.5f)
+                if (Vector3.Distance(posXZ, new Vector3(bench.x, 0f, bench.z)) < within)
                     return true;
             }
             foreach (Vector3 bench in BlueBenchPositions)
             {
-                if (Vector3.Distance(posXZ, new Vector3(bench.x, 0f, bench.z)) < 0.5f)
+                if (Vector3.Distance(posXZ, new Vector3(bench.x, 0f, bench.z)) < within)
                     return true;
             }
             return false;
@@ -167,14 +156,14 @@ namespace PuckBaseball
             catch { }
 
             CleanupOutfieldPositions();
-            RestoreHockeyPositions();
+            HockeyPlaces.Restore();
             RestoreSelectionCameras();
             allPlayersTeleportRoutine = null;
             fieldingTeleportRoutine = null;
 
             if (driver != null)
             {
-                UnityEngine.Object.Destroy(driver.gameObject);
+                BaseballMode.Discard(driver.gameObject);
                 driver = null;
             }
 
@@ -492,6 +481,9 @@ namespace PuckBaseball
             }
         }
 
+        // With another position they start from its own place.
+        public static void ForgetSpotAtPitch(ulong clientId) => spotsAtPitch.Remove(clientId);
+
         private static bool MayStandAnywhere(Player player)
         {
             var position = PositionManager.GetPositionForPlayer(player);
@@ -660,20 +652,6 @@ namespace PuckBaseball
             hockeyCameras.Clear();
         }
 
-        private static readonly Dictionary<PlayerPosition, (string Name, Vector3 Position)> hockeyPositions
-            = new Dictionary<PlayerPosition, (string Name, Vector3 Position)>();
-
-        private static void RestoreHockeyPositions()
-        {
-            foreach (var slot in hockeyPositions)
-            {
-                if (slot.Key == null) continue;
-                slot.Key.Name = slot.Value.Name;
-                slot.Key.transform.position = slot.Value.Position;
-            }
-            hockeyPositions.Clear();
-        }
-
         public static void MovePlayerPositions()
         {
             try
@@ -749,7 +727,7 @@ namespace PuckBaseball
                     target = attackerOrder[attackerIdx++];
                 }
 
-                if (!hockeyPositions.ContainsKey(slot)) hockeyPositions[slot] = (slot.Name, slot.transform.position);
+                HockeyPlaces.Remember(slot);
                 var newPos = Spawns[target];
                 slot.transform.position = newPos;
                 slot.Name = PositionLabels[target];

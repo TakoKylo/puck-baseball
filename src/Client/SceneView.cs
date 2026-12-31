@@ -37,7 +37,6 @@ namespace PuckBaseball
         private const float FADE = 0.3f;        // seconds, from one shot to the next
         private const float WHITE_UP = 0.25f, WHITE_DOWN = 0.4f;
         private const float HOLD = 1.5f, CHANGE_EARLY = 0.3f; // the word comes when the umpire's call is gone, just before the view changes
-        private const float WIDEST = 55f;       // degrees to each side. A very wide screen shows less above and below
 
         // Metres. The line-up starts in front of the plate, with a row on each side of the way to the mound.
         private const float ROW_ASIDE = 1.6f, ROW_NEAR = 4f, ROW_LENGTH = 10.4f, MIN_GAP = 1.3f, MAX_GAP = 2.2f;
@@ -59,11 +58,8 @@ namespace PuckBaseball
         private readonly List<BaseballResultSplashType> results = new List<BaseballResultSplashType>();
         private List<Player>[] rows;    // of the line-up, from the plate
 
-        private Camera film;
-        private UniversalAdditionalCameraData filmSettings;
-        private Volume steady;          // no motion blur, which smears the first picture after every jump
+        private FilmCamera film;
         private SceneCards cards;
-        private BaseCamera copied, dimmed; // the game's cameras: the one ours is like, and the one that is off meanwhile
         private bool filming;
         private bool moved;             // this player was put somewhere else at the end of the play
 
@@ -73,7 +69,14 @@ namespace PuckBaseball
         // The count comes with "Play ball".
         public static bool HidesCount => IsCovering && (instance.Now == Shot.LineUp || instance.Now == Shot.RunOut && instance.shown < SceneProtocol.PlayBallAt);
 
+        // It hasn't begun for this player's eyes yet: they still see how the play ended.
+        public static bool ShowsOldView => instance != null && instance.takes.Count > 0 && (instance.Now == Shot.White || instance.IsHolding);
+
+        // This player's own character is in the picture (BenchView shows it).
+        public static bool ShowsSelf => IsCovering && (!instance.IsHolding || instance.actors.WasWatching);
+
         private Shot Now => takes[current].Shot;
+        private bool IsHolding => Now == Shot.Hold || Now == Shot.EndOfPlay;
 
         // ---- lifecycle ----
 
@@ -101,7 +104,8 @@ namespace PuckBaseball
             handlerRegistered = false;
 
             instance.Stop();
-            Destroy(instance.gameObject);
+            instance.film.Destroy();
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 
@@ -137,23 +141,7 @@ namespace PuckBaseball
         private void Build()
         {
             cards = SceneCards.Create(transform);
-            var go = new GameObject("Camera") { tag = "MainCamera" }; // the game looks for one with that tag
-            go.transform.SetParent(transform, false);
-            film = go.AddComponent<Camera>();
-            film.enabled = false;
-            filmSettings = go.AddComponent<UniversalAdditionalCameraData>();
-
-            steady = go.AddComponent<Volume>();
-            steady.enabled = false;
-            steady.priority = 100f;
-            steady.sharedProfile = ScriptableObject.CreateInstance<VolumeProfile>();
-            steady.sharedProfile.Add<MotionBlur>().intensity.Override(0f);
-        }
-
-        private void OnDestroy()
-        {
-            foreach (var effect in steady.sharedProfile.components) Destroy(effect);
-            Destroy(steady.sharedProfile);
+            film = new FilmCamera(transform);
         }
 
         // ---- the course of a scene ----
@@ -210,7 +198,7 @@ namespace PuckBaseball
             startedAt = Time.unscaledTime;
             cutAt = float.MinValue;
             actors.Begin();
-            if (eye != null) Copy(eye);
+            film.Copy(eye);
         }
 
         private void Add(Shot shot, float seconds) =>
@@ -221,7 +209,7 @@ namespace PuckBaseball
             if (takes.Count == 0) return;
             takes.Clear();
             filming = false;
-            Switch(null);
+            film.Switch(false, null);
             actors.Release();
             cards.Blank();
             cards.Forget();
@@ -236,8 +224,8 @@ namespace PuckBaseball
             if (handlerRegistered && !told) told = Tell(SceneProtocol.Watching);
 
             BaseCamera eye = CameraManager.GetActiveCamera();
-            if (eye != null && eye != copied && IsInGame(eye)) Copy(eye);
-            actors.Remember(eye);
+            if (IsInGame(eye)) film.Copy(eye);
+            actors.Remember(Seen(eye));
             if (takes.Count == 0) return;
             if (!IsInGame(eye) || PitchView.LastPitch > startedAt)
             {
@@ -275,7 +263,7 @@ namespace PuckBaseball
             Show(shown, eye);
             cards.Still(1f - (Time.unscaledTime - cutAt) / FADE);
             actors.EndFrame();
-            Switch(eye);
+            film.Switch(filming, eye);
         }
 
         private static bool WantsToSkip() => InputManager.JumpAction != null && InputManager.JumpAction.WasPerformedThisFrame() && !GlobalStateManager.UIState.IsGameInputBlocked;
@@ -289,7 +277,7 @@ namespace PuckBaseball
 
             // The server moves the last batter to the bench and the next one to the plate at once. Their own view
             // stays where it was until the next shot.
-            if (eye == null || actors.EyeJumped) moved = true;
+            if (Seen(eye) == null || actors.EyeJumped) moved = true;
 
             cards.Blank();
             filming = true;
@@ -308,12 +296,11 @@ namespace PuckBaseball
 
                 default:
                     filming = false;
-                    if (eye != null) FilmAsEye(new Pose(eye.transform.position, eye.transform.rotation)); // for TakeStill
+                    if (Seen(eye) is CameraView seen) film.Look(seen); // for TakeStill
                     if (take.Shot == Shot.EndOfPlay && batter != null) actors.Hide(batter);
                     if (take.Shot == Shot.White) cards.White(t / WHITE_UP);
                     break;
             }
-            actors.ShowSelf(filming && take.Shot != Shot.Hold && take.Shot != Shot.EndOfPlay);
             if (filming && InputManager.JumpAction != null) cards.Hint($"{InputManager.GetKeyBindDisplayString(InputManager.JumpAction)}: skip");
         }
 
@@ -388,7 +375,7 @@ namespace PuckBaseball
                 filming = false;
                 return;
             }
-            FilmAsEye(actors.Eye.Value);
+            film.Look(actors.Eye.Value);
             foreach (var player in OnField()) actors.Freeze(player);
         }
 
@@ -423,7 +410,7 @@ namespace PuckBaseball
         private static IEnumerable<Player> OnField() => PuckPlayers.All.Where(player => player.PlayerBody != null);
 
         // Metres to the right of a batter who looks at the mound, above the ground, and from the plate towards the mound
-        private static Vector3 Spot(float across, float up, float along)
+        internal static Vector3 Spot(float across, float up, float along)
         {
             Vector3 at = StrikeZoneShape.Center + StrikeZoneShape.Rotation * new Vector3(across, 0f, along);
             return new Vector3(at.x, up, at.z);
@@ -431,49 +418,24 @@ namespace PuckBaseball
 
         // ---- the camera ----
 
-        private void Film(Vector3 from, Vector3 at, float fieldOfView)
+        // What this player sees without a scene
+        private static CameraView? Seen(BaseCamera eye)
         {
-            film.transform.SetPositionAndRotation(from, Quaternion.LookRotation(at - from));
-            film.fieldOfView = Mathf.Min(fieldOfView, Mathf.Atan(Mathf.Tan(WIDEST * Mathf.Deg2Rad) * Screen.height / Screen.width) * 2f * Mathf.Rad2Deg);
+            if (BenchView.TryGetView(out CameraView watched)) return watched;
+            return eye != null ? CameraView.Of(eye) : (CameraView?)null;
         }
 
-        private void FilmAsEye(Pose eye)
-        {
-            film.transform.SetPositionAndRotation(eye.position, eye.rotation);
-            film.fieldOfView = SettingsManager.Fov;
-        }
-
-        // Ours sees what the game's does: layers, distance, effects.
-        private void Copy(BaseCamera eye)
-        {
-            copied = eye;
-            film.CopyFrom(eye.UnityCamera);
-            film.targetTexture = null;
-            if (!eye.TryGetComponent<UniversalAdditionalCameraData>(out var settings)) return;
-            JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(settings), filmSettings);
-            filmSettings.volumeTrigger = null;
-        }
-
-        private void Switch(BaseCamera eye)
-        {
-            if (dimmed != null && (dimmed != eye || !filming)) dimmed.UnityCamera.enabled = dimmed.IsEnabled;
-            dimmed = filming ? eye : null;
-            if (dimmed != null) dimmed.UnityCamera.enabled = false;
-            film.enabled = steady.enabled = filming;
-        }
+        private void Film(Vector3 from, Vector3 at, float fieldOfView) => film.Look(CameraView.Towards(from, at, fieldOfView));
 
         private void TakeStill()
         {
             var pipeline = UniversalRenderPipeline.asset;
-            film.targetTexture = cards.NewPicture(pipeline != null ? pipeline.msaaSampleCount : 1);
-            steady.enabled = true;
-            try { film.Render(); }
+            try { film.Render(cards.NewPicture(pipeline != null ? pipeline.msaaSampleCount : 1)); }
             catch (Exception ex)
             {
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] SceneView: no fade: {ex.Message}");
                 cards.Forget();
             }
-            film.targetTexture = null;
         }
     }
 
@@ -489,14 +451,14 @@ namespace PuckBaseball
         public static void Postfix(ref bool __result) => __result &= !SceneView.IsCovering;
     }
 
-    // Nobody walks around behind a scene.
+    // Nobody walks around behind a scene, nor on their seat while they fly.
     [HarmonyPatch(typeof(PlayerInput), "UpdateInputs")]
     public static class SceneStandStillPatch
     {
         [HarmonyPostfix]
         public static void Postfix(PlayerInput __instance)
         {
-            if (!SceneView.IsCovering) return;
+            if (!SceneView.IsCovering && !BenchView.IsFlying) return;
             __instance.MoveInput.ClientValue = Vector2.zero;
             foreach (var held in new[] { __instance.SprintInput, __instance.SlideInput, __instance.StopInput, __instance.TrackInput, __instance.LookInput, __instance.ExtendLeftInput, __instance.ExtendRightInput })
                 held.ClientValue = false;
@@ -507,7 +469,7 @@ namespace PuckBaseball
     public static class SceneSkipPatch
     {
         [HarmonyPrefix]
-        public static bool Prefix() => !SceneView.IsCovering;
+        public static bool Prefix() => !SceneView.IsCovering && !BenchView.IsFlying;
     }
 }
 #endif

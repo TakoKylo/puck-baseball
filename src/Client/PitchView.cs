@@ -8,8 +8,9 @@ using UnityEngine.UI;
 namespace PuckBaseball
 {
     // What the server tells about the pitch, and what players see of it. The pitcher gets the list of
-    // pitches and a line on how to throw, and the batter one on how to swing. The pitcher, the batter and the catcher see the strike zone and
-    // where the last pitch came past. Everyone reads next to the pitcher's name how fast it was (MatchupUI).
+    // pitches and a line on how to throw, and the batter one on how to swing. The pitcher, the batter, the catcher
+    // and whoever watches from the dugout (BenchView) see the strike zone and where the last pitch came past.
+    // Everyone reads next to the pitcher's name how fast it was (MatchupUI).
     public sealed class PitchView : MonoBehaviour
     {
         // Pixels of a screen 1080 high
@@ -20,8 +21,12 @@ namespace PuckBaseball
         private const float WORDS_FROM = 0.5f;                      // seconds after the pitch
         private const float MARK_DELAY = 0.12f;                     // clients see the ball a little later
         private const float LINE_WIDTH = 0.015f, LINE_PER_METRE = 0.0035f; // so that it can be seen from the mound
+        private const int MARK_POINTS = 40;
+        // The batter has the zone right before their eyes, and looks through it at the pitcher. So for them the
+        // mark is gone before the next pitch can come.
+        private const float MARK_FADES = 2f, MARK_GONE = 2.8f;      // seconds after the pitch
 
-        private static readonly Color MarkColor = new Color(1f, 0.72f, 0.2f, 0.9f);
+        private static readonly Color MarkColor = new Color(1f, 0.72f, 0.2f, 0.85f);
 
         private static PitchView instance;
         private static bool handlerRegistered;
@@ -43,16 +48,18 @@ namespace PuckBaseball
         private readonly List<GameObject> chosenRows = new List<GameObject>();
         private readonly List<Text> rowTexts = new List<Text>();
         private Text armText, hintText;
-        private LineRenderer frame;
-        private Renderer mark;
-        private Material frameMaterial, markMaterial;
-        private Mesh ballMesh;
+        private LineRenderer frame, mark;
+        private Material lineMaterial;
+        private float drawnWidth;
 
         // The server has pitching by hand.
         public static bool Heard { get; private set; }
 
         // ... and the swing throws the ball there, not the button.
         public static bool BySwing => (flags & PitchProtocol.BySwing) != 0;
+
+        // ... and the wheel moves the bat as far out as it does here.
+        public static bool LongReach => (flags & PitchProtocol.LongReach) != 0;
 
         public static PitchStage Stage => stage;
 
@@ -82,9 +89,8 @@ namespace PuckBaseball
             if (handlerRegistered) NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(PitchProtocol.View);
             handlerRegistered = false;
 
-            foreach (var thing in new Object[] { instance.frameMaterial, instance.markMaterial, instance.ballMesh })
-                if (thing != null) Destroy(thing);
-            Destroy(instance.gameObject);
+            if (instance.lineMaterial != null) Destroy(instance.lineMaterial);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
 
             Heard = false;
@@ -209,10 +215,10 @@ namespace PuckBaseball
 
             if (stage == PitchStage.Ready && me != null && me.OwnerClientId == AtBatManager.BatterId)
                 return wait > 0 ? $"Get ready! The pitcher can throw in {wait}."
-                    : $"Hold the bat back, and swing it at the ball when it comes. Scroll wheel: bat closer or further out. Hold {BuntKey()} to bunt.";
+                    : $"Hold the bat back, and swing it at the ball when it comes. Walk to stand closer or further away, scroll to move the bat. Hold {BuntKey()} to bunt.";
 
             // Off the mound the pitcher loses the ball.
-            if (stage != PitchStage.Ready || holder != PitchProtocol.Nobody || me?.PlayerBody == null || !IsFielding(me, BaseballPosition.Pitcher)) return "";
+            if (stage != PitchStage.Ready || holder != PitchProtocol.Nobody || me?.PlayerBody == null || !IsFielding(me, BaseballPosition.Pitcher)) return BenchView.Hint();
             Vector3 way = me.PlayerBody.transform.position - SpawnPointManager.PitcherSpawnByHand;
             return new Vector2(way.x, way.z).magnitude > Pitching.TakeDistance ? "Go to the mound to get the ball." : "";
         }
@@ -224,17 +230,40 @@ namespace PuckBaseball
             player.Team == InningManager.FieldingTeam && PositionManager.GetPositionForPlayer(player) == position;
 
         private static bool ZoneMatters(Player me) => (stage == PitchStage.Ready || stage == PitchStage.Flying) && me != null
-            && (AtBatManager.BatterId == me.OwnerClientId || IsFielding(me, BaseballPosition.Pitcher) || IsFielding(me, BaseballPosition.Catcher));
+            && (AtBatManager.BatterId == me.OwnerClientId || BenchView.IsWatching || IsFielding(me, BaseballPosition.Pitcher) || IsFielding(me, BaseballPosition.Catcher));
 
         private void ShowZone(Player me)
         {
-            Camera eye = me.PlayerCamera != null ? me.PlayerCamera.UnityCamera : null;
-            float far = eye != null ? Vector3.Distance(eye.transform.position, StrikeZoneShape.Center) : 0f;
-            frame.widthMultiplier = Mathf.Max(LINE_WIDTH, far * LINE_PER_METRE);
+            float far = 0f;
+            if (BenchView.TryGetView(out CameraView view)) far = Vector3.Distance(view.From, StrikeZoneShape.Center) * Mathf.Tan(view.FieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Tan(SettingsManager.Fov * 0.5f * Mathf.Deg2Rad);
+            else if (me.PlayerCamera != null) far = Vector3.Distance(me.PlayerCamera.transform.position, StrikeZoneShape.Center);
+            SetWidth(Mathf.Max(LINE_WIDTH, far * LINE_PER_METRE));
 
-            bool marked = crossed.HasValue && Time.unscaledTime - crossedAt > MARK_DELAY;
+            float since = Time.unscaledTime - crossedAt;
+            float seen = AtBatManager.BatterId == me.OwnerClientId ? Mathf.InverseLerp(MARK_GONE, MARK_FADES, since) : 1f;
+            bool marked = crossed.HasValue && since > MARK_DELAY && seen > 0f;
             if (mark.enabled != marked) mark.enabled = marked;
-            if (marked) mark.transform.position = StrikeZoneShape.Center + StrikeZoneShape.Rotation * (Vector3)crossed.Value;
+            if (!marked) return;
+            mark.transform.position = StrikeZoneShape.Center + StrikeZoneShape.Rotation * (Vector3)crossed.Value;
+            mark.startColor = mark.endColor = new Color(MarkColor.r, MarkColor.g, MarkColor.b, MarkColor.a * seen);
+        }
+
+        // Both lines have their outer edge where the zone and the ball end. So a pitch is a strike just when its
+        // mark touches the frame (StrikeZoneShape.Touches).
+        private void SetWidth(float width)
+        {
+            if (Mathf.Abs(width - drawnWidth) < drawnWidth * 0.02f) return;
+            drawnWidth = frame.widthMultiplier = mark.widthMultiplier = width;
+            float across = 1f - 0.5f * width / StrikeZoneShape.Half.x, up = 1f - 0.5f * width / StrikeZoneShape.Half.y;
+            frame.SetPosition(0, StrikeZoneShape.PointAt(-across, -up));
+            frame.SetPosition(1, StrikeZoneShape.PointAt(across, -up));
+            frame.SetPosition(2, StrikeZoneShape.PointAt(across, up));
+            frame.SetPosition(3, StrikeZoneShape.PointAt(-across, up));
+            for (int i = 0; i < MARK_POINTS; i++)
+            {
+                float turn = i * Mathf.PI * 2f / MARK_POINTS;
+                mark.SetPosition(i, new Vector3(Mathf.Cos(turn), Mathf.Sin(turn), 0f) * (Batting.BallRadius - 0.5f * width));
+            }
         }
 
         // ---- building ----
@@ -281,31 +310,31 @@ namespace PuckBaseball
         {
             zone = new GameObject("BaseballStrikeZone");
             zone.transform.SetParent(transform, false);
-            Shader plain = Shader.Find("Sprites/Default");
-            frameMaterial = new Material(plain) { name = "Baseball Zone" };
-            markMaterial = new Material(plain) { name = "Baseball Pitch Mark", color = MarkColor };
+            lineMaterial = new Material(Shader.Find("Sprites/Default")) { name = "Baseball Zone" };
+            frame = Outline(zone, 4, new Color(1f, 1f, 1f, 0.8f));
 
-            frame = zone.AddComponent<LineRenderer>();
-            frame.sharedMaterial = frameMaterial;
-            frame.startColor = frame.endColor = new Color(1f, 1f, 1f, 0.8f);
-            frame.startWidth = frame.endWidth = 1f;
-            frame.loop = true;
-            frame.shadowCastingMode = ShadowCastingMode.Off;
-            frame.receiveShadows = false;
-            frame.positionCount = 4;
-            frame.SetPositions(new[] { StrikeZoneShape.PointAt(-1f, -1f), StrikeZoneShape.PointAt(1f, -1f), StrikeZoneShape.PointAt(1f, 1f), StrikeZoneShape.PointAt(-1f, 1f) });
-
-            // As big as the ball. A strike has at least a quarter of it inside the frame (StrikeZone.EDGE).
+            // Only the outline of the ball, lying in the frame: whoever looks through the zone has to see what is
+            // behind it.
             var ball = new GameObject("BaseballPitchMark");
             ball.transform.SetParent(zone.transform, false);
-            ballMesh = BallView.MakeSphere(20, 12);
-            ball.AddComponent<MeshFilter>().sharedMesh = ballMesh;
-            mark = ball.AddComponent<MeshRenderer>();
-            mark.sharedMaterial = markMaterial;
-            mark.shadowCastingMode = ShadowCastingMode.Off;
+            ball.transform.rotation = StrikeZoneShape.Rotation;
+            mark = Outline(ball, MARK_POINTS, MarkColor);
+            mark.useWorldSpace = false;
             mark.enabled = false;
         }
 
+        private LineRenderer Outline(GameObject on, int points, Color color)
+        {
+            var line = on.AddComponent<LineRenderer>();
+            line.sharedMaterial = lineMaterial;
+            line.startColor = line.endColor = color;
+            line.startWidth = line.endWidth = 1f;
+            line.loop = true;
+            line.shadowCastingMode = ShadowCastingMode.Off;
+            line.receiveShadows = false;
+            line.positionCount = points;
+            return line;
+        }
     }
 }
 #endif

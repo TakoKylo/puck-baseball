@@ -87,7 +87,7 @@ namespace PuckBaseball
 
             if (instance != null)
             {
-                Destroy(instance.gameObject);
+                BaseballMode.Discard(instance.gameObject);
                 instance = null;
             }
 
@@ -546,7 +546,7 @@ namespace PuckBaseball
                 BallAirCatchWatcher.ClearBattedBall();
                 ForgetTouches();
 
-                currentBall = PuckPucks.Server_Spawn(PitcherSpawn, Quaternion.identity);
+                currentBall = PuckPucks.Server_Spawn(AboveGround(PitcherSpawn), Quaternion.identity);
 
                 if (currentBall != null)
                 {
@@ -590,7 +590,7 @@ namespace PuckBaseball
             {
                 currentBall.Rigidbody.isKinematic = false;
                 currentBall.Rigidbody.constraints = RigidbodyConstraints.None;
-                currentBall.Rigidbody.position = PitcherSpawn;
+                currentBall.transform.position = currentBall.Rigidbody.position = AboveGround(PitcherSpawn);
                 currentBall.Rigidbody.linearVelocity = Vector3.zero;
                 currentBall.Rigidbody.angularVelocity = Vector3.zero;
                 BallAudioCollisionWatcher.Attach(currentBall);

@@ -51,7 +51,7 @@ namespace PuckBaseball
             ModeEvents.Unsubscribe<LevelSpawned>(OnLevelSpawned);
             if (handlerRegistered) NetworkManager.Singleton?.CustomMessagingManager?.UnregisterNamedMessageHandler(PlayNews.MessageName);
             handlerRegistered = false;
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

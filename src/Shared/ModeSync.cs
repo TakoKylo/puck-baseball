@@ -23,11 +23,12 @@ namespace PuckBaseball
         // Raise this when the messages between client and server change.
         private const byte Version = 1;
         // The second byte of Hello, which older versions don't send: a bit for everything that came later and
-        // needs an answer from the server that they wouldn't understand.
+        // makes the server treat them differently.
         private const byte CanShowNews = 1; // shows what happens on the screen (PlayNews, GameTips)
+        private const byte CanWatch = 2;    // looks around from the dugout (BenchView), which /howto then tells about
 
         private static readonly HashSet<ulong> listeners = new HashSet<ulong>();
-        private static readonly HashSet<ulong> newsReaders = new HashSet<ulong>();
+        private static readonly Dictionary<ulong, byte> abilities = new Dictionary<ulong, byte>();
         private static CustomMessagingManager registeredWith;
         private static bool saidHello;
 
@@ -71,7 +72,7 @@ namespace PuckBaseball
             if (!Net.IsServer && Net.IsConnectedClient && !saidHello)
             {
                 saidHello = true;
-                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews);
+                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews | CanWatch);
             }
         }
 
@@ -80,7 +81,7 @@ namespace PuckBaseball
             registeredWith = null;
             saidHello = false;
             listeners.Clear();
-            newsReaders.Clear();
+            abilities.Clear();
             // A server's game mode stops baseball itself. A client that lost its server has to.
             if (Net == null || !Net.IsServer) BaseballMode.Stop();
         }
@@ -103,7 +104,11 @@ namespace PuckBaseball
         }
 
         // Everybody else has to read it in the chat.
-        public static bool ShowsNews(ulong client) => newsReaders.Contains(client);
+        public static bool ShowsNews(ulong client) => Can(client, CanShowNews);
+
+        public static bool Watches(ulong client) => Can(client, CanWatch);
+
+        private static bool Can(ulong client, byte what) => abilities.TryGetValue(client, out byte can) && (can & what) != 0;
 
         private static void SendMode(ulong client) => Send(MSG_MODE, client, (byte)(BaseballMode.Active ? 1 : 0));
 
@@ -115,9 +120,9 @@ namespace PuckBaseball
                 Debug.LogWarning($"[{Plugin.MOD_NAME}] ModeSync: client {sender} has another version of the mod (speaks {version}, this server {Version})");
                 return;
             }
-            byte abilities = 0;
-            if (reader.Length > reader.Position) reader.ReadValueSafe(out abilities);
-            if ((abilities & CanShowNews) != 0) newsReaders.Add(sender);
+            byte can = 0;
+            if (reader.Length > reader.Position) reader.ReadValueSafe(out can);
+            abilities[sender] = can;
             listeners.Add(sender);
             SendMode(sender);
         }

@@ -60,6 +60,7 @@ namespace PuckBaseball
         private const float FLY_SOUND_MIN_SPEED = 18f;
         private const float FLY_BALL_ARC_ANGLE_THRESHOLD = 45f;
         private const float HIT_SFX_VOLUME = 1.3f;
+        private const float HIT_VOLUME_AWAY = 0.85f; // for everyone who isn't at the plate or on deck
         private const float FLY_SFX_VOLUME = 0.75f;
         private const float CROWD_VOLUME = 0.8f;
 
@@ -149,7 +150,7 @@ namespace PuckBaseball
 
             if (managerObject != null)
             {
-                UnityEngine.Object.Destroy(managerObject);
+                BaseballMode.Discard(managerObject);
                 managerObject = null;
                 audioSource = null;
                 sfxAudioSource = null;
@@ -202,16 +203,18 @@ namespace PuckBaseball
             PlaySfxGroupForBatterAndOnDeck(group);
         }
 
-        public static void PlayBattedBallContactForBatterAndOnDeck(Vector3 velocity)
+        // Everyone hears the bat meet the ball: it tells the fielders that it is coming. The batter and who is on deck
+        // hear it louder, and the ball flying off.
+        public static void PlayBattedBallContact(Vector3 velocity)
         {
             float speed = velocity.magnitude;
             if (speed < HIT_SOUND_MIN_SPEED)
             {
-                PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_TIP);
+                PlaySfxGroupAtThePlate(GROUP_CONTACT_TIP, 1f, HIT_VOLUME_AWAY);
                 return;
             }
 
-            PlaySfxGroupForBatterAndOnDeck(GROUP_CONTACT_HIT, HIT_SFX_VOLUME);
+            PlaySfxGroupAtThePlate(GROUP_CONTACT_HIT, HIT_SFX_VOLUME, HIT_VOLUME_AWAY);
 
             if (speed < FLY_SOUND_MIN_SPEED)
             {
@@ -679,20 +682,36 @@ namespace PuckBaseball
                 NetworkDelivery.Reliable);
         }
 
+        private static HashSet<ulong> BatterAndOnDeck()
+        {
+            var ids = new HashSet<ulong>();
+            if (BatterManager.CurrentBatterClientId.HasValue)
+                ids.Add(BatterManager.CurrentBatterClientId.Value);
+            ulong? onDeck = BatterManager.GetOnDeckBatterClientId();
+            if (onDeck.HasValue)
+                ids.Add(onDeck.Value);
+            return ids;
+        }
+
+        // Server only. Louder for the batter and who is on deck
+        private static void PlaySfxGroupAtThePlate(string groupName, float volume, float volumeAway)
+        {
+            var nm = NetworkManager.Singleton;
+            string clipName = PickClip(groupName);
+            if (clipName == null || nm == null || !nm.IsServer) return;
+
+            var near = BatterAndOnDeck();
+            foreach (ulong clientId in nm.ConnectedClientsIds)
+                PlaySfxClipForClient(clipName, clientId, near.Contains(clientId) ? volume : volumeAway);
+        }
+
         private static void PlaySfxGroupForBatterAndOnDeck(string groupName, float volume = 1f, float delay = 0f)
         {
             string clipName = PickClip(groupName);
             if (clipName == null) return;
 
-            var targets = new HashSet<ulong>();
-            if (BatterManager.CurrentBatterClientId.HasValue)
-                targets.Add(BatterManager.CurrentBatterClientId.Value);
-            ulong? onDeck = BatterManager.GetOnDeckBatterClientId();
-            if (onDeck.HasValue)
-                targets.Add(onDeck.Value);
-
             bool playedAny = false;
-            foreach (ulong clientId in targets)
+            foreach (ulong clientId in BatterAndOnDeck())
             {
                 if (IsConnectedClient(clientId))
                 {

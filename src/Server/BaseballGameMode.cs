@@ -192,6 +192,9 @@ namespace PuckBaseball
             var position = PositionManager.GetPositionForPlayer(player);
             if (position == BaseballPosition.None || !PlayerUtils.IsPlayingTeam(player.Team)) return;
             if (player.Phase != PlayerPhase.Play) PositionManager.TransitionPlayerToPlay(player, player.Team, position);
+            // Runners were just sent to the bench, which puts them into Play. But when a match starts, the game
+            // takes everyone's position first, theirs too.
+            else PositionManager.MirrorPuckSlot(player, player.Team, position);
             if (gamePhase == GamePhase.Warmup && player.IsCharacterSpawned) player.PlayerBody.Server_Unfreeze();
         }
 

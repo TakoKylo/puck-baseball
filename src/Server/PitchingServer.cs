@@ -103,7 +103,7 @@ namespace PuckBaseball
             readyAt = 0f;
             chosen.Clear();
             pitches.Clear();
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 
@@ -173,7 +173,7 @@ namespace PuckBaseball
             writer.WriteValueSafe(told.holder);
             writer.WriteValueSafe(told.tired);
             writer.WriteValueSafe((byte)Mathf.Min(255, Mathf.CeilToInt(SecondsToWait * 10f))); // added later
-            writer.WriteValueSafe(PitchProtocol.BySwing);                                       // added after that
+            writer.WriteValueSafe((byte)(PitchProtocol.BySwing | PitchProtocol.LongReach));     // added after that
             NetworkManager.Singleton?.CustomMessagingManager?.SendNamedMessage(PitchProtocol.View, client, writer);
         }
 

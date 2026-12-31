@@ -77,6 +77,15 @@ namespace PuckBaseball
 
         public static Vector3 ToLocal(Vector3 world) => Inverse * (world - Center);
 
+        // at: the middle of a ball in the plane of the frame, from the middle of the zone. Whatever touches the frame is
+        // in the zone. Clients draw both so that it looks the same: the outer edge of the frame's line is the edge of
+        // the zone, and the outer edge of the mark is that of the ball (PitchView).
+        public static bool Touches(Vector3 at, float radius)
+        {
+            float across = Mathf.Max(0f, Mathf.Abs(at.x) - Half.x), up = Mathf.Max(0f, Mathf.Abs(at.y) - Half.y);
+            return across * across + up * up <= radius * radius;
+        }
+
         // Across and up from the middle of the zone: 1 is the edge.
         public static Vector3 PointAt(float across, float up) =>
             Center + Rotation * new Vector3(across * Half.x, up * Half.y, 0f);
@@ -103,11 +112,12 @@ namespace PuckBaseball
         public const string Hand = "baseball:PitchHand";
         public const string View = "baseball:PitchView"; // server to clients
 
-        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch, BySwing
+        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch, BySwing and the like
         public const byte Thrown = 1;   // sort or NoSort, m/s as it left the hand
         public const byte Crossed = 2;  // where it came past the plate: metres across and up from the middle of the zone
 
         public const ulong Nobody = ulong.MaxValue;
         public const byte BySwing = 1;  // the swing throws the ball, not the button
+        public const byte LongReach = 2; // the wheel moves the bat further out than it did before (Batting.Choke)
     }
 }

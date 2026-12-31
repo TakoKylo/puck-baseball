@@ -103,7 +103,7 @@ namespace PuckBaseball
         {
             Player player = stick.Player;
             if (player == null || player.StickPositioner == null || player.PlayerInput == null) return;
-            choke = Mathf.MoveTowards(choke, Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue), Batting.ChokeSpeed * Time.deltaTime);
+            choke = Mathf.MoveTowards(choke, Batting.Choke(player.PlayerInput.BladeAngleInput.ServerValue, PitchView.LongReach), Batting.ChokeSpeed * Time.deltaTime);
             Batting.Bat now = Batting.Hold(player.StickPositioner.RaycastOriginPosition, stick.BladeHandlePosition, choke);
             held = new Pose(now.Knob, Quaternion.LookRotation(now.End - now.Knob, transform.up));
             bat.transform.SetPositionAndRotation(held.position, held.rotation);

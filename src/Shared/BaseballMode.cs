@@ -77,6 +77,7 @@ namespace PuckBaseball
             new Part("NewsUI", NewsUI.Initialize, NewsUI.Shutdown),
             new Part("CardUI", CardUI.Initialize, CardUI.Shutdown),
             new Part("SceneView", SceneView.Initialize, SceneView.Shutdown),
+            new Part("BenchView", BenchView.Initialize, BenchView.Shutdown),
             new Part("DebugMenu", DebugMenu.Initialize, DebugMenu.Shutdown),
 #endif
         };
@@ -108,6 +109,10 @@ namespace PuckBaseball
 
             Debug.Log($"[{Plugin.MOD_NAME}] Baseball is off.");
         }
+
+        // Takes an object of one of the parts away, and at once. Destroy lets it run on until the end of the frame: after
+        // baseball is over, or next to the new one if baseball starts again right then.
+        public static void Discard(GameObject thing) => UnityEngine.Object.DestroyImmediate(thing);
 
         private static Level FindSpawnedLevel()
         {

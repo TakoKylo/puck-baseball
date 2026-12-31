@@ -38,7 +38,7 @@ namespace PuckBaseball
         public static void Shutdown()
         {
             if (instance == null) return;
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

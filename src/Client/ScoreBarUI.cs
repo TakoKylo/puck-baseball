@@ -71,7 +71,7 @@ namespace PuckBaseball
             UnregisterHandler();
             ScoreboardModBridge.Release();
             foreach (var thing in instance.made) Destroy(thing);
-            Destroy(instance.gameObject);
+            BaseballMode.Discard(instance.gameObject);
             instance = null;
         }
 

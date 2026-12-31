@@ -33,7 +33,7 @@ namespace PuckBaseball
                 "Blue bats first. Type /howto to see how to play."),
             [Tip.Batting] = ("You're batting",
                 "Swing early to pull the ball, or late to push it the other way.\nIf it lands fair, run to first base!",
-                "Hold the bat back, and swing it just before the ball gets to the plate. An early swing pulls the ball, a late one pushes it the other way. The scroll wheel moves the bat closer to you or further out. To bunt, hold the bat out over the plate and keep your stop key down. If it lands fair, run to first base."),
+                "Hold the bat back, and swing it just before the ball gets to the plate. An early swing pulls the ball, a late one pushes it the other way. Walk to stand closer to the plate or further away from it, and turn the scroll wheel to move the bat closer to you or further out. To bunt, hold the bat out over the plate and keep your stop key down. If it lands fair, run to first base."),
             [Tip.OnBase] = ("You're on base",
                 "Run when the ball is hit, as many bases as you dare. There is no stealing.\nIf a fly ball is caught, go back and touch your base first.",
                 "Run on when the ball is hit, as many bases as you dare. There is no stealing: until then you only get a few steps away from your base. The defence can throw you out while you are off it. If a fly ball is caught, go back and touch your base first."),
@@ -82,6 +82,7 @@ namespace PuckBaseball
             GameChat.Tell(clientId, "On base: " + Texts[Tip.OnBase].chat);
             GameChat.Tell(clientId, "Pitching: " + Texts[PitchingTip(clientId)].chat);
             GameChat.Tell(clientId, "Fielding: " + Texts[Tip.Fielding].chat);
+            if (ModeSync.Watches(clientId)) GameChat.Tell(clientId, "Waiting to bat: press the Use key (F) in the dugout to watch the game on TV, and again to fly around the field.");
             GameChat.Tell(clientId, $"Three outs and the teams swap. Most runs after {InningManager.RegulationInnings} innings wins.");
         }
 

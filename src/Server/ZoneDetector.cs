@@ -63,7 +63,7 @@ namespace PuckBaseball
                 if (Zone == ZoneType.HomeRun && pos.y > FENCE_HEIGHT && BallManager.PuckLastTouchedByTeam != InningManager.FieldingTeam)
                 {
                     PlayNews.Send(News.GroundRuleDouble, BaseRunnerTracker.BatterRunnerId);
-                    BaseRunnerTracker.AwardBases(2, "ground rule double");
+                    BaseRunnerTracker.AwardBases(2, "ground rule double", announceRuns: true);
                 }
                 return;
             }
