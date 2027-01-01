@@ -14,7 +14,7 @@ Chat commands: `/howto` explains the game, `/innings <count>` changes the length
 
 ### Pitching
 
-The pitcher has the ball at the end of the stick. Pull the stick back and swing it at home plate: the ball flies off where the swing is fastest, there is no button for it. A faster swing is a faster pitch, and the pitch goes where you swing: higher, lower, or a bit to either side. Turning a little aims it too. You can pull the stick back as fast as you like, and slow moves keep the ball on it. The scroll wheel chooses the pitch:
+The pitcher has the ball at the end of the stick. Hold left click to wind up, and pull your stick back. A ring closes around the ball while a sound rises. After 0.7 seconds it has closed, and you have two and a half seconds to throw: swing at home plate, and let go of the button in the swing. A faster swing is a faster pitch, and the pitch goes where you swing: higher, lower, or a bit to either side. Turning a little aims it too. The scroll wheel chooses the pitch:
 
 | Pitch | What it does |
 |---|---|
@@ -24,11 +24,15 @@ The pitcher has the ball at the end of the stick. Pull the stick back and swing 
 | Tailer | breaks right |
 | Floater | slow, to fool the batter |
 
+Everybody sees and hears the windup, so nobody is surprised by a pitch. Bots wind up too. One hold of the button is good for one swing. If you swing before the ring has closed, swing without letting go, let go without a swing or wait too long, the ball stays on your stick and you have to wind up again. Waving the stick about throws nothing.
+
 After each pitch the batter gets 3 seconds to be ready for the next one. A new batter gets at least 5, and a moment after they have walked to the plate. Both of you see the time count down, and nobody can pitch before it is over.
 
-To catch a runner who has left a base, turn to that base and swing. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
+To catch a runner who has left a base, turn to that base, hold left click, and let go as you swing. That needs no windup. An arm gets tired from the 25th pitch in a game of three innings, and later in a longer one.
 
-The pitcher, the batter and the catcher see the strike zone, and a ring where the last pitch came past. For the batter the ring fades before the next pitch.
+The pitcher, the batter and the catcher see the strike zone, and a ring where the last pitch came past. For the batter that ring fades before the next pitch. The frame of the zone turns yellow while the pitcher winds up, and red when the pitch can come.
+
+The button for the ball is the one that looks at the puck in Puck's settings: left click, unless you changed it.
 
 ### Batting
 
@@ -46,9 +50,9 @@ Until the ball is hit a yellow line 9 metres around home plate keeps everyone ou
 
 ### Fielding
 
-Catch a hit in the air and it stays on your stick for a second. If runners can still run you have two seconds, and you can throw the ball on: turn to where you want it, pull the stick back and swing.
+Hold left click, and any ball that your stick touches stays on it until you let go: a ball on the ground, a throw, or a fly. You can run with it, and hold it out to a base or a runner. To throw it, turn to where you want it, swing, and let go in the swing. Without a swing it drops, or comes off as fast as you move the stick. In the warmup everyone can try this.
 
-Every other ball bounces off your stick as in hockey: a throw, a ball that has touched the ground, or one you have lifted yourself. Pass and shoot it as you would a puck.
+Without the button only a hit that you catch in the air stays on your stick, for a second. If runners can still run you have two seconds, and a swing throws the ball on. Every other ball bounces off as in hockey, and you can pass and shoot it as you would a puck.
 
 ### Running
 

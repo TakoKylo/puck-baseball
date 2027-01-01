@@ -6,13 +6,14 @@ using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 using UnityEngine.Rendering;
 
 namespace PuckBaseball
 {
-    // The pitcher's scroll wheel goes through the pitches. The throw itself is a swing of the stick, which the
-    // server sees anyway (Server/PitchingServer.cs). On a server from before that, left click throws: held to
-    // wind up, and let go.
+    // The button that holds the ball on the stick, the pitcher's and everyone's in the field. It is the one the game
+    // has for looking at the puck: left click, unless the player has changed that. What it does to the ball is up to
+    // the server (Server/HeldThrow.cs). The pitcher's scroll wheel goes through the pitches.
     public sealed class PitchInput : MonoBehaviour
     {
         private const float SCROLL_PAUSE = 0.09f; // seconds; a flick of the wheel is one step
@@ -24,8 +25,23 @@ namespace PuckBaseball
         private float scrolledAt;
 
         public static int Chosen { get; private set; } // of Pitching.Sorts; kept from game to game
-        public static bool IsWindingUp => instance != null && instance.grip == Grip.Held;
-        public static bool HoldsButton => PitchView.HaveBall && !PitchView.BySwing; // left click is for the throw
+        public static bool IsHolding => instance != null && instance.grip == Grip.Held;
+
+        // The ball is on this player's own stick, so there is no use in looking at it.
+        public static bool TakesButton => PitchView.HaveBall && !PitchView.BySwing || PitchView.HoldsBall;
+
+        // For the lines that tell the player what to do
+        public static string ButtonName
+        {
+            get
+            {
+                string name = IsSet ? InputManager.GetKeyBindDisplayString(InputManager.TrackAction) : "LMB";
+                return name == "LMB" ? "left click" : name == "RMB" ? "right click" : name;
+            }
+        }
+
+        // Whoever has taken the button away from looking at the puck still has the left one of the mouse.
+        private static bool IsSet => InputManager.TrackAction != null && InputManager.TrackAction.controls.Count > 0;
 
         public static void Initialize()
         {
@@ -49,10 +65,7 @@ namespace PuckBaseball
             Mouse mouse = Mouse.current;
             bool mine = PitchView.HaveBall;
             bool blocked = mouse == null || !Application.isFocused || GlobalStateManager.UIState.IsGameMouseInputBlocked;
-
-            Grip now = grip;
-            if (grip == Grip.Held) now = !mine || blocked ? Grip.Dropped : mouse.leftButton.isPressed ? Grip.Held : Grip.Released;
-            else if (HoldsButton && !blocked && mouse.leftButton.wasPressedThisFrame) now = Grip.Held;
+            Grip now = Next(!blocked && !GlobalStateManager.UIState.IsClickClaimed && (PitchView.ByButton ? MayHoldBall(PuckPlayers.Local) : mine && !PitchView.BySwing));
 
             int chosen = Chosen;
             float wheel = mine && !blocked ? mouse.scroll.ReadValue().y : 0f;
@@ -72,16 +85,31 @@ namespace PuckBaseball
             writer.WriteValueSafe((byte)Chosen);
             NetworkManager.Singleton?.CustomMessagingManager?.SendNamedMessage(PitchProtocol.Hand, NetworkManager.ServerClientId, writer);
         }
+
+        // In the warmup everybody can try it.
+        private static bool MayHoldBall(Player me) => me != null && me.PlayerBody != null
+            && (me.Team == InningManager.FieldingTeam || GlobalStateManager.GameState.Phase == GamePhase.Warmup);
+
+        // counts: the button is for the ball now. If the player holds it already when that begins, it is as good as
+        // pressed then. Not on a server from before ByButton, where letting go of it would throw the ball.
+        private Grip Next(bool counts)
+        {
+            if (!counts) return grip == Grip.Held ? Grip.Dropped : grip;
+            InputAction button = InputManager.TrackAction;
+            ButtonControl left = Mouse.current.leftButton;
+            if (!(IsSet ? button.IsPressed() : left.isPressed)) return grip == Grip.Held ? Grip.Released : grip;
+            return PitchView.ByButton || (IsSet ? button.WasPressedThisFrame() : left.wasPressedThisFrame) ? Grip.Held : grip;
+        }
     }
 
-    // Left click also looks at the puck and the wheel turns the blade. Not while the pitcher needs them.
+    // The button also looks at the puck and the wheel turns the blade. Not while they are for the ball.
     [HarmonyPatch(typeof(PlayerInput), "UpdateInputs")]
     public static class PitchInputTrackPatch
     {
         [HarmonyPostfix]
         public static void Postfix(PlayerInput __instance)
         {
-            if (PitchInput.HoldsButton) __instance.TrackInput.ClientValue = false;
+            if (PitchInput.TakesButton) __instance.TrackInput.ClientValue = false;
         }
     }
 

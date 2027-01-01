@@ -136,7 +136,7 @@ namespace PuckBaseball
                     waiting.RemoveAt(next);
                     if (GameTips.TryGetCard(onCard, out string head, out string body))
                     {
-                        Write(head.ToUpperInvariant(), body);
+                        Write(head.ToUpperInvariant(), body.Replace(GameTips.BUTTON, PitchInput.ButtonName));
                         shownFor = 0f;
                     }
                 }

@@ -183,11 +183,20 @@ namespace PuckBaseball
             if (horizontal.sqrMagnitude < 0.01f) return;
             if (Vector3.Dot(horizontal.normalized, PitchToPlateDir) < MANUAL_PITCH_DIRECTION_DOT) return;
 
+            // Only older versions shoot the ball off the mound. With everybody else that would be a way around the
+            // windup: for a pitcher who drops the ball next to the mound, or for a teammate while they are away.
+            ulong? pitcher = BotAIManager.GetFieldingTeamPitcher();
+            if (pitcher.HasValue && PitchingServer.PitchesByHand(pitcher.Value) && !PitchRecorder.IsRecording && !PitchRecorder.IsPlaying)
+            {
+                Debug.Log($"[{Plugin.MOD_NAME}] BallManager: nobody saw that pitch coming, ball back to the mound");
+                Server_ResetBallToMound();
+                return;
+            }
+
             if (PitchingServer.SecondsToWait > 0f)
             {
                 Debug.Log($"[{Plugin.MOD_NAME}] BallManager: the batter isn't ready for a pitch, ball back to the mound");
                 Server_ResetBallToMound();
-                ulong? pitcher = BotAIManager.GetFieldingTeamPitcher();
                 if (pitcher.HasValue) GameTips.TooSoon(pitcher.Value);
                 return;
             }

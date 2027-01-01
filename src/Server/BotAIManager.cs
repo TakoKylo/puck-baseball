@@ -91,6 +91,7 @@ namespace PuckBaseball
         // ── State ────────────────────────────────────────────────────────────
         private static bool  swingFired     = false;
         private static float prePitchTimer  = 0f;
+        private static ulong? timedPitcher; // whose time that is
         private static bool  pickoffConsidered = false;
         private static float pitchSpeed, pitchSpeedBefore; // of this pitch and the last one
         private static float throwArrives = 0f;
@@ -461,6 +462,14 @@ namespace PuckBaseball
                 return;
             }
 
+            // Whoever takes the mound has all of it. With what was left of somebody else's, a bot threw at once and
+            // nobody saw it coming.
+            if (pitcherId != timedPitcher)
+            {
+                timedPitcher = pitcherId;
+                prePitchTimer = 0f;
+            }
+
             bool isBotPitcher = BotIdentity.IsFakeClientId(pitcherId.Value);
 
             // Bot pitcher uses a short auto-pitch delay. Human pitcher always runs the
@@ -483,6 +492,7 @@ namespace PuckBaseball
                 BroadcastPitchClock(0, visible: false);
             }
 
+            PitchingServer.ThrowsItselfIn(delay - prePitchTimer);
             if (isBotPitcher) PitchingServer.MoveBotArm(pitcherId.Value, delay - prePitchTimer);
 
             if (prePitchTimer >= delay)
@@ -991,6 +1001,17 @@ namespace PuckBaseball
             stick.Rigidbody.isKinematic = true;
             stick.Rigidbody.constraints = RigidbodyConstraints.None;
             Debug.Log($"[{Plugin.MOD_NAME}] BotAIManager: {fielder.Username} fielding puck");
+        }
+
+        // A bot has the ball and will throw it in a moment.
+        public static bool HasBall => activeBotFielding != null && activeBotFielding.RegisteredTouch;
+
+        // Somebody else has the ball now.
+        public static void StopFielding()
+        {
+            if (activeBotFielding == null) return;
+            ClearActiveBotFielding(resetStick: true);
+            nextFielderSelectTime = 0f;
         }
 
         private static void UpdateBotFielding(float dt)

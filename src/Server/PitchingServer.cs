@@ -1,5 +1,6 @@
 #if !CLIENT_BUILD
 using System.Collections.Generic;
+using System.Linq;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
@@ -7,16 +8,20 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // The server's half of pitching by hand (see Shared/Pitching.cs). Before a pitch the pitcher has the
-    // ball at the end of the stick. A person throws it by swinging the stick (StickThrow), a bot after a windup
-    // of its own. Once it is thrown it is a pitch like any other, and StrikeZone takes over.
+    // ball at the end of the stick, and it stays there however they wave it about. A person winds up by holding the
+    // button, and throws by swinging the stick and letting go (HeldThrow). Bots have a windup of their own. Once the
+    // ball is thrown it is a pitch like any other, and StrikeZone takes over.
     //
     // Clients from before pitching by hand never choose a pitch. Their pitchers find the ball on the mound and
     // shoot it with the stick.
     public sealed class PitchingServer : MonoBehaviour
     {
-        private static readonly Vector3 BALL_ON_STICK = new Vector3(0f, 0.24f, 1.7f); // in the stick's space
+        public static readonly Vector3 BALL_ON_STICK = new Vector3(0f, 0.24f, 1.7f); // in the stick's space
         private const float KEEP_DISTANCE = 4.5f;   // from the mound; they get it closer than that
-        private const float SETTLE_SECONDS = 0.8f;  // from getting the ball until it can be thrown
+        private const float SETTLE_SECONDS = 0.8f;  // from getting the ball until it can be thrown to a base
+        private const float WINDUP_PAUSE = 0.5f;    // seconds after a windup that came to nothing
+        // So early in a windup a quick move is no swing. It is how they bring the stick from one side to the other.
+        private const float DRAWS_BACK = 0.35f;
         // Nobody can pitch before the batter is ready: seconds after the last pitch or play, and after a new
         // batter has stepped in. Scenes take longer (SceneServer). Throwing to a base is fine, but not during those.
         private const float AFTER_PITCH = 3f, NEW_BATTER = 5f;
@@ -32,12 +37,13 @@ namespace PuckBaseball
         private const float BOT_SLOWEST = 21f, BOT_FASTEST = 29f; // m/s, on average to the plate
         private const float BOT_FLOATERS = 0.2f;
         private const float BOT_BREAK = 0.7f;       // of what a person's pitch has
-        private const float BOT_WINDUP = 0.9f;      // seconds
+        private const float BOT_WINDUP = 0.9f;      // seconds; the ball is ready to leave for the last ones
         private static readonly Vector2 BOT_REST = new Vector2(35f, 15f), BOT_BACK = new Vector2(-20f, 75f),
             BOT_RELEASE = new Vector2(12f, -25f), BOT_FOLLOW = new Vector2(45f, -60f);
 
-        // The sort of pitch chosen by each client that pitches by hand
+        // The sort of pitch chosen by each client that pitches by hand, and what they do with the button
         private static readonly Dictionary<ulong, int> chosen = new Dictionary<ulong, int>();
+        private static readonly Dictionary<ulong, Grip> grips = new Dictionary<ulong, Grip>();
         private static readonly Dictionary<ulong, int> pitches = new Dictionary<ulong, int>(); // in this game
 
         // The ball in hand
@@ -46,21 +52,30 @@ namespace PuckBaseball
         private static Player pitcher;
         private static float heldSince;
         private static float readyAt;
-        private static readonly StickThrow swing = new StickThrow();
+        private static readonly HeldThrow hand = new HeldThrow();
         private static int swingingAt; // a base
+
+        // The windup of a person, and when the server throws by itself, for a bot or a person who takes too long
+        private static WindupStage windup;
+        private static float windupFrom, nextWindup;
+        private static bool letGoFirst; // this hold of the button has had its windup
+        private static float throwsItselfAt;
+        private static int throwsItself = -2; // the last frame in which that was so
 
         // The pitch in the air
         private static byte flyingSort = Pitching.NoSort; // while StrikeZone hears of a pitch that was thrown
         private static Vector3 breaking; // m/s²
         public static float BreakSize { get; private set; } // of the last pitch: 1 is as much as a person's can
 
-        private static readonly (PitchStage stage, ulong holder, byte tired, float readyAt) Nothing = (PitchStage.None, PitchProtocol.Nobody, 0, 0f);
-        private static (PitchStage stage, ulong holder, byte tired, float readyAt) told = Nothing;
+        private static readonly (PitchStage stage, ulong holder, byte tired, float readyAt, WindupStage windup) Nothing = (PitchStage.None, PitchProtocol.Nobody, 0, 0f, WindupStage.None);
+        private static (PitchStage stage, ulong holder, byte tired, float readyAt, WindupStage windup) told = Nothing;
         private static PitchingServer instance;
         private static bool messageRegistered;
 
         public static bool BallInHand => holding;
         public static bool HasBall(ulong clientId) => holding && pitcher != null && pitcher.OwnerClientId == clientId;
+        public static Grip GripOf(ulong clientId) => grips.TryGetValue(clientId, out Grip grip) ? grip : Grip.Released;
+        public static IEnumerable<ulong> WhoHoldsButton => grips.Where(one => one.Value == Grip.Held).Select(one => one.Key);
         public static float SecondsToWait => Mathf.Max(0f, ReadyAt - Time.time);
         private static float ReadyAt => Mathf.Max(readyAt, SceneServer.ReadyAt);
 
@@ -100,8 +115,10 @@ namespace PuckBaseball
             breaking = Vector3.zero;
             flyingSort = Pitching.NoSort;
             told = Nothing;
-            readyAt = 0f;
+            readyAt = nextWindup = 0f;
+            throwsItself = -2;
             chosen.Clear();
+            grips.Clear();
             pitches.Clear();
             BaseballMode.Discard(instance.gameObject);
             instance = null;
@@ -137,21 +154,22 @@ namespace PuckBaseball
 
         private static void OnHandReceived(ulong sender, FastBufferReader reader)
         {
-            reader.ReadValueSafe(out byte _); // the button older versions threw with
+            reader.ReadValueSafe(out byte grip);
             reader.ReadValueSafe(out byte sort);
-            Server_Choose(sender, sort);
+            Server_SetHand(sender, (Grip)grip, sort);
         }
 
-        public static void Server_Choose(ulong clientId, int sort)
+        public static void Server_SetHand(ulong clientId, Grip grip, int sort)
         {
             if (!chosen.ContainsKey(clientId)) Debug.Log($"[{Plugin.MOD_NAME}] PitchingServer: client {clientId} pitches by hand");
             chosen[clientId] = Mathf.Clamp(sort, 0, Pitching.Sorts.Length - 1);
+            grips[clientId] = grip;
         }
 
         private static void TellState()
         {
-            var now = (Stage(), holding && pitcher != null ? pitcher.OwnerClientId : PitchProtocol.Nobody,
-                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f), ReadyAt);
+            var now = (Stage(), holding && pitcher != null ? pitcher.OwnerClientId : BallAirCatchWatcher.Holder,
+                (byte)Mathf.RoundToInt(Tired(BotAIManager.GetFieldingTeamPitcher()) * 100f), ReadyAt, Windup());
             if (now == told) return;
             told = now;
             foreach (ulong client in NetworkManager.Singleton.ConnectedClientsIds) SendState(client);
@@ -167,13 +185,14 @@ namespace PuckBaseball
 
         private static void SendState(ulong client)
         {
-            using var writer = new FastBufferWriter(16, Allocator.Temp);
+            using var writer = new FastBufferWriter(24, Allocator.Temp);
             writer.WriteValueSafe(PitchProtocol.State);
             writer.WriteValueSafe((byte)told.stage);
             writer.WriteValueSafe(told.holder);
             writer.WriteValueSafe(told.tired);
             writer.WriteValueSafe((byte)Mathf.Min(255, Mathf.CeilToInt(SecondsToWait * 10f))); // added later
-            writer.WriteValueSafe((byte)(PitchProtocol.BySwing | PitchProtocol.LongReach));     // added after that
+            writer.WriteValueSafe((byte)(PitchProtocol.ByButton | PitchProtocol.LongReach));    // added after that
+            writer.WriteValueSafe((byte)told.windup);                                          // and after that
             NetworkManager.Singleton?.CustomMessagingManager?.SendNamedMessage(PitchProtocol.View, client, writer);
         }
 
@@ -252,7 +271,9 @@ namespace PuckBaseball
             pitcher = player;
             ball = BallManager.CurrentBall;
             heldSince = Time.time;
-            swing.Reset();
+            hand.Reset();
+            windup = WindupStage.None;
+            letGoFirst = false;
 
             Rigidbody rb = ball.Rigidbody;
             if (!rb.isKinematic)
@@ -275,7 +296,8 @@ namespace PuckBaseball
             holding = false;
             pitcher = null;
             ball = null;
-            swing.Reset();
+            hand.Reset();
+            windup = WindupStage.None;
             if (held == null || held.Rigidbody == null) return;
 
             // The ball is in the middle of the blade, which would kick it away.
@@ -284,10 +306,12 @@ namespace PuckBaseball
             held.Rigidbody.isKinematic = false;
         }
 
-        private static Vector3 BallSpot(float ahead)
+        private static Vector3 BallSpot(float ahead) => OnStick(pitcher.Stick, BALL_ON_STICK, ahead);
+
+        // Where a ball at this place on the stick is so many seconds from now
+        public static Vector3 OnStick(Stick stick, Vector3 place, float ahead)
         {
-            Stick stick = pitcher.Stick;
-            Vector3 spot = stick.transform.TransformPoint(BALL_ON_STICK);
+            Vector3 spot = stick.transform.TransformPoint(place);
             return BallManager.AboveGround(spot + stick.Rigidbody.GetPointVelocity(spot) * ahead);
         }
 
@@ -304,31 +328,94 @@ namespace PuckBaseball
         {
             if (SceneServer.IsRunning)
             {
-                swing.Reset();
+                hand.Reset();
+                windup = WindupStage.None;
                 return;
             }
             int at = FacedBase();
-            if (at != swingingAt) swing.Reset();
+            if (at != swingingAt)
+            {
+                hand.Reset();
+                windup = WindupStage.None;
+            }
             swingingAt = at;
-            if (!swing.Step(pitcher, BallSpot(0f), Quaternion.LookRotation(WayTo(at)))) return;
-            if (Time.time - heldSince < SETTLE_SECONDS) return;
+            if (at != 0) windup = WindupStage.FacesBase;
 
             ulong id = pitcher.OwnerClientId;
-            float effort = Pitching.Effort(swing.Speed.z);
+            Grip grip = GripOf(id);
+            HeldThrow.Ball now = hand.Step(grip, pitcher, BallSpot(0f), Quaternion.LookRotation(WayTo(at)));
+            float effort = Pitching.Effort(hand.Swing.Speed.z);
             if (at != 0)
             {
-                ThrowToBase(at, effort);
+                // A throw to a base needs no windup: the batter has nothing to do with it.
+                if (now == HeldThrow.Ball.Thrown && Time.time - heldSince >= SETTLE_SECONDS) ThrowToBase(at, effort);
                 return;
             }
             if (SecondsToWait > 0f)
             {
-                GameTips.TooSoon(id);
+                windup = WindupStage.None;
+                if (now == HeldThrow.Ball.Thrown) GameTips.TooSoon(id);
                 return;
             }
+            if (!WindUp(grip == Grip.Held, now)) return;
 
             float tired = Tired(id);
             var wild = new Vector2(Random.Range(-1f, 1f), Random.Range(-1f, 1f));
-            Throw(Pitching.Target(swing.Goes, effort, tired, wild), Pitching.Speed(chosen[id], effort, tired), chosen[id], 1f);
+            Throw(Pitching.Target(hand.Swing.Goes, effort, tired, wild), Pitching.Speed(chosen[id], effort, tired), chosen[id], 1f);
+        }
+
+        // Nobody can throw a pitch by waving the stick about until the ball comes off it: one hold of the button is one
+        // windup, which everyone sees, and the first swing after it has to be the throw. True when that is now.
+        private static bool WindUp(bool button, HeldThrow.Ball now)
+        {
+            if (!button) letGoFirst = false;
+            float since = Time.time - windupFrom;
+            switch (windup)
+            {
+                case WindupStage.WindingUp:
+                    if (since < DRAWS_BACK) hand.ForgetSwings();
+                    if (now != HeldThrow.Ball.OnStick || hand.HasSwung) EndWindup(WindupStage.TooSoon, button);
+                    else if (since >= Pitching.WindupSeconds) windup = WindupStage.Ready;
+                    return false;
+
+                case WindupStage.Ready:
+                    if (now == HeldThrow.Ball.Thrown) return true;
+                    if (now == HeldThrow.Ball.LetGo) EndWindup(WindupStage.NoSwing, button);
+                    else if (hand.IsWasted || since >= Pitching.WindupSeconds + Pitching.ReadySeconds && !hand.Swing.IsUnderWay) EndWindup(WindupStage.Spent, button);
+                    return false;
+
+                default:
+                    if (!button || letGoFirst || Time.time < nextWindup) return false;
+                    hand.ForgetSwings();
+                    windup = WindupStage.WindingUp;
+                    windupFrom = Time.time;
+                    return false;
+            }
+        }
+
+        private static void EndWindup(WindupStage why, bool button)
+        {
+            windup = why;
+            nextWindup = Time.time + WINDUP_PAUSE;
+            letGoFirst = button;
+            GameTips.WindUpFirst(pitcher.OwnerClientId);
+        }
+
+        // What everyone gets to see. The server's own throws come with a windup too.
+        private static WindupStage Windup()
+        {
+            WindupStage its = holding ? windup : WindupStage.None;
+            float left = throwsItselfAt - Time.time;
+            if (its == WindupStage.Ready || Time.frameCount - throwsItself > 1 || left > BOT_WINDUP) return its;
+            // If their own was ready until now, it doesn't start all over just before the ball comes.
+            return told.windup != WindupStage.Ready && left > BOT_WINDUP - Pitching.WindupSeconds ? WindupStage.WindingUp : WindupStage.Ready;
+        }
+
+        // Called in every frame in which the server is going to throw the pitch itself, when this time is over.
+        public static void ThrowsItselfIn(float seconds)
+        {
+            throwsItselfAt = Time.time + seconds;
+            throwsItself = Time.frameCount;
         }
 
         private static Vector3 WayTo(int baseIdx)

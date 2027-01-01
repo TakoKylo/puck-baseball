@@ -24,6 +24,10 @@ namespace PuckBaseball
         public static CameraView Towards(Vector3 from, Vector3 at, float fieldOfView) => new CameraView(from, Quaternion.LookRotation(at - from),
             Mathf.Min(fieldOfView, Mathf.Atan(Mathf.Tan(WIDEST * Mathf.Deg2Rad) * Screen.height / Screen.width) * 2f * Mathf.Rad2Deg));
 
+        // How far away something looks. A narrow view brings it closer than it is.
+        public float DistanceTo(Vector3 at) =>
+            Vector3.Distance(From, at) * Mathf.Tan(FieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Tan(SettingsManager.Fov * 0.5f * Mathf.Deg2Rad);
+
         // This player's own, or that of a spectator
         public static CameraView Of(BaseCamera eye) => new CameraView(eye.transform.position, eye.transform.rotation, SettingsManager.Fov);
     }

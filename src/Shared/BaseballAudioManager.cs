@@ -63,6 +63,7 @@ namespace PuckBaseball
         private const float HIT_VOLUME_AWAY = 0.85f; // for everyone who isn't at the plate or on deck
         private const float FLY_SFX_VOLUME = 0.75f;
         private const float CROWD_VOLUME = 0.8f;
+        private const float HELD_VOLUME = 0.6f;
 
         private static readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>();
         private static readonly Dictionary<string, List<string>> clipGroups = new Dictionary<string, List<string>>();
@@ -262,6 +263,16 @@ namespace PuckBaseball
         {
             PlaySfxGroupForEveryone(GROUP_CATCHER_CATCH);
         }
+
+        // Only this fielder: they don't always look at their stick when the ball gets onto it.
+        public static void PlayBallHeld(ulong clientId)
+        {
+            string clip = PickClip(GROUP_CATCHER_CATCH);
+            if (clip != null && IsConnectedClient(clientId)) PlaySfxClipForClient(clip, clientId, HELD_VOLUME);
+        }
+
+        // Of the game's sounds, as the player has set it
+        public static float GameVolume => GetGameSettingsVolume();
 
         // Plays a random announcer call for the hit alongside the matching jingle on
         // top of each other. Both ride the sfx pipeline so they layer instead of

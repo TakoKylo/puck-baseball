@@ -8,9 +8,10 @@ using UnityEngine.UI;
 namespace PuckBaseball
 {
     // What the server tells about the pitch, and what players see of it. The pitcher gets the list of
-    // pitches and a line on how to throw, and the batter one on how to swing. The pitcher, the batter, the catcher
-    // and whoever watches from the dugout (BenchView) see the strike zone and where the last pitch came past.
-    // Everyone reads next to the pitcher's name how fast it was (MatchupUI).
+    // pitches and a line on how to throw, the batter one on how to swing, and fielders one on how to hold the ball.
+    // The pitcher, the batter, the catcher and whoever watches from the dugout (BenchView) see the strike zone and
+    // where the last pitch came past. Its frame changes its colour while the pitcher winds up, which everyone sees at
+    // the ball (WindupView). Everyone reads next to the pitcher's name how fast the pitch was (MatchupUI).
     public sealed class PitchView : MonoBehaviour
     {
         // Pixels of a screen 1080 high
@@ -26,7 +27,11 @@ namespace PuckBaseball
         // mark is gone before the next pitch can come.
         private const float MARK_FADES = 2f, MARK_GONE = 2.8f;      // seconds after the pitch
 
-        private static readonly Color MarkColor = new Color(1f, 0.72f, 0.2f, 0.85f);
+        private static readonly Color MarkColor = new Color(1f, 0.72f, 0.2f, 0.85f), FrameColor = new Color(1f, 1f, 1f, 0.8f);
+        private const float READY_WIDTH = 1.6f;                     // the frame, when the pitch can come any moment
+
+        private const float NEAR_BALL = 6f, SLOW_BALL = 12f;        // metres and m/s, for the line on how to pick it up
+        private const int KNOWS_HOW = 3;                            // times that somebody had the ball on their stick
 
         private static PitchView instance;
         private static bool handlerRegistered;
@@ -37,6 +42,9 @@ namespace PuckBaseball
         private static float tired;
         private static float readyAt;   // before that nobody can pitch
         private static byte flags;
+        private static WindupStage windup;
+        private static float windupSince; // Time.unscaledTime
+        private static int held;        // how often this player has had the ball in the field
         private static string words = "";
         private static ulong thrownBy = PitchProtocol.Nobody;
         private static float thrownAt = -100f, crossedAt = -100f;
@@ -58,10 +66,15 @@ namespace PuckBaseball
         // ... and the swing throws the ball there, not the button.
         public static bool BySwing => (flags & PitchProtocol.BySwing) != 0;
 
+        // ... and the button holds the ball there, for fielders too, and a pitch needs a windup.
+        public static bool ByButton => (flags & PitchProtocol.ByButton) != 0;
+
         // ... and the wheel moves the bat as far out as it does here.
         public static bool LongReach => (flags & PitchProtocol.LongReach) != 0;
 
         public static PitchStage Stage => stage;
+        public static WindupStage Windup => stage == PitchStage.Ready ? windup : WindupStage.None;
+        public static float WindupLasts => Time.unscaledTime - windupSince; // seconds since this stage of it began
 
         public static float LastPitch => thrownAt; // Time.unscaledTime
         public static ulong LastPitcher => thrownBy;
@@ -69,8 +82,13 @@ namespace PuckBaseball
         // How fast it was and what sort, once it is there. The batter doesn't need to know before that.
         public static string LastPitchWords => Time.unscaledTime - thrownAt > WORDS_FROM ? words : "";
 
-        public static bool HaveBall => stage == PitchStage.Ready && holder != PitchProtocol.Nobody
-            && NetworkManager.Singleton != null && holder == NetworkManager.Singleton.LocalClientId;
+        // To pitch
+        public static bool HaveBall => stage == PitchStage.Ready && IsHolder;
+
+        // On the stick in the field
+        public static bool HoldsBall => stage != PitchStage.Ready && ByButton && IsHolder;
+
+        private static bool IsHolder => holder != PitchProtocol.Nobody && NetworkManager.Singleton != null && holder == NetworkManager.Singleton.LocalClientId;
 
         public static void Initialize()
         {
@@ -98,6 +116,7 @@ namespace PuckBaseball
             holder = PitchProtocol.Nobody;
             tired = readyAt = 0f;
             flags = 0;
+            windup = WindupStage.None;
             thrownAt = crossedAt = -100f;
             thrownBy = PitchProtocol.Nobody;
             words = "";
@@ -122,6 +141,7 @@ namespace PuckBaseball
             switch (what)
             {
                 case PitchProtocol.State:
+                    bool had = HoldsBall;
                     reader.ReadValueSafe(out byte newStage);
                     reader.ReadValueSafe(out holder);
                     reader.ReadValueSafe(out byte percent);
@@ -135,6 +155,11 @@ namespace PuckBaseball
                         readyAt = Time.unscaledTime + tenths * 0.1f;
                     }
                     if (reader.Length > reader.Position) reader.ReadValueSafe(out flags);
+                    byte newWindup = 0;
+                    if (reader.Length > reader.Position) reader.ReadValueSafe(out newWindup);
+                    if ((WindupStage)newWindup != windup) windupSince = Time.unscaledTime;
+                    windup = (WindupStage)newWindup;
+                    if (HoldsBall && !had) held++;
                     Heard = true;
                     break;
 
@@ -205,22 +230,53 @@ namespace PuckBaseball
         private static string Hint(Player me, bool mine)
         {
             int wait = Mathf.CeilToInt(readyAt - Time.unscaledTime);
-            if (mine && wait > 0) return $"The batter is getting ready. You can pitch in {wait}.";
-            if (mine && BySwing)
-                return "Pull your stick back, and swing it at home plate to throw the ball. A faster swing is a faster pitch, and a higher one goes higher.";
-            if (mine)
-                return PitchInput.IsWindingUp
-                    ? "Now swing the ball, and let go to throw it!"
-                    : "Hold left click, swing the ball, and let go to throw. A faster swing is a faster pitch, and it goes where your hand was.";
+            if (mine) return PitcherHint(wait);
 
             if (stage == PitchStage.Ready && me != null && me.OwnerClientId == AtBatManager.BatterId)
                 return wait > 0 ? $"Get ready! The pitcher can throw in {wait}."
+                    : Windup == WindupStage.WindingUp ? "The pitcher winds up. Hold the bat back!"
+                    : Windup == WindupStage.Ready ? "The pitch can come any moment now. Swing when it does!"
                     : $"Hold the bat back, and swing it at the ball when it comes. Walk to stand closer or further away, scroll to move the bat. Hold {BuntKey()} to bunt.";
+
+            string button = PitchInput.ButtonName;
+            if (HoldsBall) return PitchInput.IsHolding ? $"Swing, and let go of {button} to throw the ball."
+                : $"Swing to throw the ball, or hold {button} to keep it on your stick.";
+            if (IsAtBall(me)) return $"Hold {button} to pick up the ball with your stick.";
 
             // Off the mound the pitcher loses the ball.
             if (stage != PitchStage.Ready || holder != PitchProtocol.Nobody || me?.PlayerBody == null || !IsFielding(me, BaseballPosition.Pitcher)) return BenchView.Hint();
             Vector3 way = me.PlayerBody.transform.position - SpawnPointManager.PitcherSpawnByHand;
             return new Vector2(way.x, way.z).magnitude > Pitching.TakeDistance ? "Go to the mound to get the ball." : "";
+        }
+
+        private static string PitcherHint(int wait)
+        {
+            string button = PitchInput.ButtonName;
+            if (Windup == WindupStage.FacesBase) return $"To throw to this base, hold {button}, swing, and let go. To pitch, turn to home plate.";
+            if (wait > 0) return $"The batter is getting ready. You can pitch in {wait}.";
+            if (BySwing) return "Pull your stick back, and swing it at home plate to throw the ball. A faster swing is a faster pitch, and a higher one goes higher.";
+            if (!ByButton)
+                return PitchInput.IsHolding ? "Now swing the ball, and let go to throw it!"
+                    : $"Hold {button}, swing the ball, and let go to throw. A faster swing is a faster pitch, and it goes where your hand was.";
+            switch (Windup)
+            {
+                case WindupStage.WindingUp: return "Pull your stick back, and wait until the ring has closed.";
+                case WindupStage.Ready: return $"Now swing the ball at home plate, and let go of {button} in the swing!";
+                case WindupStage.Spent: return $"Let go of {button}, and hold it again to wind up.";
+                case WindupStage.TooSoon: return $"Too soon! Hold {button} again, and swing when the ring has closed.";
+                case WindupStage.NoSwing: return $"The ball only flies off a fast swing. Hold {button} to wind up again, swing, and let go in the swing.";
+                default: return $"Hold {button} to wind up. Then swing the ball at home plate, and let go in the swing. A faster swing is a faster pitch.";
+            }
+        }
+
+        // Somebody who doesn't know yet how to pick up the ball, and is close enough to. In the warmup they can try it.
+        private static bool IsAtBall(Player me)
+        {
+            GamePhase phase = GlobalStateManager.GameState.Phase;
+            if (!ByButton || held >= KNOWS_HOW || holder != PitchProtocol.Nobody || stage == PitchStage.Ready || stage == PitchStage.Flying) return false;
+            if (me?.PlayerBody == null || phase != GamePhase.Warmup && (phase != GamePhase.Play || me.Team != InningManager.FieldingTeam)) return false;
+            Puck ball = PuckRegistry.GetPuck();
+            return ball != null && ball.PredictedSpeed <= SLOW_BALL && Vector3.Distance(ball.transform.position, me.PlayerBody.transform.position) <= NEAR_BALL;
         }
 
         // Whatever the player has the stop key on: the server gets that one from every client.
@@ -235,9 +291,12 @@ namespace PuckBaseball
         private void ShowZone(Player me)
         {
             float far = 0f;
-            if (BenchView.TryGetView(out CameraView view)) far = Vector3.Distance(view.From, StrikeZoneShape.Center) * Mathf.Tan(view.FieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Tan(SettingsManager.Fov * 0.5f * Mathf.Deg2Rad);
+            if (BenchView.TryGetView(out CameraView view)) far = view.DistanceTo(StrikeZoneShape.Center);
             else if (me.PlayerCamera != null) far = Vector3.Distance(me.PlayerCamera.transform.position, StrikeZoneShape.Center);
-            SetWidth(Mathf.Max(LINE_WIDTH, far * LINE_PER_METRE));
+            bool ready = Windup == WindupStage.Ready;
+            SetWidth(Mathf.Max(LINE_WIDTH, far * LINE_PER_METRE) * (ready ? READY_WIDTH : 1f));
+            Color color = ready ? WindupView.ReadyColor : Windup == WindupStage.WindingUp ? WindupView.WindingColor : FrameColor;
+            if (frame.startColor != color) frame.startColor = frame.endColor = color;
 
             float since = Time.unscaledTime - crossedAt;
             float seen = AtBatManager.BatterId == me.OwnerClientId ? Mathf.InverseLerp(MARK_GONE, MARK_FADES, since) : 1f;
@@ -311,7 +370,7 @@ namespace PuckBaseball
             zone = new GameObject("BaseballStrikeZone");
             zone.transform.SetParent(transform, false);
             lineMaterial = new Material(Shader.Find("Sprites/Default")) { name = "Baseball Zone" };
-            frame = Outline(zone, 4, new Color(1f, 1f, 1f, 0.8f));
+            frame = Outline(zone, 4, FrameColor);
 
             // Only the outline of the ball, lying in the frame: whoever looks through the zone has to see what is
             // behind it.

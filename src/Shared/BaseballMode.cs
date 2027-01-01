@@ -70,6 +70,7 @@ namespace PuckBaseball
             new Part("BatView", BatView.Initialize, BatView.Shutdown),
             new Part("PitchView", PitchView.Initialize, PitchView.Shutdown),
             new Part("PitchInput", PitchInput.Initialize, PitchInput.Shutdown),
+            new Part("WindupView", WindupView.Initialize, WindupView.Shutdown),
             new Part("BattingView", BattingView.Initialize, BattingView.Shutdown),
             new Part("PositionSelectUI", PositionSelectUI.Initialize, PositionSelectUI.Shutdown),
             new Part("ScoreBarUI", ScoreBarUI.Initialize, ScoreBarUI.Shutdown),

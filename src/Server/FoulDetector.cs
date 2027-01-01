@@ -126,6 +126,15 @@ namespace PuckBaseball
             AtBatManager.OnHomeRun();
         }
 
+        // A fielder holds the ball on their stick, and didn't catch it in the air. So it doesn't go anywhere else.
+        public static void OnHeld(Vector3 at)
+        {
+            if (!BallInPlay) return;
+            bool foul = touchedFoul || IsFoulTerritory(at);
+            Debug.Log($"[{Plugin.MOD_NAME}] FoulDetector: held at {at} → {(foul ? "FOUL" : "FAIR")}");
+            Resolve(fair: !foul);
+        }
+
         // Called by BallManager.Server_RespawnBall() to cancel detection on forced respawn.
         public static void ClearBallInPlay()
         {

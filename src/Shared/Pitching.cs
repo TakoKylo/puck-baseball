@@ -3,8 +3,8 @@ using UnityEngine;
 namespace PuckBaseball
 {
     // Pitching by hand, ported from PuckSlapball by lanedav51 (github.com/lanedav51/PuckSlapball) with
-    // their permission. There a button throws the ball; here the swing of the stick does. The pitcher has the
-    // ball at the end of the stick, and it leaves where the swing is fastest: as fast as the stick, and where
+    // their permission. The pitcher has the ball at the end of the stick and holds a button to wind up, which
+    // everyone can see. Then they swing, and let go in the swing: the ball leaves as fast as the stick, and where
     // the swing goes. The sort of pitch they chose decides how it flies.
     //
     // This file is what both sides need. The server's half is PitchingServer, the clients' are
@@ -38,6 +38,10 @@ namespace PuckBaseball
         public const float TakeDistance = 3.5f; // from the mound: this close, the pitcher gets the ball in hand
         public const int Floater = 4;
         public const byte NoSort = 255; // shot off the mound with the stick
+
+        // One hold of the button is one windup, and one swing. The batter sees it for this long before the ball can
+        // leave, and then it has to soon: seconds.
+        public const float WindupSeconds = 0.7f, ReadySeconds = 2.5f;
 
         // m/s, on average between the hand and the plate. Slapball throws from 12 m away and this mound
         // is 19 m out, so the ball is faster here and takes about as long.
@@ -97,8 +101,22 @@ namespace PuckBaseball
         }
     }
 
-    // The button that throws on servers from before BySwing. Dropped: a menu opened or the like, so it isn't a throw.
+    // The button that holds the ball on the stick, the pitcher's and a fielder's. Dropped: a menu opened or the like,
+    // so it isn't a throw.
     public enum Grip : byte { Released, Held, Dropped }
+
+    // What the pitcher does with the ball, for everyone. The last four only matter to the pitcher: why the ball is
+    // still there.
+    public enum WindupStage : byte
+    {
+        None,
+        WindingUp,  // for Pitching.WindupSeconds
+        Ready,      // the ball can leave any moment
+        Spent,      // swung without letting go, or waited too long. They have to let go before they can wind up again
+        TooSoon,    // swung or let go before they were ready
+        NoSwing,    // let go without a swing
+        FacesBase,  // a swing throws the ball there, without a windup
+    }
 
     // Played: the pitch is over, but the batter is still in the box, because the ball goes foul or the pitcher
     // has thrown it to a base. Versions that don't know it only have to see that it isn't None.
@@ -108,16 +126,20 @@ namespace PuckBaseball
     public static class PitchProtocol
     {
         // Client to server, when one of them changes: grip, sort. Also the answer to the first View: it
-        // tells the server that this client pitches by hand.
+        // tells the server that this client pitches by hand. Fielders tell their grip only to a server with ByButton.
         public const string Hand = "baseball:PitchHand";
         public const string View = "baseball:PitchView"; // server to clients
 
-        public const byte State = 0;    // stage, who has the ball in hand, how tired they are (0 to 100), tenths of a second until they may pitch, BySwing and the like
+        // State: stage, who has the ball on their stick, how tired the pitcher is (0 to 100), tenths of a second until
+        // they may pitch, ByButton and the like, WindupStage
+        public const byte State = 0;
         public const byte Thrown = 1;   // sort or NoSort, m/s as it left the hand
         public const byte Crossed = 2;  // where it came past the plate: metres across and up from the middle of the zone
 
         public const ulong Nobody = ulong.MaxValue;
-        public const byte BySwing = 1;  // the swing throws the ball, not the button
+        // What the server does, which older ones don't
+        public const byte BySwing = 1;  // only from 8b1bb08 to 415b977: a swing throws the ball, without a button
         public const byte LongReach = 2; // the wheel moves the bat further out than it did before (Batting.Choke)
+        public const byte ByButton = 4; // the button holds the ball, also for fielders, and a pitch needs a windup
     }
 }

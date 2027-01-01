@@ -27,6 +27,7 @@ namespace PuckBaseball
         private const byte CanShowNews = 1; // clients: shows what happens on the screen (PlayNews, GameTips)
         private const byte CanWatch = 2;    // clients: looks around from the dugout (BenchView), which /howto then tells about
         private const byte OwnRange = 4;    // both: positions reach across the field in a larger arena too (NetworkBoundsPatches)
+        private const byte CanHold = 8;     // clients: the button holds the ball in the field, and a pitch needs a windup (PitchView says so)
 
         private static readonly HashSet<ulong> listeners = new HashSet<ulong>();
         private static readonly Dictionary<ulong, byte> abilities = new Dictionary<ulong, byte>();
@@ -76,7 +77,7 @@ namespace PuckBaseball
             if (!Net.IsServer && Net.IsConnectedClient && !saidHello)
             {
                 saidHello = true;
-                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews | CanWatch | OwnRange);
+                Send(MSG_HELLO, NetworkManager.ServerClientId, Version, CanShowNews | CanWatch | OwnRange | CanHold);
             }
         }
 
@@ -112,6 +113,8 @@ namespace PuckBaseball
         public static bool ShowsNews(ulong client) => Can(client, CanShowNews);
 
         public static bool Watches(ulong client) => Can(client, CanWatch);
+
+        public static bool Holds(ulong client) => Can(client, CanHold);
 
         private static bool Can(ulong client, byte what) => abilities.TryGetValue(client, out byte can) && (can & what) != 0;
 

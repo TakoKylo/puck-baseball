@@ -37,6 +37,7 @@ namespace PuckBaseball
         private const float LEAD_STOPS    = 5.8f;  // until the ball is hit
         private const float GOING_SPEED   = 3f;    // m/s towards the next base
         private const float TAG_RADIUS    = 2.0f;  // ball to runner
+        private const float TAG_BY_STICK  = 1.5f;  // ... with a ball that somebody holds on their stick and can point with
         private const float FIELDER_REACH = 3.0f;  // a fielder this close to a slow ball has it
         private const float CONTROL_SPEED = 14f;   // a faster ball is a throw passing by
         private const float OVERRUN_SECONDS  = 4f; // the batter may run through 1B
@@ -243,9 +244,11 @@ namespace PuckBaseball
             return BaseNames[baseIdx];
         }
 
-        // The runner closest to home first, so that a base is free for the one behind.
+        // The runner closest to home first, so that a base is free for the one behind. If two stand at the same base,
+        // that's the one it belongs to.
         public static List<ulong> GetLiveRunners() =>
-            liveRunners.OrderByDescending(GetProgress).ToList();
+            liveRunners.OrderByDescending(GetProgress)
+                .ThenByDescending(id => runnerLastBase.TryGetValue(id, out int last) ? last : 0).ToList();
 
         // 1.5 = halfway between 1B and 2B
         public static float GetProgress(ulong id)
@@ -605,10 +608,11 @@ namespace PuckBaseball
             if (liveRunners.Count == 0 || !DefenceHasBall()) return;
 
             Vector3 ballPos = BallManager.GetBallPosition();
+            float reach = BallAirCatchWatcher.Holder != PitchProtocol.Nobody ? TAG_BY_STICK : TAG_RADIUS;
             foreach (ulong id in liveRunners)
             {
                 if (!TryGetPosition(id, out Vector3 pos)) continue;
-                if (Vector3.Distance(ballPos, pos) > TAG_RADIUS) continue;
+                if (Vector3.Distance(ballPos, pos) > reach) continue;
                 if (Touches(pos, runnerLastBase[id]) || IsOverrunningFirst(id, pos)) continue;
 
                 RecordOut(id, News.TaggedOffBase);
